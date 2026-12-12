@@ -1,0 +1,1202 @@
+# Dealscope design
+
+Dealscope collects search results from used marketplaces (Facebook Marketplace, Craigslist, OfferUp, eBay) and puts them in one place. It works out which product each listing is, using a product catalog it learns from eBay's structured listings, and compares prices against comparable sales. It ranks results using your own preferences and verdicts. It has a web UI for you and an MCP interface that lets an agent do everything the UI can, including starting a new product search for you.
+
+It's a **self-hosted, open-source** tool for **one person or a small invite-only group**: you, plus a few friends you invite. It runs on your own computer, or on your own server (a VPS) where it listens on a port like any web app. Everyone has their own searches, wants, marks and agent access. Facts about listings and products are shared.
+
+![Dealscope architecture](architecture.svg)
+
+---
+
+## 1. Design goals
+
+- **One process owns the data.** No separate processes sharing a database file, and no restarting several pieces after a change.
+- **Logic lives in one place.** Scoring, personal ranking and filtering are each defined once, in the domain layer.
+- **Facts are recorded, not overwritten.** Price history, "new", "missing" and "gone" are calculated from what was observed, which avoids timestamp races and false "gone" labels.
+- **It keeps watch on its own.** Searches and wants refresh on a schedule, not only when someone clicks or asks.
+- **A focused agent interface.** A small set of shopping-specific MCP tools that can still do everything the UI can.
+- **It understands products, not just queries,** so a target price can apply to "Fenix 8 51mm sapphire" as a whole, and "is this a good price" compares against comparable sales, not just whatever the search returned.
+
+## 2. Principles
+
+1. **The platform is the core.** The UI and MCP are thin adapters over the same service layer. Neither contains business logic.
+2. **One process owns the data.** A single daemon owns the database, the scheduler, the API, the UI and the MCP endpoint.
+3. **Facts are append-only; states are derived.** Record what was observed, and when. "New", "price dropped", "missing", "gone" and "matches your want" are queries over those facts, not stored flags.
+4. **Self-hosted, small group, open source.** The same app runs on a laptop or a server: host and port are settings, and the default is 127.0.0.1. One **owner** plus a few **invited members**. No public sign-up, no telemetry. **Everything Dealscope writes stays inside its own home folder** (§4.4); nothing goes to `~/.config`, `~/.local`, `~/.cache`, `/tmp` or anywhere else. Nothing personal goes in the repo.
+5. **Expect sources to break.** Scrapers fail, so isolate them, report each source's health, and degrade without crashing.
+6. **Be a polite client.** Use low request rates and back off. If a site blocks us (403, Cloudflare challenge, login wall), mark the source as blocked. **Never try to get around blocks**: no header spoofing to beat a 403, no CAPTCHA solving, no headless-browser tricks against bot protection.
+7. **Every ranking is explainable.** Each score comes with the reasons for it.
+8. **It's a reader, not a notifier.** There are no push notifications. You and the agent ask what changed; the app doesn't announce it.
+9. **MCP parity: the agent can do anything the UI can.** Every operation is defined once and exposed both as a REST endpoint (for the UI) and as an MCP tool (for the agent). A test fails if one side is missing an operation (§9).
+10. **The agent's actions are visible and reversible.** Everything the agent changes is attributed to it, shown in an activity log, and can be undone. Agent judgments affect ranking only through visible reasons.
+11. **Comparables are labeled honestly.** A local sale, a reported sale, an estimate from asking prices and a live asking price are different signals, and are always shown as such, with how many data points and how old they are. Dealscope never presents an asking price or an estimate as a sold price.
+12. **Secure by default when exposed.** When it listens on anything other than loopback, sign-in is required and the app refuses to start without it configured (§4.2).
+13. **Users never see each other's data.** Every personal row carries a `user_id`, and every operation runs as the calling user. One test loops over every operation to prove user A can't read or change user B's data.
+14. **No hand-written product lists.** The product catalog is mined from data, mainly eBay's structured listings, and voted on (§7.2). Searches, wants and agents never create products directly.
+15. **Never store eBay member data.** No seller usernames or IDs. This keeps eBay's account-deletion exemption accurate (§7.7).
+
+## 3. Scope
+
+### Version 1
+- **Sources:** Facebook Marketplace, Craigslist, OfferUp (search only), and eBay through the official Browse API (optional, but needs **production** keys; it powers the catalog and comparables).
+- **Two ways to look for things** (§7):
+  - **Searches**: broad queries like "garmin" that you browse, with results grouped by catalog model.
+  - **Wants**: a catalog model plus constraints, like "Garmin Fenix 8, 51mm, sapphire, under $600". Dealscope generates the queries and classifies every listing in the shared pool as match, likely or mismatch.
+  - **Scratch searches** let the agent explore without cluttering your list. They expire unless promoted.
+- **Product catalog, mined from eBay** (§7.2): models, axes, aliases and MPN groups learned by voting over eBay's structured listings, with generic normalization, price-cluster axis discovery, automatic new-model discovery and owner merge/split tools. No hand-written lists.
+- **Classification and claims** (§7.3–7.4): every listing classified once for everyone; disagreements stored as claims, with your own claim winning in your view and conflicts marked disputed.
+- **Feedback** (§7.5): 👍/👎 with personal or factual reasons, from you, friends and Claude, feeding ranking, condition signals, disputes and suggested preferences.
+- **Condition signals** (§7.6): for parts, damaged, shutter count and so on, kept separate from product identity.
+- **Market observations and model notes** (§7.9), reported by people, often through Claude from screenshots or plain statements:
+  - price signals: sold, accepted offers, retail and sales, asking elsewhere, trade-in
+  - supply, demand and timing
+  - product knowledge: valid combinations, identification tips, known issues, value factors, scam patterns
+  - personal seller notes
+- **Estimated sale price** (§8): calibrated from eBay asking prices until enough real sales exist. Plus **suggested offers**, a **"Bought it" action** with the price paid, and manual sold entries.
+- **Comparables** (§8): local sales (listings confirmed gone, plus "Bought it"), reported sales, the estimated sale price, live eBay asking prices, and retail and trade-in bounds. eBay sold data (Marketplace Insights) sits behind a capability check, but is treated as unavailable.
+- Searches and wants refresh on a schedule or on demand.
+- Search operators: `-word`, `+word`, `"phrase"`.
+- Listing history: price observations, seen or not seen per run, and availability checks.
+- **Listing details** on demand: description, all photos, seller info, posted date.
+- **Your marks:**
+  - per-search hide
+  - a global verdict: saved, passed, or too much with a target price
+  - notes from you or the agent
+  - a free-text preferences note
+- **Agent features** (§10):
+  - `find_deals`, the one-call routine behind "did you find anything good for me?"
+  - Claude's take, recorded as feedback with reasons
+  - evidence-backed classification claims
+  - catalog lookups for unknown models
+  - photos returned as images
+  - preference suggestions you approve
+  - an activity log with undo
+- **Ranking:** deal score plus comparables, want match, feedback, condition signals and personal adjustments, with reasons.
+- A change log of new listings, price drops, targets met, new want matches and listings gone, readable from any point onward.
+- **Web UI** with searches, wants, product grouping, comparables, feedback, Claude's take and the activity log (§13).
+- **MCP** with full parity with the UI (§9).
+- Image proxy and cache.
+- **Server deployment and remote access** (§4.2, §4.3):
+  - configurable listen address
+  - sign-in for the web UI
+  - tokens for Claude Code and the desktop app
+  - OAuth on `/mcp`, so claude.ai on the web and phone can connect through your server's HTTPS address
+- **Small users support** (§4.5):
+  - owner and members, invite links
+  - per-user data with shared listing facts
+  - an owner admin page
+  - quotas and a shared request budget so one server IP stays polite
+- Open-source readiness: license, CONTRIBUTING, CI, no personal defaults (§14).
+
+### Version 2 (planned for, not built)
+- More catalog sources alongside eBay, such as Icecat for electronics, if eBay coverage proves thin for some categories.
+- Saved filter presets in the UI.
+
+### Out of scope
+- Unattended agent review on a timer. Asking the agent is enough.
+- Reselling tools: inventory tracking, profit calculators, vehicle flipping, eBay seller and listing tools.
+- Amazon and SerpAPI (Google Shopping). They're new-goods sources and off-mission.
+- Scraping eBay pages, including the public search and sold-listings pages. eBay returns 403, and the official APIs are the only eBay path.
+- A command-line interface beyond the single launch command. A Docker image.
+- Push notifications and email.
+- Public sign-up, strangers, billing, and hosting it as a service. A few invited friends on your own server is in scope.
+- Sharing between users: shared wants, shared lists, seeing each other's notes. Only facts about listings and products are shared, plus factual feedback shown as warnings.
+- Hand-curated product dictionaries.
+
+## 4. Architecture
+
+```
+            ┌──────────────────────────── dealscope (1 process) ────────────────────────────┐
+            │                                                                                │
+ sources ──▶│  Scheduler ─▶ RunExecutor ─▶ Observations ─▶ Attributes ─▶ WantMatches ─▶ Changes│
+ (plugins)  │                    └─▶ AvailabilityChecker                                     │
+            │                                                                                │
+            │  Domain: derive · products/wants · comparables · ranking                       │
+            │  Services: searches · wants · listings · comps · agent(find_deals) · activity …│
+            │                                                                                │
+            │  Operation registry ─▶ /api (REST, for the UI)   /mcp (MCP, for agents)        │
+            │  Static web UI at /  (calls /api only)                                         │
+            └────────────────────────────────────────────────────────────────────────────────┘
+                               ▲                         ▲
+                            browser          Claude Code / Claude desktop app
+```
+
+- **Language and runtime:** **TypeScript** (strict mode) on **Bun**, decided December 2026. Bun runs TypeScript directly and provides the package manager, test runner, bundler, SQLite, HTTP server, password hashing and TOML parsing. Ship as **one executable per platform** (§4.6).
+- **No native add-ons.** Use only pure-JavaScript dependencies and Bun built-ins. That keeps the single executable self-contained, means nothing gets unpacked to a temp folder at runtime (§4.4), and lets every platform be built from one machine.
+- **Web:** **Hono** on `Bun.serve`: small, fast and typed, with middleware for the host check, auth and JSON-only writes.
+- **Validation and types:** **Zod** schemas are the single source of truth. They validate REST input, generate the MCP tools' JSON Schemas, and give the web UI its types.
+- **Operation registry** (the parity mechanism, §9): each operation is declared once with a name, description, input schema, output schema, REST method and path, permission and handler. The REST adapter and the MCP adapter are both built from it.
+- **MCP:** the official TypeScript SDK (`@modelcontextprotocol/sdk`) in **streamable HTTP** mode, mounted at `/mcp` on the same server, using a fetch-style (web-standard) transport or adapter so it fits Hono.
+  - Claude Code connects with `claude mcp add --transport http dealscope <url>/mcp`, where the URL is `http://127.0.0.1:8780` locally or your server's HTTPS address. The Claude desktop app connects the same way. claude.ai on the web and phone connects from Anthropic's cloud, so it needs the server's public HTTPS address and OAuth (§4.2).
+  - There's no separate MCP process and no shared-file database.
+- **Database:** **`bun:sqlite`** (built in), WAL mode, behind a small repository layer, with no ORM.
+  - One write connection in the main thread. Its calls are synchronous and fast at this scale.
+  - Heavy jobs (catalog mining, reclassification) run in a **Bun Worker** with its own read-only connection, and send their writes back to the main writer.
+  - Migrations are numbered SQL files embedded in the executable, with a `schema_version` table recording which have run.
+- **HTTP client:** the built-in `fetch`, with a per-source wrapper for concurrency limits, delays, timeouts and backoff.
+- **HTML parsing:** **cheerio**, plus regex for embedded JSON (JSON-LD, Next.js data).
+- **Frontend:** TypeScript modules with **no framework**, bundled by Bun at build time and embedded in the executable.
+  - Build DOM with a small `h()` helper; never use `innerHTML` with data.
+  - Keep `safeUrl`, and the no-cache headers on the UI files.
+  - The UI imports its types from the shared Zod schemas.
+- **Config files:** `Bun.TOML.parse` reads `config.toml`; a small pure-JS TOML library (for example `smol-toml`) writes it when the owner edits settings.
+- **Passwords:** `Bun.password` (argon2id).
+- **Configuration:** instance settings live in `config.toml` in the Dealscope home folder (§4.4), editable by the owner from the Admin page and through MCP (except secrets). Each user's own settings live in the database (§4.5).
+  - Environment variables (`DEALSCOPE_*`) override it.
+  - Secrets come from the environment or the `.env` file in the home folder. They are never written to the config and never readable through the API or MCP.
+- **Data:** in the home folder's `data/` directory (§4.4).
+- **Listen address:** `host` and `port` settings (`DEALSCOPE_HOST`, `DEALSCOPE_PORT`). The defaults are `127.0.0.1` and `8780`. Set `0.0.0.0`, or a specific address, to listen on a server.
+- **Install and launch:** download one executable for your platform, put it in its own folder, and run it: `./dealscope` (or `dealscope.exe`). That folder becomes the home folder (§4.4). There's no Docker image, and no other CLI: searches, source tests and settings all happen in the UI or through MCP.
+
+### Module boundaries
+
+Dependencies point one way. **dependency-cruiser** rules enforce this in CI and in the test suite.
+
+```
+domain/      models, query syntax, derived states, product attributes, matching, ranking   ← depends on nothing
+sources/     marketplace plugins                                                           ← domain
+db/          repositories, migrations                                                      ← domain
+services/    runs, scheduler, searches, wants, listings, comps, agent, activity            ← domain + sources + db
+ops/         the operation registry                                                        ← services
+api/ mcp/    adapters built from ops/                                                      ← ops only
+static/      web UI; talks to /api only
+```
+
+Adapters never import each other, and never touch `db/` or `sources/` directly.
+
+### 4.1 Two deployment modes
+
+| | On your computer | On your server (VPS) |
+|---|---|---|
+| Listens on | `127.0.0.1:8780` | `0.0.0.0:8780` or a private address, behind a reverse proxy |
+| HTTPS | not needed | the reverse proxy (Caddy or nginx) terminates TLS for your domain |
+| Sign-in | optional while you're the only user | **required**, one account per person: the app refuses to start on a non-loopback address without it |
+| Claude Code / desktop app | `http://127.0.0.1:8780/mcp` | `https://your-domain/mcp` with a personal access token |
+| claude.ai web and phone | can't reach it | `https://your-domain/mcp` with OAuth |
+
+The code is the same in both modes. Only settings differ.
+
+### 4.2 Security
+
+**Everywhere:**
+- Check `Host` against a configured `trusted_hosts` list. This also protects against DNS rebinding on `/mcp`.
+- Every write takes a JSON body, so a plain form post can't trigger it. Return 415 otherwise.
+- Secrets are never readable through the UI, REST or MCP.
+- Image proxy:
+  - requires sign-in like everything else, so it can't become an open proxy
+  - only hosts on an allowlist
+  - https only
+  - no redirects
+  - an 8 MB size cap
+
+**When exposed (any non-loopback listen address):**
+- **Web UI sign-in:** each person has a username and password, stored as an argon2id hash (`Bun.password`). The owner account is created on first run.
+  - Session cookie: `HttpOnly`, `Secure`, `SameSite=Strict`.
+  - Rate-limit login attempts.
+- **Personal access tokens** for Claude Code, the desktop app and scripts, sent as `Authorization: Bearer`.
+  - Each user creates and revokes their own in their Account page. Tokens are created only in the UI, never through MCP.
+  - Stored hashed.
+  - Each token is named, so you can see which client did what in the activity log.
+- **OAuth 2.1 on `/mcp`** for claude.ai custom connectors: authorization code with PKCE, and dynamic client registration as the MCP authorization spec describes.
+  - Dealscope acts as its own small authorization server. The "authorize" step is the sign-in page plus a consent screen, so each friend's claude.ai connects as that friend.
+  - Tokens are short-lived and can be refreshed and revoked.
+  - Check claude.ai's current connector documentation when implementing this; don't assume a fixed header token will work there.
+- **Reverse proxy:** trust `X-Forwarded-*` headers only from the configured proxy address.
+- **Local convenience:** on loopback with sign-in turned off, every request acts as the owner. This is refused once a second user exists.
+
+### 4.3 Running on a server
+
+- **Install** by putting the release folder in place, for example `/opt/dealscope`, owned by the service user, and run it under a **systemd unit** with `Restart=on-failure` and `--home /opt/dealscope`. Code, data, config and logs all stay in that one folder. The README includes an example unit and an example Caddy config. There's no Docker image.
+- **Firewall:** expose only 443 (and 80 for certificate renewal). Dealscope's own port stays private behind the proxy.
+- **Backups:** a daily SQLite online backup (`.backup`) of `dealscope.db` into `data/backups/`, keeping the last 7 copies. Cached images don't need backing up.
+- **Marketplaces may treat a server differently from a home connection.** A VPS has a datacenter IP address, and Facebook, OfferUp and Craigslist sometimes block or challenge datacenter ranges even at personal volume. Search location is unaffected, because coordinates are sent with each search.
+  - Before relying on the server, run the live source tests from it.
+  - If a source is blocked there, it shows as blocked in the Sources page. Per §2.6, Dealscope doesn't route around it with proxies.
+  - The fallback is running Dealscope on a home machine, with the reverse proxy or a tunnel giving claude.ai access.
+
+### 4.4 The home folder: nothing written anywhere else
+
+Everything Dealscope reads or writes at runtime lives under one folder, the **Dealscope home**. For the release executable, that's the folder the executable is in (`dirname(process.execPath)`). In development (`bun run`), it's a gitignored `dev-home/` folder in the repo. `--home <path>` or `DEALSCOPE_HOME` overrides either.
+
+```
+dealscope/                  the home folder
+  dealscope                 the executable (dealscope.exe on Windows)
+  config.toml               instance settings (owner-editable)
+  .env                      secrets (eBay keys, DEALSCOPE_TOKEN …)
+  data/
+    dealscope.db            plus its -wal and -shm files
+    images/                 image cache
+    backups/                daily database backups
+    tmp/                    any temporary files
+  logs/                     rotated log files
+```
+
+- **Nothing outside it:** no `~/.config`, `~/.local`, `~/.cache`, `/tmp` or system directories. Temporary files go in `data/tmp/`, and code never calls `os.tmpdir()`. A test fails if any code path resolves a write location outside the home folder.
+- **Tests write only inside the repo**: each test gets a temporary home folder under a gitignored `.test-tmp/`.
+- **Build tools:** Bun's package cache is pointed inside the project in `bunfig.toml` (`[install.cache] dir = ".cache/bun"`), so a development checkout stays self-contained too.
+- `.gitignore` covers `dev-home/`, `data/`, `logs/`, `.env`, `.test-tmp/`, `.cache/`, `node_modules/` and `dist/`.
+
+### 4.5 Users: one owner, a few invited members
+
+- **Roles:** `owner`, the first account, and `member`. The owner can do everything a member can, plus the admin operations.
+- **Invites:** the owner creates an invite link, valid for 7 days and for one use, and sends it themselves; there's no email server. The friend opens it and picks a username and password.
+- **Owner admin:** list users, disable or re-enable them, issue a password-reset link, revoke invites, see usage per user (runs, requests, searches, wants), and set quotas.
+- **What's personal (has a `user_id`):**
+  - searches and wants, with their runs
+  - hides, verdicts, targets, notes
+  - preferences and suggestions
+  - comparisons, feedback (personal reasons), activity
+  - agent state, tokens, sessions, OAuth grants
+  - user settings: home location, radius, default schedule
+- **What's shared (facts about the world):**
+  - listings and their details
+  - observations and availability checks
+  - the mined product catalog, classifications and claims, condition signals
+  - comparables, source health, the image cache
+- **Classification claims are shared**, and record who made them. If one friend's Claude shows a listing is 47mm, everyone's want matching benefits. Your own claim always wins in your view, and conflicting claims mark the attribute disputed (§7.4). Factual feedback appears to friends as capped warnings; personal reasons stay private (§7.5).
+- **Settings in two layers:**
+  - **instance**, owner only, in `config.toml`: enabled sources, rate limits, eBay keys, quotas, trusted hosts
+  - **user**, in the database: home location, radius, default schedule
+- **Quotas**, defaults set by the owner:
+  - at most 20 saved searches and 10 wants per member
+  - schedules no more often than every 2 h
+  - at most 10 active scratch searches
+- **Everything comes from one server address**, so politeness is global, not per user (§12).
+- **SQLite is still enough.** A handful of users is far below its limits.
+
+### 4.6 Build and release
+
+- **Development:** `bun install`, then `bun run dev` (the server with file watching, using `dev-home/`), `bun test`, `bun run check` (Biome lint and format, `tsc --noEmit`, dependency-cruiser).
+- **Release build:** `bun build src/main.ts --compile --minify --sourcemap --target=<target> --outfile dist/dealscope-<target>`. The web UI bundle, SQL migrations, the default config template and the MCP instructions are embedded in the executable.
+- **Targets**, all built from one Linux machine:
+
+| Target | File | Notes |
+|---|---|---|
+| `bun-linux-x64` | `dealscope` | your VPS, most Linux machines |
+| `bun-linux-arm64` | `dealscope` | ARM servers, Raspberry Pi |
+| `bun-linux-x64-musl` | `dealscope` | Alpine and other musl-based systems |
+| `bun-windows-x64` | `dealscope.exe` | Windows 10 and 11 |
+| `bun-darwin-arm64`, `bun-darwin-x64` | `dealscope` | macOS on Apple Silicon and Intel |
+
+- **Packaging:** each release asset contains the executable, `README`, `LICENSE` and `config.example.toml`. Linux and macOS ship as `.tar.gz`, which keeps the executable bit; Windows ships as `.zip`. A `SHA256SUMS` file goes alongside.
+- **GitHub Actions:**
+  - on every push: `bun run check` and `bun test`
+  - on a version tag: build all targets on an Ubuntu runner, then run a **smoke test on real Linux, Windows and macOS runners** (start it with a temporary home, check `GET /health`, stop it, and confirm nothing was written outside the home), then attach the archives to the GitHub release
+- **Versioning:** semver tags. `dealscope --version` prints the version and the git commit.
+- **Unsigned for now.** The README explains the first-run warnings:
+  - Windows SmartScreen: "More info", then "Run anyway"
+  - macOS Gatekeeper: right-click, then Open
+  - Linux: `chmod +x` if the executable bit was lost
+- **Updating:** download the new release and replace the executable. The home folder's `data/`, config and `.env` stay. Migrations run automatically on start, after an automatic database backup. There's no auto-updater.
+
+## 5. Data model
+
+Everything below is the source of truth. Every derived state is defined in §5.2.
+
+```sql
+-- People
+users(id INTEGER PK, username TEXT UNIQUE, display_name TEXT, password_hash TEXT,
+      role TEXT,                                       -- owner | member
+      status TEXT,                                     -- active | disabled
+      created_at, last_login_at)
+invites(id PK, token_hash TEXT, role TEXT, created_by FK, expires_at, used_by NULL FK, used_at NULL, revoked_at NULL)
+sessions(id PK, user_id FK, token_hash TEXT, created_at, expires_at, last_seen_at)
+api_tokens(id PK, user_id FK, name TEXT, token_hash TEXT, created_at, last_used_at, revoked_at NULL)
+oauth_clients(...) + oauth_grants(user_id FK, client_id, …)  -- as the MCP authorization spec needs
+user_settings(user_id PK FK, home_json TEXT, radius_km REAL, default_schedule_minutes INT NULL, updated_at)
+
+-- Sources and their health
+source_health(source TEXT PK, status TEXT,          -- ok | degraded | blocked | disabled
+              last_ok_at, last_error_at, last_error TEXT, consecutive_failures INT)
+
+-- One row per marketplace listing, keyed by (source, source_listing_id)
+listings(id INTEGER PK, source TEXT, source_listing_id TEXT, url TEXT,
+         title TEXT, image_url TEXT, location TEXT, condition TEXT,
+         seller TEXT NULL,                            -- never stored for eBay (§7.7)
+         mpn TEXT NULL, category TEXT NULL,           -- from eBay item data where available
+         first_seen_at, last_seen_at, raw_json TEXT,
+         UNIQUE(source, source_listing_id))
+
+-- Fetched on demand (agent or drawer); refreshed when stale
+listing_details(listing_id PK FK, description TEXT, photos_json TEXT, seller_json TEXT NULL,  -- seller_json never for eBay
+                posted_at, fetched_at)
+
+-- Wants: a product spec you're looking for
+wants(id INTEGER PK, user_id FK, name TEXT,
+      model_id NULL FK, scope TEXT,                    -- model | series | family; NULL model = temporary want
+      constraints_json TEXT,                           -- axis constraints, e.g. {"size":"51","lens":"sapphire"}
+      text_filter TEXT NULL,                           -- e.g. +"pro 2" for a model the catalog doesn't know yet
+      target_price REAL NULL, max_price REAL NULL, condition TEXT NULL,
+      status TEXT,                                    -- active | paused | found
+      schedule_minutes INT NULL, created_by TEXT,     -- user | agent
+      created_at, updated_at)
+
+-- A query that gets run
+searches(id INTEGER PK, user_id FK, kind TEXT,                   -- saved | scratch | want
+         want_id NULL FK,                             -- set when kind = want (generated query)
+         name TEXT, query TEXT, params_json TEXT,     -- price range, sources, location overrides
+         schedule_minutes INT NULL,                   -- NULL = manual only (wants schedule their own searches)
+         expires_at NULL,                             -- scratch searches expire unless promoted
+         created_by TEXT, created_at, archived_at NULL)
+
+-- One execution of a search
+runs(id INTEGER PK, search_id FK, seq INT,          -- seq = 1,2,3… per search (a counter, not time)
+     trigger TEXT,                                   -- schedule | ui | agent
+     started_at, finished_at, status TEXT,           -- running | ok | partial | failed
+     source_results_json TEXT)                       -- per source: count, pages, error
+
+-- Fact: listing L appeared in run R at price P
+observations(run_id FK, listing_id FK, price REAL NULL, shipping REAL NULL,
+             position INT, PRIMARY KEY(run_id, listing_id))
+
+-- Fact: availability check result
+availability_checks(id PK, listing_id FK, checked_at, result TEXT,   -- live | gone | unknown
+                    method TEXT, detail TEXT)
+
+-- Product catalog (shared, mined; §7.2)
+catalog_models(id PK, canonical_key TEXT UNIQUE,      -- e.g. garmin|fenix|8
+               brand, family, model, series NULL, display_name,
+               status TEXT,                            -- provisional | established | rejected
+               merged_into NULL FK, first_seen_at, updated_at)   -- no eBay-derived counts or prices stored
+catalog_aliases(model_id FK, alias TEXT, PRIMARY KEY(model_id, alias))
+catalog_axes(model_id FK, axis TEXT, value TEXT,
+             origin TEXT,                              -- ebay_field | title | price_cluster
+             PRIMARY KEY(model_id, axis, value))
+catalog_mpns(mpn_norm TEXT PK, model_id FK, axes_json TEXT)
+catalog_samples(id PK, query TEXT, fetched_at, items INT, details INT)   -- what was mined, and when
+
+-- Classification and claims (shared, with per-user overrides; §7.3–7.4)
+classifications(listing_id PK FK, model_id NULL FK, family TEXT NULL, axes_json TEXT,
+                confidence REAL, flags_json TEXT,      -- leftover words, uncertain, provisional model
+                catalog_version INT, classified_at)
+claims(id PK, listing_id FK, attr TEXT,                -- model | an axis name
+       value TEXT, source TEXT,                        -- rules | agent | user
+       user_id NULL FK, evidence TEXT NULL, confidence REAL,
+       withdrawn_at NULL, created_at)
+condition_signals(listing_id FK, signal TEXT,          -- for_parts | damaged | bad_condition | shutter_count | battery | bundle | scam
+                  value TEXT NULL, source TEXT, user_id NULL FK, confidence REAL, created_at)
+
+-- Market knowledge (§7.9); shared unless marked private
+market_observations(id PK, reported_by FK, kind TEXT,  -- sold | offer_accepted | retail | asking_elsewhere | trade_in | bound | velocity | supply | event | regional
+                    model_id NULL FK, scope TEXT, constraints_json TEXT, listing_id NULL FK,
+                    price REAL NULL, price_low REAL NULL, price_high REAL NULL, count INT NULL,
+                    condition TEXT NULL, period_start NULL, period_end NULL, expires_at NULL,
+                    source_label TEXT, evidence TEXT, confidence REAL,
+                    visibility TEXT,                   -- shared | private
+                    created_at, retired_at NULL)
+model_notes(id PK, reported_by FK, model_id FK, scope TEXT, kind TEXT,  -- valid_combo | identify | issue | value_factor | scam_pattern
+            body TEXT, structured_json TEXT NULL,      -- e.g. {"axis":"display","excluded":"solar","when":{"size":"43"}}
+            source_label TEXT, evidence TEXT, confidence REAL, visibility TEXT, created_at, retired_at NULL)
+purchases(id PK, user_id FK, listing_id NULL FK, model_id NULL FK, constraints_json TEXT,  -- "Bought it"
+          price REAL, condition TEXT, bought_at, share BOOLEAN)
+
+-- Comparable cache (eBay asking: max 6 h, never history) and the calibration factor
+comps_cache(model_id FK, constraints_key TEXT, condition TEXT, source TEXT,
+            summary_json TEXT,                         -- median, range, count; no per-listing eBay rows kept
+            fetched_at, expires_at, PRIMARY KEY(model_id, constraints_key, condition, source))
+calibration(category TEXT, condition TEXT, factor REAL, points INT, updated_at, PRIMARY KEY(category, condition))
+
+-- Personal marks (per user)
+search_hides(search_id FK, listing_id FK, hidden_at, by TEXT, PRIMARY KEY(search_id, listing_id))  -- user via search
+listing_marks(user_id FK, listing_id FK, verdict TEXT NULL,       -- saved | passed | bought | NULL
+              target_price REAL NULL, price_at_verdict REAL NULL, too_much_at NULL,
+              updated_by TEXT, updated_at, PRIMARY KEY(user_id, listing_id))
+notes(id PK, user_id FK, listing_id FK, author TEXT, topic TEXT,  -- topic: general | seller (seller notes are always private)
+      body TEXT, created_at)   -- author: user | agent
+preferences(user_id PK FK, body TEXT, updated_at, updated_by TEXT)
+preference_suggestions(id PK, user_id FK, body TEXT, rationale TEXT, status TEXT,  -- pending | accepted | dismissed
+                       created_at, resolved_at)
+comparisons(id PK, user_id FK, name, created_at) + comparison_items(comparison_id, listing_id, note)
+
+-- Feedback: thumbs up/down with reasons, from people and Claude (§7.5)
+feedback(user_id FK, listing_id FK, author TEXT,          -- user | agent (Claude acting for this user)
+         vote INT NULL,                                   -- +1 | -1 | NULL (reasons only)
+         reasons_json TEXT,                               -- personal: too_expensive | not_my_spec | too_far | not_interested
+                                                          -- factual: wrong_product | damaged | for_parts | bad_condition | scam | sold
+         note TEXT NULL, price_at_feedback REAL, created_at, updated_at,
+         PRIMARY KEY(user_id, listing_id, author))
+
+-- Agent (per user)
+agent_state(user_id FK, key TEXT, value TEXT, updated_at, PRIMARY KEY(user_id, key))          -- e.g. agent_cursor for whats_changed
+
+-- Activity log: every write by the agent (and the user), with what's needed to undo it
+activity(id PK, user_id FK, actor TEXT,                  -- user | agent
+         via TEXT NULL,                                   -- session, or the token / OAuth client name
+         op TEXT, target TEXT, before_json TEXT, after_json TEXT,
+         undone_at NULL, created_at)
+
+-- Change log, written at the end of each run and each check batch
+changes(id INTEGER PK AUTOINCREMENT,      -- id doubles as the "since" cursor
+        user_id FK, search_id NULL, want_id NULL, listing_id FK,
+        kind TEXT,                         -- new | price_drop | price_rise | target_met | want_match | gone | back
+        old_value REAL NULL, new_value REAL NULL, run_id NULL, created_at)
+```
+
+### 5.1 Notes on the model
+- Price history is just the observations ordered by run, with no separate history table. A price "change" is when one observation's price differs from the previous one for that listing, across all searches.
+- Store marks per user and per listing, except hiding, which is per search.
+- Observations are shared facts. A listing's **current price** uses the newest observation from anyone's search, so friends keep each other's prices fresh. "New in a search" still only looks at that search's own runs.
+- Repositories take the user explicitly. No query on a personal table may run without a `user_id` filter; a repository-layer guard enforces it.
+- A want owns its generated searches (`kind = want`). Its matches come from **the whole shared listing pool**: every listing classified to its model, whoever's search found it. "New for you" is tracked per user.
+- Factual feedback reasons also write `claims` or `condition_signals` rows, so there's one source of truth for each kind of fact.
+- When a search is deleted, delete its runs, observations, hides and changes. Then remove listings that are no longer observed anywhere and carry no marks, notes, feedback, claims, comparisons or want matches for any user.
+- `activity` stores enough of the before state to undo each write. Undo writes a new activity row; it never deletes history.
+
+### 5.2 Derived states
+
+Each state should be one SQL query, view or pure function, with tests.
+
+| State | Definition |
+|---|---|
+| **latest run** of a search | the run with the highest `seq` and status `ok` or `partial` |
+| **new** in a search | the listing's first observation in this search is in the latest run |
+| **seen** | the listing has an observation in the latest run |
+| **missing** | observed in an earlier run of this search, not in the latest one, and not confirmed gone |
+| **gone** | the newest availability check is `gone`, and no observation came after that check |
+| **current price** | the price in the listing's newest observation, across all searches |
+| **dropped this run** | its price in the latest run is below its price in the previous observation |
+| **price drop overall** | the current price is below the first price observed |
+| **target met** | a `target_price` (on the listing, or on a want it matches) is set, and the current price is at or below it |
+| **your value** of an attribute | your own claim if you made one, else the shared value |
+| **shared value** of an attribute | people's claims, else evidence-backed agent claims, else the rules. If claims at the top level disagree: **disputed**, treated as unknown. |
+| **want match level** | **match**: in scope, every constrained axis known and equal, no accessory or for-parts signal, nothing disputed. **likely**: nothing conflicts, but something is unknown, disputed, provisional or uncertain. **mismatch**: different model, conflicting axis, or accessory. |
+| **comparable range** | from the strongest source with at least 5 eligible points (§8.1), for the variant itself, or a clearly labeled broader set if it's thin: median, range, count, age, source, level used, confidence |
+| **estimated sale price** | §8.2, with range and confidence |
+| **suggested offer** | §8.3 |
+| **friend warnings** | count of other users' factual feedback reasons on a listing, by reason |
+
+Pitfalls to avoid:
+- **Use run `seq` counters, never timestamps,** for "new" and "latest". Two runs in the same second make timestamps unreliable.
+- **Missing does not mean gone.** A listing is gone only when its page confirms it, through a source availability check. Facebook returns a different set of about 15 results per page on each request, so absence proves nothing.
+- A `live` check result on a missing listing should keep it out of the gone state. It stays missing, with "still up" shown in the UI.
+
+## 6. Sources
+
+### 6.1 Interface
+
+```ts
+interface Source {
+  name: "facebook" | "craigslist" | "offerup" | "ebay";
+  displayName: string;
+  capabilities: Set<"search" | "paging" | "availability" | "details" | "images" | "comps_asking" | "catalog">;
+
+  configured(cfg: InstanceConfig): { ok: boolean; reason?: string };
+  search(q: SourceQuery): Promise<SourcePage>;                        // one page
+  check?(listing: ListingRef): Promise<Availability>;                 // "live" | "gone" | "unknown"
+  details?(listing: ListingRef): Promise<ListingDetails | null>;
+  comps?(q: CompsQuery): Promise<Comp[]>;                             // eBay only
+  catalogSample?(query: string, n: number): Promise<CatalogItem[]>;  // eBay only: item specifics, MPN, category
+}
+
+type SourceQuery = {
+  text: string;               // positive terms only (operators already removed)
+  priceMin?: number;
+  priceMax?: number;
+  location: Location;         // lat, lon, zip, radiusKm, city, state
+  cursor?: string;            // for paging
+  limit: number;
+};
+
+type SourcePage = {
+  listings: RawListing[];     // normalized: sourceListingId, url, title, price, image, …
+  nextCursor?: string;
+};
+```
+
+- The run executor handles paging, limits, timeouts and error isolation, so sources stay simple.
+- A source throws `SourceBlocked` (403, challenge or login wall) or `SourceError`. The executor records these in `source_health` and carries on with the other sources. The run's status becomes `partial`.
+- Rate limits: one concurrent request per source, at least 1–2 s between pages, and exponential backoff on errors. After 3 blocked runs in a row, set the source to `blocked` and stop scheduling it until a manual source test succeeds (the Sources page's "test now").
+- **Each user's home location** (lat, lon, zip, radius) lives in their user settings. There are no built-in defaults for anyone's location. Each source maps it to its own format, such as Craigslist site subdomains or OfferUp parameters. A search or want can override it.
+
+### 6.2 Source notes
+
+Hard-won details about each marketplace. They explain code that might otherwise look odd.
+
+| Source | Notes |
+|---|---|
+| Facebook | **Page with the cursor** in `variables.cursor`, up to about 4 pages; a single page gives about 15 results that change from request to request. Set `commerce_enable_shipping: false` to get local results only. The item page `/marketplace/item/{id}/` serves both the availability check (an `og:title` means live, a bare "Facebook" title means gone) and **details** (description, photos). **Image URLs expire after about 5 days**, so cache them early. The `doc_id` changes now and then; keep it in config. |
+| Craigslist | **Photos come only from the JSON-LD block `ld_searchpage_results`**, matched by title; the cards carry none. Don't truncate the page before parsing. Availability: 404/410 or "deleted" text means gone; `id="postingbody"` means live. The posting page also gives details. |
+| OfferUp | Item pages sit behind Cloudflare: **no availability check and no details**, so return `unknown` or `None` and don't try to get around it. |
+| eBay | **Production keys only**: refuse sandbox keys with a clear message (sandbox keys return almost no listings, so a source using them would fail silently). Item details (`fieldgroups=PRODUCT`) give item specifics, MPN and category for the catalog. **Never store seller data.** Don't port `ebay_public.py`. Also provides comps (§8) and catalog samples (§7.2). |
+
+## 7. Searches, wants, the product catalog and feedback
+
+### 7.1 Two kinds of looking
+
+| | Search (broad) | Want (product) |
+|---|---|---|
+| Example | "garmin", "garmin watch" | Fenix 8, 51mm, sapphire, under $600 |
+| You give | a query | a spec, in the UI or in plain words to the agent |
+| Points at | nothing in the catalog | a **catalog model** plus **constraints** on its axes (§7.3) |
+| Queries run | the one you typed | several, generated from the model's learned aliases and the constraints: "fenix 8", "fenix 8 51mm", "fenix 8 sapphire", "fenix8" |
+| Results | ranked, optionally **grouped by catalog model** (Fenix 7: 5 listings, $250–400; Instinct 2: 8; unidentified: 12) | classified as **match**, **likely** or **mismatch** |
+| Draws from | its own runs | **the whole shared listing pool**: every listing classified to its model, whoever's search found it |
+| Target price | per listing ("too much") | on the want, applying to every matching listing |
+
+- **"New for you" is per user.** A listing is new in your want the first time it matches *for you*, even if a friend's search found it last week. A friend's search query is never shown to you; only the public listing enters the pool.
+- **Scratch searches** are searches with `kind = scratch` and an expiry date (default 7 days). The agent uses them to explore wording without cluttering your sidebar. You or the agent can promote one to a saved search, or turn it into a want.
+- **"Want this kind":** from any listing, create a want pre-filled from that listing's model and known axis values, then adjust it.
+
+### 7.2 The product catalog: mined from eBay, never hand-written
+
+There are **no hand-curated product lists**. The catalog is learned from eBay's structured listing data and is shared by every user of an instance. Two spikes in December 2026 (Garmin Fenix: 326 listings; Sony a7 and Canon R6: 580 listings) shaped this design. Their findings are summarized in §7.8.
+
+**What the catalog holds:**
+- **Models.** A canonical key built from normalized brand, family and model, for example `garmin|fenix|8` or `sony|a7r|v`. `UNIQUE(canonical_key)`.
+- **Axes per model** with allowed values: size 43 / 47 / 51; display AMOLED / Solar; lens sapphire / standard; configuration body / kit / bundle.
+- **Aliases** learned from titles ("fenix 8", "fēnix 8", "fenix8", "f8").
+- **Known MPNs** for each model and axis combination, where they exist.
+- **Status:** `provisional` or `established`. Also `merged_into` for merges, and `rejected`.
+
+**How it's built.** It runs on demand. When a search or want touches an area the catalog doesn't cover, or covers only provisionally, Dealscope samples about 200 eBay listings through the Browse API, with full item details for about 100 of them. It then:
+1. **Normalizes text:** case, accents, units ("51 mm" becomes 51), and **generation markers** ("II" = "2" = "M2" = "Mark II" = "Mark Ⅱ"). Generation markers were the main source of errors in the camera spike. These are generic rules, not product lists, and they apply to every category.
+2. **Votes on the model.** Each listing votes with its eBay Model field and its title, after normalization. **When the title is more specific than the Model field, the title wins**: sellers often drop the generation, writing "a7" for an a7 II.
+3. **Uses the MPN as a confirming anchor.** The manufacturer part number is normalized (punctuation and color suffixes like `/B` stripped, fields holding two MPNs split) and treated as an opaque code. An MPN is accepted for a model only when its listings' titles agree. That filters out junk like `ALPHAA7II` or stray UPCs. Accepted MPNs strongly tie listings to a model and axis combination. Coverage is about 37–53%, so the MPN confirms; it isn't required.
+4. **Learns axes and values.** Candidate axes come from eBay fields and from title words. An axis is kept when its values recur and the price moves with it (checked in memory, not stored; §7.7). Values seen in fewer than 3 listings are noise.
+5. **Discovers hidden axes from prices.** When listings of one model split into two price clusters, and certain title words predict which cluster ("body", "kit", "28-70mm"), that becomes an axis. This is how **configuration** (body only vs kit) is found for cameras, even though eBay's own lens field is filled on about 1% of listings.
+6. **Separates condition from identity.** Shutter count, "for parts", battery health and bundled extras affect price but don't change which product it is. They become **condition signals** on the listing (§7.6), not catalog axes.
+7. **Excludes accessories** using eBay's category (bands, batteries and cases sit in their own categories) and accessory words learned from those categories' titles.
+8. **Sets maturity.** A model is `provisional` until it has enough supporting listings over time (default: 15 listings across at least 2 samples), then `established`. Provisional models work, but they're labeled, and wants on them treat matches more cautiously.
+
+**New models are found automatically.** Both spikes surfaced models nobody had added: Fenix 9 Pro, a7 V, a7R VI, R6 Mark III. When eBay barely knows a model yet, recurring unmatched phrases in FB, Craigslist and OfferUp titles ("fenix 8 pro 2" in 14 listings) create a **low-confidence provisional model**. eBay sampling for that phrase is retried later, and the model firms up as evidence arrives.
+
+**What never creates a model:** a user's search text, a want spec, or an agent's guess. Those can only point at existing models or **request mining** for a phrase (`request_catalog_lookup`), which runs the pipeline above. If the evidence isn't there, nothing is created, and the user gets a temporary family-level want with a text filter (`+"pro 2"`) so the hunt can start anyway.
+
+**Without eBay keys,** mining falls back to title phrases alone. That's noticeably weaker, and the README says so up front.
+
+**Owner tools,** for the rare ambiguous case:
+- **New models list:** recent provisional models, with example listings and Reject or Merge buttons.
+- **Merge** B into A, in one transaction: B gets `merged_into = A`; wants, classifications and cached comparables are re-pointed; it's logged and can be undone. Old references to B keep resolving.
+- **Split** a model whose listings turn out to be two products; affected listings are reclassified.
+- **Catalog check report:** models whose aliases overlap, or titles that match two models equally well.
+
+**Reclassification.** Classification is deterministic over stored titles and descriptions, so catalog changes (merges, splits, a model becoming established, new aliases) trigger a background job that re-runs extraction. Claims made by people and agents are kept.
+
+### 7.3 Classifying listings, and matching wants
+
+Every listing, whichever search found it, is classified **once, for everyone**:
+- a **model**, or `unknown` (with the family if that's clear)
+- known **axis values**
+- a confidence
+- **leftover-word flags**
+
+Two extraction rules keep near-identical models apart:
+- **Longest alias match wins.** "fenix 8 pro" is tried before "fenix 8".
+- **Leftover model-like words lower confidence.** If "fenix 8 pro" matches but "2" follows it, the listing is marked uncertain, not confidently a Fenix 8 Pro.
+
+**Partial specs are not products.** "Fenix 8 51mm" is the Fenix 8 model with `size = 51` and the other axes open. "Fenix 8 51mm AMOLED" is the same model with a narrower constraint, so everything it matches also matches the broader want. "Fenix 8 Pro 51mm" is a different model. A want can widen to a **series** (all Fenix 8 models) or a whole family.
+
+**Match levels**, recalculated after each run and whenever claims or the catalog change:
+- **match:** the listing's model is in the want's scope, every constrained axis is known and equal, there's no accessory or "for parts" signal, and nothing is disputed
+- **likely:** nothing conflicts, but a constrained axis is unknown or **disputed**, or the model is provisional or uncertain. The agent can resolve these from details and photos.
+- **mismatch:** a different model, a constrained axis that differs, or an accessory. Kept for transparency, never shown as a match.
+
+A new match or likely writes a `want_match` row to that user's change log.
+
+**Query generation for wants:** the model's top aliases, plus each constrained axis value on its own, plus spacing variants. Cap it at about 4 to 6 queries per want, to stay polite. You or the agent can edit the list.
+
+### 7.4 Claims and disputes: when people disagree about a listing
+
+Classification facts are stored as **claims**, never overwritten. Each claim has the listing, the attribute (model or an axis), the value, the source (rules, agent or user), who made it, its evidence ("case back photo shows 51mm"), its confidence and when.
+
+- **Your own claim always wins in your view.** You never have to argue with a friend to get your matching right.
+- **The shared value**, for everyone who hasn't weighed in: people's claims beat evidence-backed agent claims, which beat the rules. If claims at the same level disagree, the attribute is **disputed**.
+- **What disputed changes:**
+  - Want matching for others: at most **likely**, never match, with a note.
+  - Comparables: disputed listings are left out of shared comparables.
+  - Drawer: shows every claim with who made it and its evidence, plus a "disputed" badge.
+- **How a dispute ends:** the claims come to agree, someone adds stronger evidence and the other withdraws (`withdraw_claim`), or the owner resolves it (`resolve_attribute`, logged and undoable).
+- When asked about a disputed listing, Claude can fetch the photos and add an evidence-backed claim.
+
+### 7.5 Feedback: thumbs up or down, with reasons
+
+Every listing has one feedback action per person: 👍 or 👎, plus optional reason tags. Claude records its judgments through the same system, as written by Claude. The UI shows who gave each piece of feedback ("you", "Claude", "Sam"), and the activity log and undo cover all of it.
+
+**Personal reasons** affect only your view and are never shared:
+- **too expensive:** this is "too much", and it asks for a target price
+- not my style or spec
+- too far away
+- not interested (the same as Pass)
+
+**Factual reasons** are claims about the listing, so they also inform your friends:
+
+| Reason | Where it goes |
+|---|---|
+| wrong product or wrong category | becomes a model claim (§7.4) |
+| damaged / for parts / bad condition | becomes a condition signal (§7.6) |
+| looks like a scam | a warning on the listing |
+| already sold | triggers an immediate availability check |
+
+**Sharing between friends:** your own feedback always wins in your view. Friends' factual reasons appear as visible warnings ("flagged damaged by 2 people") and nudge the score slightly (§11). They never hide a listing.
+
+**Learning, but only with your approval.** When your feedback shows a pattern (you keep thumbs-downing "for parts", accessories, or listings more than 30 miles away), Claude proposes a preference with `suggest_preference`. Once you accept it, it becomes an **explicit, visible ranking rule** ("you usually skip 'for parts'"), never a hidden weight.
+
+### 7.6 Condition signals
+
+These are kept on the listing, separate from product identity:
+- for parts or not working
+- damaged or bad condition
+- shutter count, battery health
+- bundled extras, such as extra batteries, bands or a charger
+
+They come from titles and descriptions (rules), from Claude's reading of details and photos, and from factual feedback. Each has a source and a confidence, like claims. They feed ranking, and "for parts", damaged and scam-flagged listings are left out of comparables.
+
+### 7.7 eBay data rules
+
+- **Production keys only.** The eBay source refuses sandbox keys with a clear message. The sandbox has almost no real listings, so it would fail silently otherwise.
+- **Never store eBay member data**: no seller usernames, seller IDs or feedback profiles. This keeps Dealscope eligible for eBay's Marketplace Account Deletion **exemption**, which each person applies for when creating production keys. The README walks through it.
+- **License terms (checked December 2026, eBay API License Agreement):**
+  - Displayed eBay **listing data may be at most 6 hours old**; other eBay content at most 24 hours (§8.1(c)). Otherwise show its age.
+  - Delete eBay content once it's no longer public on eBay (§8.1(b)), and keep copies only as long as needed (§3.1, §9.7).
+  - eBay owns content "derived" from its content (§5).
+  - Don't use eBay content to train algorithms or "conduct machine learning" (§9.10).
+  - Don't use it "to suggest or model prices" (§9.5). This is most likely aimed at pricing eBay listings, but it's ambiguous for our use.
+  - In a "Public Display", eBay content can't be mixed with non-eBay content (§8.1(b)). "Public Display" isn't defined.
+  - Restricted APIs (pricing and sales data, which almost certainly includes Marketplace Insights) can't be fed into an AI tool eBay doesn't license, without written consent (§8.5).
+- **What this means in Dealscope:**
+  - **eBay listings and asking prices** are cached at most 6 hours, purged when the listing ends, and never kept as long-term price history. In the UI, eBay rows appear in their own visually separate section.
+  - **The catalog stores plain product facts only:** model names, axis values, aliases and MPNs. eBay prices and support counts are used **in memory** during mining (for example, to check whether a title word moves price and so belongs to a product's identity) and never persisted. This is the "facts-only" reading, **decided December 2026**.
+  - Mining is statistical voting over facts, not model training. Keep it simple and explainable so it stays clearly on the right side of license §9.10.
+  - **Optional:** email eBay to ask about Insights access, AI use, the derived catalog, and the §9.5 price question, all at once.
+- Item details are fetched sparingly, about 100 per sample, well within the Browse API's daily call limit, and through the shared request budget (§12).
+- **No scraping of eBay pages**, including the sold-listings page. It returns 403 to programs, eBay's user agreement prohibits scrapers, and getting around it breaks §2.6. Sold prices come from §8's legitimate sources, including what people report (§7.9).
+
+### 7.8 Spike findings (December 2026)
+
+| | Garmin Fenix | Sony a7 | Canon R6 |
+|---|---|---|---|
+| eBay Model field present | 83% | 97% | 100% |
+| Different spellings of it | 57 | 68 | 23 |
+| Model field agrees with the title, normalized | — | 94% | 88% |
+| MPN present | 53% | 49% | 37% |
+| MPN groups agree on the model | yes | yes (14/14, 14/14) | yes (11/12) |
+| Extra price-defining axis | size, display, lens (in titles) | body vs kit (titles only) | body vs kit |
+| In the right eBay category | 92% | 97% | 100% |
+
+Prices clustered tightly by model and axes, for example: Fenix 8 51mm Solar Sapphire used ~$558; a7 II used body ~$385 vs kit ~$500; R6 body ~$1,149 vs R6 Mark II body ~$1,695. The sample scripts and raw data are throwaway; keep only these findings, and don't commit eBay data.
+
+### 7.9 Market observations and model notes
+
+People know things about the market that no API provides. Dealscope records them as structured, attributed facts. Most arrive through Claude: you paste a screenshot (eBay sold results, Terapeak, Mercari, a forum post, a text from a friend) or just say something like "I'm seeing these sell as low as $120". Claude extracts the facts, maps them to catalog models and axes, **shows you what it understood, and saves only after you confirm**. The UI has the same forms for typing them in yourself. Dealscope stores the extracted facts, not the screenshots.
+
+**Group 1: price signals** (`market_observations`)
+
+| Kind | Example | Used for |
+|---|---|---|
+| `sold` | "14 sold Nov 20 – Dec 10, median $540" | reported-sale comparables, and calibrating the estimate (§8) |
+| `offer_accepted` | "seller took $450, asking was $520" | typical negotiation room per category, which drives **suggested offers** |
+| `retail` | "Garmin has it at $649 this week" | the **ceiling**: used isn't a deal near the new price, and retail sales pull used estimates down |
+| `asking_elsewhere` | "Mercari has three at $560–600" | more asking data, labeled by site |
+| `trade_in` | "Garmin trade-in gives $200" | a **floor** |
+| `bound` (low / high) | "sells as low as $120" | widens the expected range, so a $130 listing isn't flagged as a likely scam |
+
+**Group 2: supply, demand and timing** (`market_observations`)
+
+| Kind | Example | Used for |
+|---|---|---|
+| `velocity` | "under $500 these go within a day" | urgency in `find_deals` ("priced to go"); checked against Dealscope's own disappearance times |
+| `supply` | "tons of 47mms listed lately" | patience ("your target is realistic") |
+| `event` | "Fenix 9 announced", "prices dip after Christmas" | timing advice ("prices likely to drop, consider waiting"); expires after the event window |
+| `regional` | "cheaper in the Inland Empire than LA" | a hint to widen the radius or move a search's location |
+
+**Group 3: product knowledge** (`model_notes`, shared per catalog model)
+
+| Kind | Example | Used for |
+|---|---|---|
+| `valid_combo` | "the 43mm doesn't come in Solar" | catalog constraints; impossible combinations get flagged during classification |
+| `identify` | "the Pro has a flashlight and an LTE icon" | hints Claude uses on photos and descriptions to resolve "likely" and disputed listings |
+| `issue` | "a7 III over 100k shutter clicks is worth less", "early Fenix 6 screens delaminate" | condition signals, plus **questions to ask the seller**, shown in the drawer and by Claude |
+| `value_factor` | "box and charger add ~$30", "carrier-locked phones go for less" | value adjustments for bundles and missing pieces |
+| `scam_pattern` | "fake Fenix 8s from new FB accounts with stock photos, ~$150" | scam warnings on matching listings, alongside outlier detection |
+
+**Group 4: seller notes** (personal, never shared)
+
+"Relists the same item weekly", "looks like a dealer", "no-showed me". These are about private individuals, so they stay **personal notes attached to the listing**. They're never shared with friends and never built into a profile of a person.
+
+**Rules for every observation and note:**
+- **Provenance:** who reported it, the source label ("eBay sold, screenshot", "Mercari", "Sam's purchase"), the evidence text, and when.
+- **Confidence:** lower for an offhand statement than for 14 sales read from a screenshot.
+- **Scope:** a catalog model plus constraints, a series or family, or a single listing.
+- **Ageing:** price and market observations lose weight over time (half weight after 60 days by default) and drop out of calculations once stale. Events expire after their window. Model notes don't expire but can be retired.
+- **Sharing:** groups 1–3 are shared by default and labeled "reported by Sam"; any single item can be marked private. Group 4 is always private.
+- **Editing:** whoever reported it, or the owner, can edit or delete it. Everything goes through the activity log with undo.
+- **Claude never invents figures or facts,** and asks when a model, size or condition is ambiguous.
+
+## 8. Comparables and the estimated sale price
+
+Comparables are computed for **a model plus a set of constraints**, the same filter a want uses, and split by condition (used vs new). Every number Dealscope shows says which kind it is, how many data points it rests on, and how old they are.
+
+### 8.1 Sources, strongest first
+
+| Source | What it is | Availability |
+|---|---|---|
+| `local_sold` | Last price of local listings **confirmed gone**, weighted up when price drops came first or someone gave "already sold" feedback; plus **"Bought it"** entries with the price actually paid | Dealscope's own data; kept permanently; sparse at first |
+| `reported_sold` | `sold` and `offer_accepted` observations people reported (§7.9) | As people add them; ages out |
+| `estimated` | **Estimated sale price**, calibrated from asking prices (§8.2) | From day one, for any model with eBay listings |
+| `ebay_asking` | Live active eBay listings through the Browse API | Production keys; **cached at most 6 hours**; never stored as history (§7.7) |
+| `bounds` | `retail` (ceiling), `trade_in` (floor), reported low and high bounds | As reported |
+| `ebay_sold` | Marketplace Insights | **Treated as unavailable.** It's limited release and partner-only, and as a Restricted API it couldn't be passed to Claude anyway. The slot stays behind a capability check. |
+
+Ranking uses the strongest source with enough data for that model and constraints (5 points by default) and says which one it used.
+
+**Each full set of axis values is a distinct product variant.** Fenix 8 · 51mm · AMOLED · sapphire is its own product, with its own comparables; it isn't the 51mm plus a sapphire add-on. Dealscope doesn't store or apply "price effects" between variants.
+
+**When a variant has too little data**, Dealscope falls back to a broader set by dropping constraints one at a time, each time dropping the one whose removal adds the most data, until there's enough. For example: Fenix 8 51mm sapphire → Fenix 8 51mm, all editions → Fenix 8, any size. It **says so and lowers the confidence**: "range based on Fenix 8 51mm, all editions; only 3 sapphire listings". A broader range is never presented as the variant's own.
+
+### 8.2 The estimated sale price
+
+Real sales are too sparse at first, but asking prices are plentiful. The estimate:
+1. **Uses the lower part of the asking range,** roughly the 25th–40th percentile of current eBay asking prices after clean-up (right model and axes, no accessories, no "for parts"). Well-priced items sell, so active listings lean toward the overpriced ones.
+2. **Weights fresh listings more heavily,** using each listing's creation date. Listings up for months are likely overpriced.
+3. **Applies one calibration factor for the whole instance,** learned from every model with real sales (`local_sold` and `reported_sold`) compared against live asking prices for the same model, for example "used sales land at about 87% of the asking median". A few dozen points across all categories is enough. It's split by category once there's enough data. Reported eBay sales from screenshots are especially useful for calibration.
+4. **Respects bounds:** never above the retail ceiling, and widened to include reported lows.
+5. **Shows a range with a confidence level,** for example "est. sale price ~$520 (range $490–560; 18 eBay asking prices, calibration from 34 sales)". Never a single unqualified number.
+
+Only the calibration factor and the non-eBay inputs are stored. eBay asking prices feed the estimate from the 6-hour cache and are discarded (§7.7).
+
+### 8.3 Suggested offers
+
+From the typical gap between asking and accepted prices (`offer_accepted` observations, and local listings whose price dropped before they disappeared), plus the comparable range, Dealscope suggests an opening offer. For example: "listed at $560; these usually go about 12% under asking, and sold around $520: offer about $495". It's shown in the drawer, returned by `get_listing`, and used by Claude.
+
+### 8.4 Rules
+
+- Comps are classified with the same pipeline as listings. A 47mm doesn't pollute 51mm comps, and a kit doesn't pollute body-only comps.
+- **Excluded:** accessories; for parts, damaged or scam-flagged listings; disputed listings; listings whose constrained axes are unknown; and stale observations.
+- **Outliers stand out.** Far below the range is flagged as a possible scam or broken unit, unless a reported low bound covers it.
+
+## 9. Operations and MCP parity
+
+**Rule: anything you can do in the UI, the agent can do through MCP.**
+
+Each operation is declared once in `src/ops/registry.ts`:
+
+```ts
+op({
+  name: "mark_listing",
+  summary: "Set or clear your verdict or target on a listing",
+  input: MarkListingIn,          // Zod schema
+  output: ListingOut,            // Zod schema
+  rest: { method: "PUT", path: "/api/listings/:id/mark" },
+  mcp: { tool: "listings", action: "mark" },
+  permission: "member",
+  writes: true,
+  handler: listings.mark,
+});
+```
+
+- The REST adapter registers a Hono route per operation. The MCP adapter **groups operations into a small set of tools** (§9.1), still generated from the registry.
+- Every operation runs as the calling user: the session in the UI, or the token or OAuth grant over MCP. Each operation declares a permission: `member` (default) or `owner`.
+- Writes record an `activity` row with the user, the actor (`user` from REST, `agent` from MCP), and which token or client it came through.
+- **Parity test:** every operation is reachable through both adapters: as a REST route, and as an MCP tool or a tool action. The only REST-only exceptions are listed in one place:
+  - `GET /api/image` and the static files
+  - security steps that must stay with the person: sign-in, accepting an invite, changing a password, creating a token
+
+  MCP-only operations are fine: `find_deals`, and returning photos as images.
+- **Isolation test:** for every operation, with two users, A's call never returns or changes B's personal data. Owner operations reject members.
+- Owner operations live in a separate `admin` tool that's **only listed for owner sessions**, and is marked sensitive so clients ask before calling it.
+- Tool descriptions are written for an agent, and every list operation supports `limit`, `cursor` and a compact `fields` option.
+
+### 9.1 How MCP presents the operations
+
+About 60 operations as 60 tools would be unwieldy for an agent: long tool lists make tool choice less reliable and cost context on every turn. So the MCP adapter presents them the way current agent-tool practice recommends: **a few task-shaped tools for the common workflows, plus one tool per resource for everything else.**
+
+**Workflow tools**, each its own tool, because these are what conversations actually use:
+
+| Tool | Purpose |
+|---|---|
+| `get_context` | Start of every conversation (§10.3) |
+| `find_deals` | "Did you find anything good for me?" (§10.1) |
+| `whats_changed` | Catch up since a cursor |
+| `get_results` | Ranked results for a search or want, with filters |
+| `get_listing` | Everything about one listing, including pricing, suggested offer and seller questions; `include_photos` returns images |
+| `give_feedback` | 👍/👎 with reasons, Claude's main way to record judgments |
+
+**Resource tools**, one per area, with an `action` parameter. The input schema is a tagged union, one variant per action, generated from the registry so each action keeps its own typed fields and validation errors:
+
+| Tool | Actions |
+|---|---|
+| `searches` | list, create, update, delete, run, run_all, list_runs |
+| `wants` | list, create, update, delete, run, matches, from_listing |
+| `listings` | details, mark, hide, unhide, add_note, delete_note |
+| `claims` | add, withdraw, resolve (owner) |
+| `catalog` | search, get_model, lookup, list_new |
+| `market` | add_observations, list, update, delete, add_note, list_notes, update_note, retire_note, record_purchase, list_purchases |
+| `comparables` | get (for a listing, want, or model plus constraints) |
+| `comparisons` | list, create, update, delete |
+| `preferences` | get, update, suggest, list_suggestions, resolve_suggestion |
+| `activity` | list, undo |
+| `settings` | list_sources, test_source, get, update, account, list_tokens, revoke_token, list_connected_apps, revoke_connected_app |
+| `admin` (owner sessions only) | users, invites, status, password reset, usage, instance settings, catalog merge, split, reject, report |
+
+That's 18 tools for members (19 for the owner), covering every operation.
+
+**Design rules for the MCP surface:**
+- **Descriptions are written for the model:** when to use the tool, what it returns, and one example. The server instructions (§10.3) name the workflow tools first.
+- **Compact output by default.** Lists return a short summary row per item with `fields`, `limit` and `cursor`; the details come from `get_listing`. Large pages are the main cost driver for an agent.
+- **Errors explain how to fix the call** ("unknown model; use `catalog` with action `lookup`"), so the agent can recover by itself.
+- **Tool annotations** mark read-only vs destructive tools (`readOnlyHint`, `destructiveHint`), so clients can auto-approve reads and ask before deletes.
+- **The tool list depends on who's signed in.** `admin` appears only for the owner.
+- **Measure, then adjust.** A small eval set of realistic requests ("anything good?", "I want a Fenix 8 51mm under $600", "here's a screenshot of sold prices", "hide the bands in my garmin search") checks that Claude picks the right tools. Promote a resource action to its own workflow tool if Claude often misses it.
+
+**Naming:** elsewhere in this plan, operation names such as `add_claim`, `create_want` or `add_market_observations` refer to registry operations. Over MCP they're the matching tool and action (`claims` → `add`, `wants` → `create`, `market` → `add_observations`). The workflow tools keep their own names.
+
+Clients like Claude Code increasingly load tool definitions on demand, which makes large tool sets cheaper than they used to be. The grouping still helps tool choice and keeps the surface understandable for people.
+
+### 9.2 Operations (UI and MCP)
+
+| Area | Operations |
+|---|---|
+| Context | `get_context`: preferences, wants with best matches, saved and passed listings with notes, targets, recent searches with counts, source health, pending suggestions |
+| Searches | `list_searches`, `create_search` (saved or scratch), `update_search` (rename, query, params, schedule, archive, promote scratch), `delete_search`, `run_search`, `run_all`, `list_runs` |
+| Results | `get_results`, with filters (`new_only`, `dropped_only`, `hide_passed`, `hide_too_much`, `saved_only`, `include_hidden`), sort (score, price ↑↓, biggest drop), `group_by_product`, `limit`, `cursor`, `fields` |
+| Wants | `list_wants`, `create_want` (model or series plus constraints, or a temporary want with a text filter), `update_want` (constraints, scope, target, status, generated queries, schedule), `delete_want`, `run_want`, `get_want_matches` (by level), `want_from_listing` |
+| Listings | `get_listing` (history, checks, notes, marks, classification with claims and disputes, condition signals, feedback including friend warnings, want matches, comparable range), `get_listing_details` (fetches if stale), `mark_listing`, `hide_listing` / `unhide_listing`, `add_note`, `delete_note` |
+| Feedback and claims | `give_feedback` (👍/👎 plus reasons), `clear_feedback`, `add_claim` (model or axis value, with evidence), `withdraw_claim`, `resolve_attribute` (owner) |
+| Market knowledge | `add_market_observations` (one or many), `list_market_observations`, `update_market_observation`, `delete_market_observation`, `add_model_note`, `list_model_notes`, `update_model_note`, `retire_model_note`, `record_purchase` ("Bought it"), `list_purchases` |
+| Catalog and comps | `search_catalog`, `get_model` (axes, values, aliases, MPNs, status), `request_catalog_lookup` (mine a phrase now), `list_new_models`, `reject_model` (owner), `merge_models` (owner), `split_model` (owner), `catalog_report` (owner), `get_comparables` (for a listing, want, or model plus constraints: sources, estimated sale price, bounds, suggested offer) |
+| Agent | `find_deals` (MCP), `get_listing_photos` (MCP, returns image content). Claude's judgments use `give_feedback` and `add_claim`. |
+| Comparisons | `list_comparisons`, `create_comparison`, `update_comparison` (add or remove items, notes, rename), `delete_comparison` |
+| Changes | `whats_changed` (since a cursor; returns the new cursor) |
+| Preferences | `get_preferences`, `update_preferences` (replace or append), `suggest_preference`, `list_suggestions`, `resolve_suggestion` |
+| Activity | `list_activity`, `undo` |
+| Sources and settings | `list_sources`, `test_source`, `get_settings`, `update_settings` (your home location, radius, default schedule) |
+| Account | `get_account`, `list_tokens`, `revoke_token`, `list_connected_apps`, `revoke_connected_app` (creating tokens and changing passwords are UI-only) |
+| Admin (owner) | `list_users`, `create_invite`, `list_invites`, `revoke_invite`, `set_user_status` (disable or enable), `create_password_reset`, `get_usage`, `get_instance_settings`, `update_instance_settings` (sources, rate limits, quotas, trusted hosts; never secrets) |
+
+## 10. The agent
+
+### 10.1 "Did you find anything good for me?"
+
+When you ask, Claude calls **`find_deals`** once. Server-side, it:
+1. refreshes active wants and saved searches whose last run is older than a threshold (default 2 h), politely, through the normal queue
+2. collects candidates: new or likely want matches, new and dropped listings, top-ranked listings Claude hasn't given feedback on, targets met. It excludes passed, gone, thumbs-downed and scam-flagged listings, and marks friend warnings.
+3. attaches each candidate's comparable range, want match level and score reasons
+4. returns a compact shortlist, wants first and then broad searches, plus the new change-log cursor
+
+Claude then fetches details and photos only for promising candidates, resolves "likely" matches, records its take with `give_feedback` and any facts with `add_claim` (with evidence), and answers. The MCP server **instructions** describe this routine.
+
+### 10.2 Starting a product search from chat
+
+"I want a Fenix 8 51mm sapphire under $600" → Claude finds the model with `search_catalog`. If it's missing, it calls `request_catalog_lookup`, which mines eBay for it. Then Claude calls `create_want` with the model and constraints → Dealscope generates the queries, runs them, and matches the whole shared listing pool → Claude reports the matches and the comparable range. If the model still can't be found, Claude creates a temporary want with a text filter and says so. The want shows up in the UI sidebar, marked "created by Claude".
+
+### 10.3 Instructions text
+
+The MCP server's instructions text should tell the agent to:
+- Call `get_context` once per conversation before answering shopping questions.
+- For "anything good?", use `find_deals`.
+- Follow the preferences, and skip passed and gone listings unless asked.
+- Prefer existing searches and wants over creating near-duplicates. Use scratch searches to explore.
+- Turn a specific product request into a want, not a broad search.
+- Explain scores using `reasons`, and say which kind of comparable a price is judged against: sold, asking or local gone.
+- Record judgments with `give_feedback` (reasons, not just a vote), product facts with `add_claim` plus the evidence you saw, listing-specific thoughts with `add_note`, and "too much" verdicts with `mark_listing`.
+- When a model isn't in the catalog, use `request_catalog_lookup`. Never invent model names or axis values.
+- When the user shares a screenshot or a statement about the market (sold prices, offers, retail sales, how fast things sell, known issues, scams), extract the facts, map them to catalog models and axes, **show what you understood and save only after the user confirms**, using `add_market_observations` or `add_model_note`. Never invent figures.
+- When presenting a listing, include the suggested offer, the questions to ask the seller (from `issue` notes), timing advice from active `event` observations, and any scam-pattern warnings.
+- Seller-specific remarks go in personal notes with topic `seller`, never in shared observations.
+- Resolve "likely" and disputed listings by reading details and photos, then add evidence-backed claims.
+- Propose lasting taste changes with `suggest_preference` rather than editing preferences silently, unless you say it directly.
+- Store the `whats_changed` cursor in `agent_state` (handled by `find_deals`).
+
+### 10.4 Guardrails
+
+- Each person's agent acts only as that person, and sees only their data plus the shared facts.
+- The agent can hide, mark, give feedback, add claims and archive, all through the activity log with undo.
+- It can delete only its own scratch searches. Deleting saved searches or wants requires you, in the UI or by asking explicitly.
+- Claude's feedback and claims affect ranking only through visible reasons ("Claude: likely 47mm, not 51mm"). They never act silently.
+- The agent can't merge, split or reject catalog models; those are owner operations.
+
+### 10.5 Photos
+
+`get_listing_photos` returns cached photos as MCP image content, a few per call, resized, so Claude can check condition, lens type, size or model.
+
+## 11. Ranking
+
+Ranking is one pure function, `rank(listing, observations, classification, condition_signals, comps, marks, feedback, friend_warnings, want_match, context) -> Score(value, base, reasons[])`. It has no I/O, takes its weights from config, and the weight set carries a version.
+
+**Base deal score, 0–100:**
+- relevance to the query (title similarity, model-token match)
+- **price against comparables** (§8): the strongest available source for the listing's model, known axes and condition, from local sales down to the estimated sale price. Without any, compare against the other results in the search, and say so.
+- condition and shipping
+- accessory or model mismatch penalties
+- **outliers:** far below the comparable range is flagged as a possible scam or broken unit, not rewarded as a great deal
+
+**Adjustments** (starting values, to be tuned with use):
+
+| Signal | Adjustment |
+|---|---|
+| Price drop since first seen | up to +12, scaled by percent dropped |
+| Too much (your feedback), target not met | −35 |
+| Too much, target met | +15 |
+| Passed / not interested | −50 |
+| Your 👍 | +10 |
+| Your 👎 without a reason | −40 |
+| Your "wrong product" | becomes a mismatch for your wants |
+| Damaged, for parts or bad condition (your feedback, or a condition signal) | −30 |
+| Your "scam" | −60, plus a warning |
+| Each friend's factual reason | −5, capped at −15, plus a warning ("flagged damaged by 2 people") |
+| Claude's feedback | 👍 +6, 👎 −15, plus its reasons, treated like yours but at half weight |
+| Want: match / likely / mismatch | +10 / +3 / −30 (only in that want's view and in `find_deals`) |
+| Accepted preference rules | as stated in the rule, for example "−25 for 'for parts'" |
+| Matches a scam-pattern note | −40, plus a warning |
+| Near or above the retail price | −20 ("new is $649 this week") |
+| Fast-selling price band (velocity observation) | +5, plus "priced to go" |
+| Saved | +0. Shown first through a filter, not by inflating the score. |
+| Preferences note | No automatic effect. The agent applies it. |
+
+Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since first seen", "$90 under eBay sold median (12 sales)", "below your $600 target", "flagged damaged by 2 people", or "Claude: likely 47mm, not 51mm". The UI shows them on hover; MCP returns them as `reasons`.
+
+## 12. Runs, the scheduler and availability
+
+- **Scheduler:** a timer loop inside the daemon.
+  - Every 60 s it finds saved searches and wants whose schedule has passed since their last run, adds ±10% jitter, and queues them. A want queues all its generated searches.
+  - At most one run per search at a time.
+  - Runs execute one after another, or at most 2 at once overall, to stay polite.
+  - **Fair across users:** the queue takes runs round-robin by user, so one person's many searches can't starve the others.
+  - **Shared request budget:** each source has an hourly and daily request budget for the whole instance, set by the owner. When it's used up, scheduled runs wait; manual runs say so. Usage per user shows in the admin page.
+  - Quotas from §4.5 are enforced when searches and wants are created or rescheduled.
+  - On startup it catches up on overdue searches at a gentle pace. It never bursts.
+- **Default schedule:** manual only. New searches and wants suggest every 6 h, which you can change in the UI or through MCP.
+- **Run steps:**
+  1. Create the run, with the next `seq`.
+  2. Parse the query. Send only the positive terms to sources.
+  3. Fetch from each enabled source, with paging, in isolation from the others.
+  4. Normalize and dedupe within the run. Filter titles with the operators. Count how many were filtered out.
+  5. Upsert listings and insert observations.
+  6. Classify new or changed listings against the catalog, extract condition signals, queue a catalog lookup if many listings are unclassified, and recalculate want matches for the affected users.
+  7. **Availability pass:** take up to 10 of this search's *missing* listings, oldest-seen first, and check them with sources that can. Listings confirmed gone feed `local_sold` comparables and the calibration factor.
+  8. Write `changes` rows: new, price drop or rise, target met, want match, gone, back.
+  9. Finish the run with its status and per-source results.
+- Manual runs (UI, agent) go through the same queue and return when the run finishes, or return the run id if they're async.
+- **Scratch cleanup:** daily, delete expired scratch searches and their orphaned data.
+- **Image pre-warm:** after a run, fetch thumbnails for new listings in the background, to beat Facebook's link expiry.
+- **Image pruning:** at startup and daily. Delete images not shown in N days (default 30), and keep images for listings that have marks, notes, feedback or comparisons, or that match a want.
+
+## 13. Web UI
+
+The UI is split into TypeScript modules: `api.ts`, `dom.ts`, `views/search.ts`, `views/want.ts`, `views/listing-drawer.ts`, `views/preferences.ts`, `views/activity.ts`, `views/sources.ts`, `views/settings.ts`, `views/catalog.ts`, `views/admin.ts`.
+
+### Core features
+- [ ] Sidebar with saved searches, Saved, Comparisons, Preferences.
+- [ ] New search bar with operator hint ("e.g. garmin fenix -band +sapphire").
+- Results table:
+  - [ ] 72 px thumbnails through the image proxy.
+  - [ ] Title badges: new, gone, not in latest results, ↓ $X this run, too much, at or under your $X.
+  - [ ] Price with drop or rise tag.
+  - [ ] Score with "was N" and the reasons on hover.
+- [ ] Price column header cycles: low→high, high→low, biggest drop.
+- Filters:
+  - [ ] Price dropped
+  - [ ] Hide too much
+  - [ ] Hide passed
+  - [ ] Saved only
+  - [ ] New only (N)
+  - [ ] Dropped this run (N)
+  - [ ] Show hidden (N)
+- Row actions:
+  - [ ] Save or pass
+  - [ ] "$" too much
+  - [ ] ✕ hide in this search
+- Drawer:
+  - [ ] Opens on row click; clicking the same row again closes it.
+  - [ ] Price target section.
+  - [ ] Price history list with summary.
+  - [ ] Availability ("still up", "sold or removed").
+  - [ ] Notes from you and the agent.
+- [ ] Refresh button runs the search in place, keeps hides, and shows a toast: new, drops, at target, sold or removed.
+- [ ] Delete search, with confirmation.
+- [ ] Header: "removed by -/+ filters: N" and "refreshed X ago".
+- [ ] Preferences page: textarea, Ctrl/Cmd+S to save, "last updated by agent/you", and unsaved edits survive the reload on window focus.
+
+### More features
+- [ ] **Wants** group in the sidebar, above searches. Each shows its match count, and "created by Claude" where it applies.
+- [ ] **Want view:**
+  - spec chips you can edit
+  - target price
+  - matches grouped as match, likely and mismatch (mismatch collapsed)
+  - the comparable range with its source labels
+  - the generated queries, editable
+- [ ] **"Group by model"** toggle on searches, with a count and price range per catalog model.
+- [ ] **"Want this kind"** action on any listing.
+- [ ] **Drawer additions:**
+  - classification: model and axis values, each with its source (rules, Claude, you, a friend), a "disputed" badge with every claim and its evidence, and controls to add or withdraw your claim
+  - condition signals
+  - feedback: your 👍/👎 with reason tags, Claude's take, and friend warnings
+  - want matches
+  - the comparable range
+  - full details and photos
+- [ ] **Scratch searches** shown in a collapsed "Claude's scratch" group, with a Promote action.
+- [ ] **Activity view:** who did what, newest first, with Undo.
+- [ ] **Suggestions:** pending preference suggestions with Accept and Dismiss.
+- [ ] **Sign-in page**, and an **invite acceptance page** for choosing a username and password.
+- [ ] **Account page:** change password, personal access tokens (create, name, revoke), connected apps (OAuth grants), sign out of other sessions.
+- [ ] **Settings page:** your home location, radius, default schedule.
+- [ ] **Admin page (owner):** users (disable, reset link), invites (create, copy link, revoke), usage per user, request budget per source, quotas, instance settings.
+- [ ] Shared values show who set them ("set by Sam's Claude").
+- [ ] **Feedback buttons** on every row (👍/👎); 👎 opens the reason tags, and "too expensive" asks for a target price.
+- [ ] **eBay results in their own section**, visually separate from other sources, showing each listing's age.
+- [ ] **Drawer pricing panel:** comparable range with its source labels, the estimated sale price with range and confidence, the suggested offer, retail ceiling and trade-in floor, timing advice, and questions to ask the seller.
+- [ ] **"Bought it"** action with the price paid, sharing optional.
+- [ ] **"Add market info"** forms on want and model pages, for each observation kind and note kind; the model page lists notes and recent observations with who reported them.
+- [ ] **Seller notes** in the drawer: personal, with a "private" label.
+- [ ] **Catalog page:** browse models with their axes, values, aliases and status; "look up a model" (mines eBay now). Owner extras: the new-models list with Reject and Merge, Split, and the catalog check report.
+- [ ] Schedule control on each search and want: manual, or every N hours.
+- [ ] Sources page: health status, last error, and a "test now" button.
+- [ ] "What changed" view built from the change log.
+- [ ] Run history per search: runs, per-source counts, errors.
+- [ ] **"Source" link** in the footer to the running version's repository (AGPL §13).
+
+## 14. Open-source readiness
+
+- **License:** **GNU AGPL v3.0** (`AGPL-3.0-or-later`), decided December 2026. Put the full text in `LICENSE`, set `"license": "AGPL-3.0-or-later"` in `package.json`, and add the short SPDX header (`// SPDX-License-Identifier: AGPL-3.0-or-later`) to source files.
+  - Anyone who runs a modified copy as a network service has to offer its source to their users. Add a "Source" link in the web UI footer pointing to the running version's repository, so instances stay compliant without extra work.
+  - All planned dependencies (Hono, Zod, the MCP SDK, cheerio, smol-toml) and Bun itself use permissive licenses that are compatible with AGPL.
+  - CONTRIBUTING states that contributions are accepted under the same license (inbound = outbound).
+- **README:**
+  - what it is
+  - downloading the executable for your platform, running it from its own folder, and the first-run warnings on Windows and macOS
+  - first-run setup of the home location
+  - connecting Claude Code, the Claude desktop app and claude.ai
+  - running it on a server: systemd, reverse proxy, HTTPS, sign-in, backups
+  - inviting friends, quotas, and what's shared between users
+  - each source's limits
+  - eBay setup: **production** keys (not sandbox), the account-deletion **exemption**, what the catalog mines, and applying for Marketplace Insights for sold prices
+  - a short disclaimer: personal use, respect each site's terms, no getting around blocks
+- **CONTRIBUTING:**
+  - how to add a source plugin
+  - how catalog mining works, and how to improve the generic normalization rules
+  - how to record and **sanitize** fixtures: strip real names, seller ids, phone numbers and exact locations
+  - running the tests
+- **CI:** GitHub Actions running Biome, `tsc --noEmit`, dependency-cruiser and `bun test`, plus the release workflow in §4.6. Live tests are never run in CI.
+- **No personal data in the repo:**
+  - no default coordinates
+  - `.gitignore` covers `.env`, `dev-home/`, `data/`, `logs/`, `.test-tmp/`, `.cache/`, `node_modules/` and `dist/`
+  - a pre-commit check for those files
+- `.env.example` and `config.example.toml` hold placeholders only.
+
+## 15. Project layout
+
+```
+dealscope/
+  package.json              # name "dealscope"; scripts: dev, test, test:live, check, build
+  bunfig.toml               # package cache inside the project
+  tsconfig.json  biome.json  .dependency-cruiser.cjs
+  README.md  CONTRIBUTING.md  LICENSE
+  .env.example  config.example.toml  .gitignore
+  .github/workflows/ci.yml  .github/workflows/release.yml
+  docs/
+    design/                 # plan.md, architecture.html, decision records: for people to read
+    claude/                 # Claude Code's working notes: progress, decisions while coding, TODOs
+  src/
+    main.ts                 # the dealscope executable: parse --home/--version, start the daemon
+    config.ts               # TOML + env, home folder resolution (§4.4)
+    app.ts                  # Hono app: mounts /api, /mcp, the UI
+    db/
+      connection.ts         # single writer, WAL, pragmas
+      migrations/0001_init.sql
+      migrate.ts
+      repo/                 # listings, searches, wants, runs, catalog, claims, feedback, comps, marks, activity, changes …
+    domain/                 # pure logic, no I/O
+      schemas.ts            # Zod schemas shared by REST, MCP and the UI
+      query-syntax.ts       # search operators
+      derive.ts             # derived-state queries (§5.2)
+      normalize.ts          # generic text, unit and generation-marker normalization
+      classify.ts           # listing → model, axes, confidence, leftover flags
+      claims.ts             # your value / shared value / disputed
+      matching.ts           # want match levels, query generation
+      ranking.ts            # pure rank() (§11)
+      estimate.ts           # estimated sale price, calibration, suggested offers (§8)
+      text.ts               # normalize, similarity, accessory terms
+    catalog/
+      mining.ts             # eBay sampling, voting, MPN anchoring, axis and alias learning
+      clusters.ts           # price-cluster axis discovery
+      maintenance.ts        # merge, split, reclassify, catalog report
+      worker.ts             # Bun Worker entry for heavy catalog jobs
+    sources/
+      types.ts              # Source interface, SourceQuery, SourcePage, errors
+      registry.ts
+      facebook.ts  craigslist.ts  offerup.ts  ebay.ts
+      http.ts               # fetch wrapper: per-source limits, delays, backoff
+    services/
+      runs.ts               # RunExecutor + classification + availability pass + change log
+      scheduler.ts
+      searches.ts  wants.ts  listings.ts  comps.ts  context.ts
+      preferences.ts  agent.ts (find_deals)  activity.ts  settings.ts
+      market.ts             # market observations, model notes, purchases (§7.9)
+      admin.ts              # users, invites, usage, quotas, instance settings
+    auth/                   # users, invites, sessions, personal access tokens, OAuth for /mcp, permissions
+    ops/registry.ts         # the operation list (§9)
+    api/adapter.ts          # REST built from ops
+    mcp/adapter.ts          # MCP tools built from ops (§9.1) + instructions + MCP-only tools
+    images.ts               # image proxy and cache
+    ui/                     # index.html, app.css, *.ts views; bundled and embedded at build time
+  tests/
+    fixtures/<source>/…     # saved, sanitized responses; synthetic eBay-shaped fixtures
+    *.test.ts               # bun test; mirrors src/
+    live/*.live.test.ts     # real network checks, run only with `bun run test:live`
+    evals/tool-selection.yaml  # realistic requests and expected tools; run on demand
+  deploy/
+    dealscope.service       # example systemd unit
+    Caddyfile.example
+```
+
+## 16. Testing
+
+- **Sources:** parse recorded fixtures for every source and every page shape: Facebook paging and cursor, the Craigslist JSON-LD images, the OfferUp feed, item pages for details, the gone and live pages. Tests never touch the network.
+- **Derived states:** build runs and observations by hand and assert new, missing, gone, dropped and target met, including same-second cases. These are the easiest states to get wrong.
+- **Normalization:** generation markers ("a7 II" = "A7M2" = "ILCE-7M2" = "Mark Ⅱ"), units ("51 mm", "51MM"), accents ("fēnix"), MPN cleanup (`ILCE-7RM2/B` → `ILCE7RM2`, split double values).
+- **Mining**, on **synthetic fixtures** shaped like the spike data: invented listings that reproduce the patterns found, such as messy Model fields, missing MPNs, generation-marker variants and body/kit price clusters. **Real eBay responses are never committed to the repo**, because the license limits storing and redistributing eBay content (§7.7). Real-data checks run only as opt-in `live` tests.
+  - Model voting gives Fenix 8, Fenix 8 Pro and Fenix 9 Pro as separate models
+  - a7 II vs a7 vs a7R II are kept apart
+  - mislabeled Model fields are outvoted
+  - junk MPNs are rejected
+  - body vs kit is discovered as an axis from price clusters
+  - accessories are excluded by category
+- **Classification:** the four cases from design review ("Fenix 8 51mm", "Fenix 8 51mm AMOLED", "Fenix 8 Pro 51mm", "Fenix 8 Pro 2 51mm MicroLED"), longest-alias wins, leftover words lower confidence, unknown models create nothing.
+- **Catalog integrity:** UNIQUE canonical key under concurrent creates, merge and undo, split, reclassification after a catalog change.
+- **Claims:** your claim wins in your view, the shared-value order, disputed becomes unknown, disputed listings are left out of comps, withdraw and owner resolve.
+- **Feedback:** personal reasons stay private; factual reasons write claims and condition signals; friend warnings are capped; Claude's feedback is attributed; pattern detection produces a suggestion, never a silent rule.
+- **Matching:** each level, including unknown, disputed and provisional becoming "likely", and wants matching listings found by other users' searches.
+- **Comps and estimates:**
+  - source order and the 5-point threshold
+  - the variant's own comparables first, then fallback to broader sets, with the level used named and the confidence lowered
+  - exclusions: accessories, for parts, disputed, stale
+  - eBay cache expiring at 6 hours, with nothing per-listing kept
+  - lower-percentile estimate with freshness weighting
+  - calibration factor learned across models, split by category when there's enough data
+  - retail ceiling and low bounds
+  - suggested offer
+- **Market knowledge:**
+  - observations age and expire
+  - private items never reach other users; seller notes are always private
+  - `valid_combo` notes flag impossible classifications
+  - `issue` notes produce seller questions
+  - `scam_pattern` notes produce warnings
+  - only the reporter or the owner can edit
+- **No eBay-derived prices or counts in the catalog tables** (a schema-level test).
+- **Ranking:** table-driven tests, one per adjustment, plus checks on the reasons text.
+- **Runs:**
+  - a fake source that returns scripted pages and errors
+  - a partial failure gives status `partial` and records source health
+  - extraction and matching after a run
+  - the availability pass and the change log rows
+- **Scheduler:** a fake clock; jitter bounds; no overlapping runs per search; wants queue all their searches; gentle catch-up after downtime.
+- **find_deals:** candidate selection, the staleness threshold, passed and gone listings excluded, and cursor handling.
+- **Activity:** every agent write is logged, and undo restores the before state.
+- **Parity:** every operation is reachable through REST and through an MCP tool or tool action, apart from the listed exceptions. The `admin` tool is listed only for owner sessions.
+- **Tool selection eval:** a small set of realistic requests, run against Claude through MCP, checks that the right tools and actions get chosen. Run it on demand, not in CI.
+- **Auth:**
+  - The app refuses to start on a non-loopback address without sign-in configured.
+  - Every route, including `/api/image` and `/mcp`, rejects unauthenticated requests when exposed.
+  - Token revocation takes effect immediately.
+  - Cover the OAuth flow: PKCE, client registration, refresh, revocation.
+  - Forwarded headers are trusted only from the configured proxy.
+- **Isolation:** over the whole operation registry, two users with overlapping searches; nothing personal crosses over. Owner operations reject members. The repository guard rejects personal queries without a `user_id`.
+- **Users:**
+  - invites are single-use and expire
+  - disabled users lose sessions, tokens and OAuth grants at once
+  - local convenience mode is refused once a second user exists
+- **Fairness and budget:** round-robin queueing across users; scheduled runs wait when a source's shared budget is used up; quotas are enforced.
+- **API and MCP:** an in-process client. The same operation returns the same model through both.
+- **Live checks:** tests marked `live` run one tiny real query per source. They live in `tests/live/` and run only with `bun run test:live`, never in CI. The same check is exposed as `test_source` for the Sources page and the agent.
+- **Tooling:** `bun test`, Biome (lint and format), `tsc --noEmit` (strict), dependency-cruiser.
+- **Environment:** tests must not depend on the developer's `.env`.

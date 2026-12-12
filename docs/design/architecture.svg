@@ -1,0 +1,264 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 720" width="1400" height="720" role="img" aria-label="Marketplaces feed source plugins inside one dealscope process. A run executor extracts product attributes, matches wants and writes facts to SQLite. Services, the only path to data, use pure domain logic: derived states, products and wants, comparables and ranking. One operation list produces both the REST API used by the web UI and the MCP endpoint used by Claude.">
+<defs>
+<marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0L10,5L0,10z" fill="#101418"/></marker>
+</defs>
+<rect width="1400" height="720" fill="#ffffff"/>
+<g font-family="Manrope, Helvetica, Arial, sans-serif" fill="#101418">
+
+<text x="110" y="140" font-size="12" text-anchor="middle" fill="#56616b">Marketplaces</text>
+<text x="1300" y="140" font-size="12" text-anchor="middle" fill="#56616b">You, friends, your agents</text>
+
+<!-- daemon boundary -->
+<rect x="250" y="60" width="920" height="640" rx="14" fill="none" stroke="#101418" stroke-width="2"/>
+<text x="272" y="94" font-size="17" font-weight="700">dealscope</text>
+<text x="272" y="114" font-size="12" fill="#56616b">one process on your computer or your server · owns the database · listens on a host:port you set · owner + invited friends</text>
+<text x="340" y="140" font-size="12" text-anchor="middle" fill="#56616b">Sources</text>
+<text x="524" y="140" font-size="12" text-anchor="middle" fill="#56616b">Engine</text>
+<text x="708" y="140" font-size="12" text-anchor="middle" fill="#56616b">Storage</text>
+<text x="892" y="140" font-size="12" text-anchor="middle" fill="#56616b">Core logic</text>
+<text x="1076" y="140" font-size="12" text-anchor="middle" fill="#56616b">Interfaces</text>
+
+<!-- marketplaces -->
+<g stroke="#101418" stroke-opacity=".35">
+<rect x="20" y="150" width="180" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="20" y="220" width="180" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="20" y="290" width="180" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="20" y="360" width="180" height="50" rx="6" fill="#f4f6f8"/>
+</g>
+<g font-size="13" font-weight="600" text-anchor="middle">
+<text x="110" y="180">Facebook Marketplace</text>
+<text x="110" y="250">Craigslist</text>
+<text x="110" y="320">OfferUp</text>
+<text x="110" y="390">eBay APIs</text>
+</g>
+<g font-size="12" fill="#56616b">
+<text x="20" y="444">One address for everyone:</text>
+<text x="20" y="461">a shared request budget</text>
+<text x="20" y="478">keeps it polite. Blocked</text>
+<text x="20" y="495">sources pause.</text>
+</g>
+<g stroke="#101418" stroke-width="1.5" marker-end="url(#ar)">
+<line x1="200" y1="175" x2="268" y2="175"/>
+<line x1="200" y1="245" x2="268" y2="245"/>
+<line x1="200" y1="315" x2="268" y2="315"/>
+<line x1="200" y1="385" x2="268" y2="385"/>
+</g>
+<text x="224" y="167" font-size="11" text-anchor="middle" fill="#56616b">fetch</text>
+
+<!-- sources -->
+<g stroke="#101418" stroke-opacity=".35">
+<rect x="270" y="150" width="140" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="270" y="220" width="140" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="270" y="290" width="140" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="270" y="360" width="140" height="50" rx="6" fill="#f4f6f8"/>
+</g>
+<rect x="270" y="430" width="140" height="44" rx="6" fill="none" stroke="#101418" stroke-opacity=".5" stroke-dasharray="5 4"/>
+<g font-size="13" font-weight="600">
+<text x="282" y="171">facebook</text>
+<text x="282" y="241">craigslist</text>
+<text x="282" y="311">offerup</text>
+<text x="282" y="381">ebay</text>
+<text x="340" y="457" text-anchor="middle">+ add a source</text>
+</g>
+<g font-size="11" fill="#56616b">
+<text x="282" y="189">search · details · check</text>
+<text x="282" y="259">search · details · check</text>
+<text x="282" y="329">search only</text>
+<text x="282" y="399">listings · comps · catalog</text>
+</g>
+<g stroke="#101418" stroke-width="1.5" fill="none">
+<polyline points="410,175 432,175 432,385 410,385"/>
+<line x1="410" y1="245" x2="432" y2="245"/>
+<line x1="410" y1="315" x2="432" y2="315"/>
+<line x1="432" y1="288" x2="452" y2="288" marker-end="url(#ar)"/>
+</g>
+
+<!-- engine -->
+<g stroke="#101418" stroke-opacity=".35">
+<rect x="454" y="150" width="140" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="454" y="240" width="140" height="96" rx="6" fill="#f4f6f8"/>
+<rect x="454" y="376" width="140" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="454" y="466" width="140" height="50" rx="6" fill="#f4f6f8"/>
+</g>
+<g font-size="13" font-weight="600">
+<text x="466" y="171">Scheduler</text>
+<text x="466" y="263">Run executor</text>
+<text x="466" y="397">Availability check</text>
+<text x="466" y="487">Image cache</text>
+</g>
+<g font-size="11" fill="#56616b">
+<text x="466" y="189">fair across users</text>
+<text x="466" y="282">parse → fetch pages</text>
+<text x="466" y="297">→ dedupe → filter</text>
+<text x="466" y="312">→ extract attributes</text>
+<text x="466" y="327">→ match wants → log</text>
+<text x="466" y="415">missing → live or gone</text>
+<text x="466" y="505">/api/image · pruned</text>
+<rect x="454" y="556" width="140" height="64" rx="6" fill="#ffd84a"/>
+<text x="466" y="577" font-size="13" font-weight="700" fill="#101418">Catalog miner</text>
+<text x="466" y="595" font-size="11" fill="#101418">eBay samples → votes</text>
+<text x="466" y="610" font-size="11" fill="#101418">facts only, no prices kept</text>
+</g>
+<g stroke="#101418" stroke-width="1.5" marker-end="url(#ar)">
+<line x1="524" y1="200" x2="524" y2="238"/>
+<line x1="524" y1="336" x2="524" y2="374"/>
+</g>
+<g font-size="11" fill="#56616b">
+<text x="532" y="224">queues</text>
+<text x="532" y="360">then</text>
+</g>
+<polyline points="270,398 260,398 260,588 452,588" fill="none" stroke="#101418" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#ar)"/>
+<text x="348" y="580" font-size="11" fill="#56616b">item specifics</text>
+<line x1="594" y1="588" x2="636" y2="588" stroke="#101418" stroke-width="1.5" marker-end="url(#ar)"/>
+<text x="616" y="580" font-size="11" text-anchor="middle" fill="#56616b">learns</text>
+<g stroke="#101418" stroke-width="1.5" marker-end="url(#ar)">
+<line x1="594" y1="280" x2="636" y2="280"/>
+<line x1="594" y1="401" x2="636" y2="401"/>
+</g>
+<g font-size="11" text-anchor="middle" fill="#56616b">
+<text x="616" y="272">writes</text>
+<text x="616" y="393">records</text>
+</g>
+
+<!-- storage -->
+<path d="M638,162 V628 A70,12 0 0 0 778,628 V162" fill="#f4f6f8" stroke="#101418" stroke-opacity=".5"/>
+<ellipse cx="708" cy="162" rx="70" ry="12" fill="#f4f6f8" stroke="#101418" stroke-opacity=".5"/>
+<text x="708" y="198" font-size="13" font-weight="700" text-anchor="middle">dealscope.db</text>
+<text x="708" y="214" font-size="11" text-anchor="middle" fill="#56616b">SQLite · WAL</text>
+<g font-size="11" font-weight="700">
+<text x="652" y="240">Facts · shared</text>
+<text x="652" y="319">Products · shared</text>
+<text x="652" y="397">Per user</text>
+<text x="652" y="523">Change log</text>
+</g>
+<g font-size="12">
+<text x="652" y="257">listings · details</text>
+<text x="652" y="273">runs · observations</text>
+<text x="652" y="289">availability checks</text>
+<text x="652" y="335">catalog (mined)</text>
+<text x="652" y="351">claims · condition</text>
+<text x="652" y="367">market obs · notes</text>
+<text x="652" y="413">users · tokens</text>
+<text x="652" y="429">searches · wants</text>
+<text x="652" y="445">marks · notes</text>
+<text x="652" y="461">preferences</text>
+<text x="652" y="477">feedback 👍👎</text>
+<text x="652" y="493">activity · undo</text>
+<text x="652" y="539">new · drops · matches</text>
+<text x="652" y="555">targets met · gone</text>
+</g>
+<g stroke="#101418" stroke-opacity=".25">
+<line x1="650" y1="301" x2="766" y2="301"/>
+<line x1="650" y1="379" x2="766" y2="379"/>
+<line x1="650" y1="505" x2="766" y2="505"/>
+</g>
+
+<!-- storage <-> core -->
+<g stroke="#101418" stroke-width="1.5">
+<line x1="778" y1="232" x2="820" y2="232" marker-end="url(#ar)"/>
+<line x1="822" y1="300" x2="780" y2="300" marker-end="url(#ar)"/>
+<line x1="778" y1="480" x2="812" y2="480" marker-end="url(#ar)"/>
+</g>
+<g font-size="11" text-anchor="middle" fill="#56616b">
+<text x="800" y="224">reads</text>
+<text x="800" y="292">writes</text>
+<text x="796" y="472">views</text>
+</g>
+
+<!-- services -->
+<rect x="822" y="150" width="140" height="180" rx="6" fill="#ffd84a"/>
+<g fill="#101418">
+<text x="836" y="176" font-size="15" font-weight="700">Services</text>
+<text x="836" y="194" font-size="11">the only path to data</text>
+<g font-size="12">
+<text x="836" y="222">searches · wants</text>
+<text x="836" y="240">listings · marks</text>
+<text x="836" y="258">feedback · comps</text>
+<text x="836" y="276">find_deals</text>
+<text x="836" y="294">users · admin</text>
+</g>
+</g>
+<line x1="892" y1="330" x2="892" y2="360" stroke="#101418" stroke-width="1.5" marker-end="url(#ar)"/>
+<text x="900" y="350" font-size="11" fill="#56616b">uses</text>
+
+<!-- domain -->
+<rect x="814" y="362" width="156" height="286" rx="8" fill="none" stroke="#101418" stroke-opacity=".4" stroke-dasharray="5 4"/>
+<text x="826" y="380" font-size="11" fill="#56616b">Domain · pure logic</text>
+<g stroke="#101418" stroke-opacity=".35">
+<rect x="822" y="390" width="140" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="822" y="454" width="140" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="822" y="518" width="140" height="50" rx="6" fill="#f4f6f8"/>
+<rect x="822" y="582" width="140" height="50" rx="6" fill="#f4f6f8"/>
+</g>
+<g font-size="13" font-weight="600">
+<text x="836" y="411">Derive</text>
+<text x="836" y="475">Classify &#38; match</text>
+<text x="836" y="539">Pricing</text>
+<text x="836" y="603">Ranking</text>
+</g>
+<g font-size="11" fill="#56616b">
+<text x="836" y="429">new · missing · gone</text>
+<text x="836" y="493">claims · disputes · wants</text>
+<text x="836" y="557">estimate · offer · bounds</text>
+<text x="836" y="621">score + reasons</text>
+</g>
+
+<!-- interfaces -->
+<rect x="996" y="150" width="160" height="190" rx="8" fill="none" stroke="#101418" stroke-opacity=".5" stroke-dasharray="5 4"/>
+<g stroke="#101418" stroke-opacity=".35">
+<rect x="1006" y="160" width="140" height="64" rx="6" fill="#f4f6f8"/>
+<rect x="1006" y="266" width="140" height="64" rx="6" fill="#f4f6f8"/>
+<rect x="1006" y="380" width="140" height="64" rx="6" fill="#f4f6f8"/>
+</g>
+<text x="1076" y="249" font-size="11" text-anchor="middle" font-weight="700">one operation list</text>
+<g font-size="13" font-weight="600">
+<text x="1018" y="186">MCP</text>
+<text x="1018" y="292">REST API</text>
+<text x="1018" y="406">Web UI</text>
+</g>
+<g font-size="11" fill="#56616b">
+<text x="1018" y="206">/mcp · 18 tools · parity</text>
+<text x="1018" y="312">/api · JSON</text>
+<text x="1018" y="426">static · calls /api only</text>
+<text x="1006" y="472" font-weight="700" fill="#101418">Sign-in per person</text>
+<text x="1006" y="490">UI: password session</text>
+<text x="1006" y="506">MCP: token or OAuth</text>
+<text x="1006" y="522">every call runs as you</text>
+<text x="1006" y="538">owner: invites, quotas</text>
+</g>
+<g stroke="#101418" stroke-width="1.5" fill="none">
+<polyline points="1006,192 984,192 984,298 1006,298"/>
+<line x1="984" y1="244" x2="964" y2="244" marker-end="url(#ar)"/>
+</g>
+
+<!-- clients -->
+<g stroke="#101418" stroke-opacity=".35">
+<rect x="1220" y="160" width="160" height="64" rx="6" fill="#f4f6f8"/>
+<rect x="1220" y="310" width="160" height="100" rx="6" fill="#f4f6f8"/>
+</g>
+<rect x="1220" y="480" width="160" height="80" rx="6" fill="none" stroke="#101418" stroke-opacity=".5" stroke-dasharray="5 4"/>
+<g font-size="13" font-weight="600">
+<text x="1232" y="186">Claude Code</text>
+<text x="1232" y="336">Browser</text>
+<text x="1232" y="504">claude.ai web/phone</text>
+</g>
+<g font-size="11" fill="#56616b">
+<text x="1232" y="206">each signs in as self</text>
+<text x="1232" y="356">you and invited</text>
+<text x="1232" y="372">friends</text>
+<text x="1232" y="524">via your server's HTTPS</text>
+<text x="1232" y="542">address · OAuth sign-in</text>
+</g>
+<g stroke="#101418" stroke-width="1.5" marker-end="url(#ar)">
+<line x1="1220" y1="192" x2="1148" y2="192"/>
+<line x1="1220" y1="335" x2="1148" y2="304"/>
+<line x1="1220" y1="390" x2="1148" y2="412"/>
+</g>
+<g font-size="11" text-anchor="middle" fill="#56616b">
+<text x="1190" y="184">HTTP</text>
+<text x="1188" y="307">JSON</text>
+<text x="1186" y="422">page</text>
+</g>
+</g>
+</svg>
