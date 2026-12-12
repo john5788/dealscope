@@ -1,0 +1,16 @@
+# Runtime and personal data: never commit (design §4.4, §14)
+dev-home/
+data/
+logs/
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+
+# Build and tooling
+node_modules/
+dist/
+.cache/
+.test-tmp/

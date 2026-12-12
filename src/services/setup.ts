@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// First-run setup: the owner account (design §4.5). Sign-in credentials come in milestone 11.
+import type { Database } from "bun:sqlite";
+import { findOwner, insertUser, insertUserSettings, type UserRow } from "../db/repo/users.ts";
+
+export function ensureOwner(
+  db: Database,
+  now: () => Date = () => new Date(),
+): { owner: UserRow; created: boolean } {
+  const existing = findOwner(db);
+  if (existing) return { owner: existing, created: false };
+  const at = now().toISOString();
+  db.transaction(() => {
+    const id = insertUser(db, {
+      username: "owner",
+      displayName: "Owner",
+      role: "owner",
+      createdAt: at,
+    });
+    insertUserSettings(db, id, at);
+  })();
+  const owner = findOwner(db);
+  if (!owner) throw new Error("owner was not created");
+  return { owner, created: true };
+}

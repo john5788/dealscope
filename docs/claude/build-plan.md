@@ -2,17 +2,17 @@
 
 For Claude Code. This is **how to build** Dealscope. **What** Dealscope is, and why, is in `docs/design/design.md`: read it before starting. Section references like "design §4.6" point there.
 
-- **Old repo** (the Python prototype, the reference for translated code): `/home/john5788/bin/shopping-deals-mcp-server`, branch `local-ui`. Read-only.
+- **Old repo:** a Python prototype by another author (MIT licensed) at `/home/john5788/bin/shopping-deals-mcp-server`, branch `local-ui`. **Reference only:** read it to understand behavior, but never copy its code, tests or fixture data. It exists only until the user deletes it, so everything the build still needs from it goes into `docs/claude/reference-notes.md` first (§2, step 0).
 - **Working notes** go in `docs/claude/`: progress, decisions made while coding, things the next session needs to know. Keep this file's progress list (§2) current.
 - **Changing the design:** if building shows the design is wrong or incomplete, propose the change to the user, then update `docs/design/design.md`. Don't let code and design drift apart.
 
-Status: not started. No code has been written yet.
+Status: milestone 1 code complete (cross-platform smoke pending a CI run); step 0 notes awaiting review. Details in `docs/claude/progress.md`.
 
 ## 1. Working rules
 
-- Work in this repo (`~/Projects/dealscope`). **Treat the old repo as read-only**: read it and copy from it, but never change it.
+- Work in this repo (`~/Projects/dealscope`). Never change the old repo.
 - Follow the milestones in order, and stop for review where §3 says.
-- **Translate faithfully, tests first,** for the sources, query syntax, image cache and scoring helpers. The old Python files are the reference: translate their test cases, reuse their fixture files, then write the TypeScript until the tests pass. Don't redesign the scraping logic; the quirks in design §6.2 are there for a reason.
+- **Write new code from described behavior, tests first.** Learn from the old repo what each source sends and parses, describe it in `docs/claude/reference-notes.md`, write tests from that description, then write new TypeScript to pass them. **No copying and no line-by-line translation** of code, tests or fixtures. New fixtures come from sanitized live captures or synthetic data. Don't redesign the scraping behavior, though: the quirks in design §6.2 are there for a reason.
 - **Keep the executable self-contained:** no native add-ons, no writes outside the home folder, and every platform buildable from Linux.
 - **Every user-facing capability goes in the operation registry** so the UI and MCP stay in step. The parity test must pass.
 - Never commit secrets or personal data: `.env`, tokens, eBay keys, coordinates, the database, cached images, unsanitized fixtures. Commit only when the user asks.
@@ -25,7 +25,8 @@ Status: not started. No code has been written yet.
 
 ## 2. Progress
 
-- [ ] 1. Skeleton
+- [ ] 0. Reference notes from the old repo (§4), done before the user deletes it: written to `docs/claude/reference-notes.md`, awaiting review
+- [ ] 1. Skeleton: code complete and passing locally; waiting on the release workflow's Windows/macOS smoke run
 - [ ] 2. Sources
 - [ ] 3. Core
 - [ ] 4. Catalog, classification and wants
@@ -43,7 +44,7 @@ Status: not started. No code has been written yet.
 Each milestone ends with passing tests and a short demo.
 
 1. **Skeleton.** Repo, `package.json`, `bunfig.toml`, Biome, strict TypeScript, dependency-cruiser rules, config, the home folder layout and the no-writes-outside test, migrations, CI, and **the release workflow producing all six executables, smoke-tested on Linux, Windows and macOS**, `dealscope` serving a placeholder page. The schema includes `users` and `user_id` columns from the first migration, with the owner created on first run.
-2. **Sources.** Translate the 4 sources to the new interface, including details, eBay comps and eBay catalog samples (production keys only, no seller data), with fixtures, tests and live checks. *Accept when* `bun run test:live` gets real results from Facebook and Craigslist.
+2. **Sources.** Build the 4 sources on the new interface, from the reference notes, including details, eBay comps and eBay catalog samples (production keys only, no seller data), with fixtures, tests and live checks. *Accept when* `bun run test:live` gets real results from Facebook and Craigslist.
 3. **Core.** Run executor, observations, derived states, change log. *Accept when* an integration test that runs a "garmin fenix" search twice against recorded fixtures shows correct new and missing results, and price changes show up when the fixtures change.
 4. **Catalog, classification and wants.** Normalization, eBay catalog mining, price-cluster axes, classification, claims and disputes, condition signals, wants with constraints, query generation, match levels, scratch searches, owner merge and split. *Accept when* mining the synthetic Garmin and camera fixtures produces the expected models and axes (and an opt-in live run against eBay looks right), the four design-review cases classify correctly, and a "Fenix 8 51mm sapphire" want matches a listing found by another user's broad "garmin" search.
 5. **Comparables, market knowledge, feedback and ranking.** Local sold (gone plus "Bought it"), reported sold, the calibrated estimated sale price, live eBay asking prices (6-hour cache), bounds, suggested offers, market observations and model notes in all four groups, feedback with reasons and friend warnings, outlier and scam-pattern flags, ranking with reasons. *Accept when* a pasted list of sold prices, recorded as observations, changes a want's comparable range and suggested offer, and the calibration factor updates.
@@ -57,26 +58,26 @@ Each milestone ends with passing tests and a short demo.
 
 Stop for the user's review after milestones 3, 4, 8, 9 and 11.
 
-## 4. Translating from the old repo
+## 4. Using the old repo as a reference
 
-The old Python files are the **reference implementation**. Translate their logic and test cases to TypeScript; reuse their fixture files (saved HTML and JSON) as they are. The quirks each source must keep are in design §6.2.
+The old repo is **reference only**: no code, tests or fixture data are copied. Its value is in knowing how each marketplace actually behaves.
 
-| Source | Old file (Python reference) | Translate |
+**Step 0, before the old repo is deleted:** write `docs/claude/reference-notes.md`, in prose and plain data descriptions, not code. Cover:
+
+| Area | What to capture | Where to look |
 |---|---|---|
-| Facebook | `sources/facebook_marketplace.py` | The GraphQL search: `doc_id`, `lsd` token fetch, mobile UA, payload builder, result parser, price, image and location helpers, city-to-coordinates lookup |
-| Craigslist | `sources/craigslist.py` | RSS and HTML parsing, site fan-out, `_HEADERS`, the availability check |
-| OfferUp | `sources/offerup.py` | Parsing the modular feed embedded in the HTML |
-| eBay | `sources/ebay.py` | Browse API client (OAuth app token), condition filter, shipping and total price, query variants |
+| Facebook | The GraphQL search request: endpoint, `doc_id`, how the `lsd` token is obtained, required headers, payload variables (location, radius, cursor, `commerce_enable_shipping`), response fields used for title, price, image, location; paging; the item-page live/gone rule; the city-to-coordinates approach | `sources/facebook_marketplace.py`, its tests |
+| Craigslist | Search URLs and site fan-out, RSS vs HTML parsing, where photos come from (JSON-LD `ld_searchpage_results`), the posting-page live/gone rule, headers needed | `sources/craigslist.py`, its tests |
+| OfferUp | Where the listings live in the page (the embedded modular feed), the fields used, the location parameters | `sources/offerup.py`, its tests |
+| eBay | Browse API auth (app token), search parameters, condition filter, shipping and total price, item-detail fields used for the catalog | `sources/ebay.py`, its tests |
+| Search operators | The rules for `-word`, `+word` and `"phrase"`, with example inputs and expected results | `query_syntax.py`, its tests |
+| Image cache | Allowlist, size cap, cache keys and pruning rules | `ui/images.py`, its tests |
+| Scoring helpers | Price parsing rules, text normalization, title similarity approach, accessory terms (add "band" and "strap"), model-token mismatch rules, dedupe rules | `pricing.py` |
+| Test scenarios | Each meaningful old test as a plain-language case: input, expected result | the `tests/` folder |
+| UI behavior | The interactions worth keeping (see design §13's core features) | `ui/static/` |
+| MCP instructions | The intent of the instructions text, summarized | `server.py` |
 
-Also translate:
-- `query_syntax.py`, the search operators, together with the cases in `tests/test_query_syntax.py`.
-- `ui/images.py`, the image cache and proxy, together with the cases in `tests/test_ui_images.py`.
-- From `pricing.py`: `parse_price`, `normalize_text`, `title_similarity`, `ACCESSORY_TERMS`, the accessory and model-token mismatch checks, `dedupe_listings`. Add "band" and "strap" to the accessory terms; the old repo scored a Fenix 3 band at 86.
-- Source test cases (translated) and fixture files (reused) from `tests/test_sources.py`, `tests/test_facebook_marketplace.py`, `tests/test_offerup.py` and `tests/test_availability.py`.
-
-- **Translated tests first:** for anything translated from the old repo, translate its test cases before the implementation, and treat them as the specification.
-- **Web UI:** translate the behavior of the old repo's `ui/static/app.js`, `app.css` and `index.html` (design §13).
-- **MCP instructions:** adapt the old repo's `INSTRUCTIONS` in `server.py` (design §10.3).
+Once the notes exist and the user has reviewed them, the build never needs the old repo again.
 
 **Don't carry over:**
 - `get_ebay_sold_comps`: it labels active listings as "sold" data, which they aren't.
@@ -86,7 +87,7 @@ Also translate:
 
 ## 5. Open questions (defaults in brackets)
 
-1. Home location for your own install. [Set it on first run in Settings. For your own copy, use the values from the old repo's `.env`; never commit them.]
+1. Home location for your own install. [Set it on first run in Settings, using your own coordinates; never commit them. Move your eBay production keys into Dealscope's `.env` before deleting the old repo.]
 2. Domain for your VPS install, and whether the VPS's IP address gets blocked by the marketplaces. [Find out in milestone 11 with the live source tests.]
 3. Default schedule for new searches and wants. [Manual, with "every 6 h" suggested.]
 4. Quotas and the shared request budget for friends. [20 saved searches, 10 wants, schedules no more often than every 2 h; per-source budgets tuned after the VPS live tests.]

@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  assertSafeListenAddress,
+  buildConfig,
+  CONFIG_TEMPLATE,
+  ConfigError,
+  isLoopbackHost,
+  loadConfig,
+  parseDotenv,
+} from "../src/config.ts";
+import { Home } from "../src/home.ts";
+import { makeTempDir, REPO_ROOT } from "./helpers/tmp.ts";
+
+describe("buildConfig", () => {
+  test("defaults: loopback on 8780", () => {
+    const { instance, secrets } = buildConfig(undefined, {});
+    expect(instance.server).toEqual({
+      host: "127.0.0.1",
+      port: 8780,
+      trusted_hosts: ["localhost", "127.0.0.1", "[::1]"],
+    });
+    expect(secrets).toEqual({});
+  });
+  test("the embedded template parses to the defaults", () => {
+    expect(buildConfig(CONFIG_TEMPLATE, {})).toEqual(buildConfig(undefined, {}));
+  });
+  test("the embedded template is config.example.toml", () => {
+    expect(CONFIG_TEMPLATE).toBe(readFileSync(join(REPO_ROOT, "config.example.toml"), "utf8"));
+  });
+  test("file values are read", () => {
+    const { instance } = buildConfig(
+      '[server]\nport = 9000\ntrusted_hosts = ["Deals.Example.com"]\n',
+      {},
+    );
+    expect(instance.server.port).toBe(9000);
+    expect(instance.server.trusted_hosts).toEqual(["deals.example.com"]);
+  });
+  test("DEALSCOPE_* environment variables override the file", () => {
+    const { instance } = buildConfig("[server]\nport = 9000\n", {
+      DEALSCOPE_PORT: "9100",
+      DEALSCOPE_HOST: "127.0.0.2",
+      DEALSCOPE_TRUSTED_HOSTS: "a.example, b.example",
+    });
+    expect(instance.server).toEqual({
+      host: "127.0.0.2",
+      port: 9100,
+      trusted_hosts: ["a.example", "b.example"],
+    });
+  });
+  test("invalid values are reported", () => {
+    expect(() => buildConfig("[server]\nport = 70000\n", {})).toThrow(ConfigError);
+    expect(() => buildConfig("[server]\nprot = 1\n", {})).toThrow(/prot/);
+    expect(() => buildConfig("not toml ===", {})).toThrow(ConfigError);
+    expect(() => buildConfig(undefined, { DEALSCOPE_PORT: "abc" })).toThrow(ConfigError);
+  });
+  test("secrets come from the environment and stay out of the instance config", () => {
+    const loaded = buildConfig(undefined, {
+      DEALSCOPE_EBAY_CLIENT_ID: "id",
+      DEALSCOPE_EBAY_CLIENT_SECRET: "s3cret",
+    });
+    expect(loaded.secrets).toEqual({ ebayClientId: "id", ebayClientSecret: "s3cret" });
+    expect(JSON.stringify(loaded.instance)).not.toContain("s3cret");
+  });
+});
+
+describe("parseDotenv", () => {
+  test("comments, quotes and export", () => {
+    const env = parseDotenv(
+      "# c\nA=1\nexport B=\"two words\"\nC='x' \nD=val # trailing\n\nbad line\n",
+    );
+    expect(env).toEqual({ A: "1", B: "two words", C: "x", D: "val" });
+  });
+});
+
+describe("loadConfig", () => {
+  test("writes the default config.toml on first run, and reads .env from the home", () => {
+    const home = new Home(makeTempDir("cfg"));
+    home.ensureLayout();
+    writeFileSync(home.envFile, "DEALSCOPE_EBAY_CLIENT_ID=from-dotenv\nDEALSCOPE_PORT=9200\n");
+    const loaded = loadConfig(home, {});
+    expect(readFileSync(home.configFile, "utf8")).toBe(CONFIG_TEMPLATE);
+    expect(loaded.secrets.ebayClientId).toBe("from-dotenv");
+    expect(loaded.instance.server.port).toBe(9200);
+  });
+  test("the process environment beats .env", () => {
+    const home = new Home(makeTempDir("cfg"));
+    home.ensureLayout();
+    writeFileSync(home.envFile, "DEALSCOPE_PORT=9200\n");
+    expect(loadConfig(home, { DEALSCOPE_PORT: "9300" }).instance.server.port).toBe(9300);
+  });
+});
+
+describe("listen address safety (design §4.2)", () => {
+  test("loopback detection", () => {
+    for (const h of ["127.0.0.1", "127.1.2.3", "localhost", "::1", "[::1]", "LOCALHOST"])
+      expect(isLoopbackHost(h)).toBe(true);
+    for (const h of ["0.0.0.0", "192.168.1.5", "::", "example.com", "127.0.0.1.example.com"])
+      expect(isLoopbackHost(h)).toBe(false);
+  });
+  test("refuses a non-loopback address without sign-in", () => {
+    const { instance } = buildConfig(undefined, { DEALSCOPE_HOST: "0.0.0.0" });
+    expect(() => assertSafeListenAddress(instance, false)).toThrow(/sign-in/);
+    expect(() => assertSafeListenAddress(instance, true)).not.toThrow();
+    expect(() => assertSafeListenAddress(buildConfig(undefined, {}).instance, false)).not.toThrow();
+  });
+});

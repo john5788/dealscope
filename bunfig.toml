@@ -1,0 +1,11 @@
+[install]
+exact = true
+# Skip package versions published in the last 14 days (supply-chain safety).
+minimumReleaseAge = 1209600
+
+[install.cache]
+# Keep Bun's package cache inside the project (design §4.4).
+dir = ".cache/bun"
+
+[test]
+root = "tests"

@@ -55,6 +55,7 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
 - **Estimated sale price** (§8): calibrated from eBay asking prices until enough real sales exist. Plus **suggested offers**, a **"Bought it" action** with the price paid, and manual sold entries.
 - **Comparables** (§8): local sales (listings confirmed gone, plus "Bought it"), reported sales, the estimated sale price, live eBay asking prices, and retail and trade-in bounds. eBay sold data (Marketplace Insights) sits behind a capability check, but is treated as unavailable.
 - Searches and wants refresh on a schedule or on demand.
+- **Per-user source settings** (§6.3): a home city and radius in miles, typed as a city name, never coordinates; each source on or off; per-source location, radius and options (Craigslist regions, Facebook local-only, eBay buying options and so on), with per-search and per-want overrides.
 - Search operators: `-word`, `+word`, `"phrase"`.
 - Listing history: price observations, seen or not seen per run, and availability checks.
 - **Listing details** on demand: description, all photos, seller info, posted date.
@@ -247,16 +248,17 @@ dealscope/                  the home folder
   - preferences and suggestions
   - comparisons, feedback (personal reasons), activity
   - agent state, tokens, sessions, OAuth grants
-  - user settings: home location, radius, default schedule
+  - user settings: home location and radius, per-source settings, default schedule
 - **What's shared (facts about the world):**
   - listings and their details
   - observations and availability checks
   - the mined product catalog, classifications and claims, condition signals
   - comparables, source health, the image cache
 - **Classification claims are shared**, and record who made them. If one friend's Claude shows a listing is 47mm, everyone's want matching benefits. Your own claim always wins in your view, and conflicting claims mark the attribute disputed (§7.4). Factual feedback appears to friends as capped warnings; personal reasons stay private (§7.5).
-- **Settings in two layers:**
-  - **instance**, owner only, in `config.toml`: enabled sources, rate limits, eBay keys, quotas, trusted hosts
-  - **user**, in the database: home location, radius, default schedule
+- **Settings in layers:**
+  - **instance**, owner only, in `config.toml`: enabled sources, rate limits, source limits (such as pages per run and Craigslist regions per user), eBay keys, quotas, trusted hosts
+  - **user**, in the database: home location and radius, per-source settings, default schedule
+  - **per search or want**: overrides of the user's source settings (§6.3)
 - **Quotas**, defaults set by the owner:
   - at most 20 saved searches and 10 wants per member
   - schedules no more often than every 2 h
@@ -267,7 +269,7 @@ dealscope/                  the home folder
 ### 4.6 Build and release
 
 - **Development:** `bun install`, then `bun run dev` (the server with file watching, using `dev-home/`), `bun test`, `bun run check` (Biome lint and format, `tsc --noEmit`, dependency-cruiser).
-- **Release build:** `bun build src/main.ts --compile --minify --sourcemap --target=<target> --outfile dist/dealscope-<target>`. The web UI bundle, SQL migrations, the default config template and the MCP instructions are embedded in the executable.
+- **Release build:** `bun build src/main.ts --compile --minify --sourcemap --target=<target> --outfile dist/dealscope-<target>`. The web UI bundle, SQL migrations, the default config template, the MCP instructions and the US places list (§6.3) are embedded in the executable.
 - **Targets**, all built from one Linux machine:
 
 | Target | File | Notes |
@@ -303,11 +305,17 @@ invites(id PK, token_hash TEXT, role TEXT, created_by FK, expires_at, used_by NU
 sessions(id PK, user_id FK, token_hash TEXT, created_at, expires_at, last_seen_at)
 api_tokens(id PK, user_id FK, name TEXT, token_hash TEXT, created_at, last_used_at, revoked_at NULL)
 oauth_clients(...) + oauth_grants(user_id FK, client_id, …)  -- as the MCP authorization spec needs
-user_settings(user_id PK FK, home_json TEXT, radius_km REAL, default_schedule_minutes INT NULL, updated_at)
+user_settings(user_id PK FK, home_json TEXT NULL,       -- resolved place (§6.3): label, city, state, zip, lat, lon
+              radius_miles REAL NULL, default_schedule_minutes INT NULL, updated_at)
+user_source_settings(user_id FK, source TEXT, enabled BOOLEAN,  -- per-source defaults (§6.3); no row = on if the owner enabled it
+                     settings_json TEXT,              -- location/radius override and the source's own options
+                     updated_at, PRIMARY KEY(user_id, source))
 
 -- Sources and their health
 source_health(source TEXT PK, status TEXT,          -- ok | degraded | blocked | disabled
               last_ok_at, last_error_at, last_error TEXT, consecutive_failures INT)
+source_reference(source TEXT, key TEXT, value_json TEXT, fetched_at,   -- shared reference data, e.g. Craigslist's region list (§6.3)
+                 PRIMARY KEY(source, key))
 
 -- One row per marketplace listing, keyed by (source, source_listing_id)
 listings(id INTEGER PK, source TEXT, source_listing_id TEXT, url TEXT,
@@ -327,6 +335,7 @@ wants(id INTEGER PK, user_id FK, name TEXT,
       constraints_json TEXT,                           -- axis constraints, e.g. {"size":"51","lens":"sapphire"}
       text_filter TEXT NULL,                           -- e.g. +"pro 2" for a model the catalog doesn't know yet
       target_price REAL NULL, max_price REAL NULL, condition TEXT NULL,
+      params_json TEXT,                                -- source-settings overrides for its generated searches (§6.3)
       status TEXT,                                    -- active | paused | found
       schedule_minutes INT NULL, created_by TEXT,     -- user | agent
       created_at, updated_at)
@@ -334,7 +343,7 @@ wants(id INTEGER PK, user_id FK, name TEXT,
 -- A query that gets run
 searches(id INTEGER PK, user_id FK, kind TEXT,                   -- saved | scratch | want
          want_id NULL FK,                             -- set when kind = want (generated query)
-         name TEXT, query TEXT, params_json TEXT,     -- price range, sources, location overrides
+         name TEXT, query TEXT, params_json TEXT,     -- price range, source-settings overrides (§6.3)
          schedule_minutes INT NULL,                   -- NULL = manual only (wants schedule their own searches)
          expires_at NULL,                             -- scratch searches expire unless promoted
          created_by TEXT, created_at, archived_at NULL)
@@ -343,7 +352,7 @@ searches(id INTEGER PK, user_id FK, kind TEXT,                   -- saved | scra
 runs(id INTEGER PK, search_id FK, seq INT,          -- seq = 1,2,3… per search (a counter, not time)
      trigger TEXT,                                   -- schedule | ui | agent
      started_at, finished_at, status TEXT,           -- running | ok | partial | failed
-     source_results_json TEXT)                       -- per source: count, pages, error
+     source_results_json TEXT)                       -- per source: count, pages, error, effective settings used
 
 -- Fact: listing L appeared in run R at price P
 observations(run_id FK, listing_id FK, price REAL NULL, shipping REAL NULL,
@@ -480,6 +489,8 @@ interface Source {
   displayName: string;
   capabilities: Set<"search" | "paging" | "availability" | "details" | "images" | "comps_asking" | "catalog">;
 
+  settings: z.ZodType<SourceSettings>;   // this source's options, with defaults and labels (§6.3)
+
   configured(cfg: InstanceConfig): { ok: boolean; reason?: string };
   search(q: SourceQuery): Promise<SourcePage>;                        // one page
   check?(listing: ListingRef): Promise<Availability>;                 // "live" | "gone" | "unknown"
@@ -492,7 +503,8 @@ type SourceQuery = {
   text: string;               // positive terms only (operators already removed)
   priceMin?: number;
   priceMax?: number;
-  location: Location;         // lat, lon, zip, radiusKm, city, state
+  location: Location;         // resolved place plus radiusMiles; the source converts units (§6.3)
+  settings: SourceSettings;   // effective options for this source: owner limits, user defaults, overrides
   cursor?: string;            // for paging
   limit: number;
 };
@@ -506,7 +518,7 @@ type SourcePage = {
 - The run executor handles paging, limits, timeouts and error isolation, so sources stay simple.
 - A source throws `SourceBlocked` (403, challenge or login wall) or `SourceError`. The executor records these in `source_health` and carries on with the other sources. The run's status becomes `partial`.
 - Rate limits: one concurrent request per source, at least 1–2 s between pages, and exponential backoff on errors. After 3 blocked runs in a row, set the source to `blocked` and stop scheduling it until a manual source test succeeds (the Sources page's "test now").
-- **Each user's home location** (lat, lon, zip, radius) lives in their user settings. There are no built-in defaults for anyone's location. Each source maps it to its own format, such as Craigslist site subdomains or OfferUp parameters. A search or want can override it.
+- **Each user's home location** and radius live in their user settings (§6.3). There are no built-in defaults for anyone's location. Each source maps the location to its own format: coordinates for Facebook, a location cookie for OfferUp, regions and a ZIP for Craigslist, a ZIP for eBay shipping.
 
 ### 6.2 Source notes
 
@@ -518,6 +530,39 @@ Hard-won details about each marketplace. They explain code that might otherwise 
 | Craigslist | **Photos come only from the JSON-LD block `ld_searchpage_results`**, matched by title; the cards carry none. Don't truncate the page before parsing. Availability: 404/410 or "deleted" text means gone; `id="postingbody"` means live. The posting page also gives details. |
 | OfferUp | Item pages sit behind Cloudflare: **no availability check and no details**, so return `unknown` or `None` and don't try to get around it. |
 | eBay | **Production keys only**: refuse sandbox keys with a clear message (sandbox keys return almost no listings, so a source using them would fail silently). Item details (`fieldgroups=PRODUCT`) give item specifics, MPN and category for the catalog. **Never store seller data.** Don't port `ebay_public.py`. Also provides comps (§8) and catalog samples (§7.2). |
+
+### 6.3 Locations and per-source settings
+
+**Location.** Users type a US city or ZIP (with autocomplete), never coordinates.
+- Dealscope resolves it **offline** from a US places list built from the US Census Bureau Gazetteer files (public domain): place names with state and coordinates, plus ZIP areas (ZCTAs) with coordinates. A city gets the ZIP area nearest its centre. The list is embedded in the executable; no outside geocoding service is called.
+- The resolved place is stored: label, city, state, ZIP, latitude, longitude.
+- **Radius is in miles everywhere.** Each source converts to its site's unit (Facebook takes km). If a site only accepts fixed radius steps, that source's radius setting offers those steps instead of a free number.
+- Sources are US-only for now, so there's no unit preference.
+
+**Settings in three layers**, merged by one pure function in `domain/`:
+1. **Owner** (instance): which sources are enabled, and limits such as pages per run, Craigslist regions per user (default 5) and request budgets.
+2. **User defaults** (Settings → Sources): per source, on or off, an optional location and radius different from home, and the source's own options.
+3. **Per search or want** (`params_json`): override any of the above for that search, or for a want's generated searches.
+
+The effective settings are the merge, clamped to the owner's limits. Each run records the effective settings it used, and the search view shows a one-line summary ("Facebook: Austin 25 mi, local only · Craigslist: austin, sanantonio").
+
+**Each source declares its settings** as a Zod schema with defaults and labels, and marks each option as either **sent to the site** or **filtered by Dealscope** after fetching. The Settings form and the MCP input schema are generated from it, and unknown options are rejected. Options marked *(verify)* below must be confirmed by milestone 2's live checks, or dropped.
+
+| Source | Options beyond on/off, location and radius |
+|---|---|
+| Facebook | local pickup only, or include shipped items; condition (new, used like new, used good, used fair) *(verify)*; listed within N days; sort *(verify)* |
+| Craigslist | **regions** (multi-pick, below); "include nearby regions" *(verify)*; ZIP and distance within a region; category (all for sale, or narrower); by owner or dealer *(verify)*; has photos and posted today *(verify)*; search titles only *(verify)*; condition *(verify)* |
+| OfferUp | local or shipping, condition, sort *(verify)* |
+| eBay | your ZIP, so shipping is calculated to you; buying options (buy it now, best offer, auction); item location country; free shipping only or a maximum shipping cost; local pickup within a radius; returns accepted; category; sort (price, newly listed, ending soonest) |
+| All | default price range and condition; pages or results to fetch, within the owner's limit |
+
+**Craigslist regions.** Craigslist searches a region (a subdomain such as `austin`), not a point.
+- The Settings page offers a searchable list of Craigslist's regions, with the ones nearest your city suggested. You can pick any, near or far, up to the owner's cap; each region is one more request per run.
+- The region list (with each region's location) comes from Craigslist's public reference data, cached in `source_reference` and refreshed weekly. Milestone 2 confirms where it comes from.
+
+**Rules.**
+- No option may help get around a site's protections (§2.6).
+- No seller filters: eBay's "exclude sellers" filter would mean storing seller names (§7.7).
 
 ## 7. Searches, wants, the product catalog and feedback
 
@@ -859,9 +904,9 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 | Changes | `whats_changed` (since a cursor; returns the new cursor) |
 | Preferences | `get_preferences`, `update_preferences` (replace or append), `suggest_preference`, `list_suggestions`, `resolve_suggestion` |
 | Activity | `list_activity`, `undo` |
-| Sources and settings | `list_sources`, `test_source`, `get_settings`, `update_settings` (your home location, radius, default schedule) |
+| Sources and settings | `list_sources` (with each source's settings schema), `test_source`, `get_settings`, `update_settings` (home location and radius, per-source settings, default schedule), `find_places` (city or ZIP autocomplete), `list_craigslist_regions` (nearest first) |
 | Account | `get_account`, `list_tokens`, `revoke_token`, `list_connected_apps`, `revoke_connected_app` (creating tokens and changing passwords are UI-only) |
-| Admin (owner) | `list_users`, `create_invite`, `list_invites`, `revoke_invite`, `set_user_status` (disable or enable), `create_password_reset`, `get_usage`, `get_instance_settings`, `update_instance_settings` (sources, rate limits, quotas, trusted hosts; never secrets) |
+| Admin (owner) | `list_users`, `create_invite`, `list_invites`, `revoke_invite`, `set_user_status` (disable or enable), `create_password_reset`, `get_usage`, `get_instance_settings`, `update_instance_settings` (sources, source limits, rate limits, quotas, trusted hosts; never secrets) |
 
 ## 10. The agent
 
@@ -1029,7 +1074,8 @@ The UI is split into TypeScript modules: `api.ts`, `dom.ts`, `views/search.ts`, 
 - [ ] **Suggestions:** pending preference suggestions with Accept and Dismiss.
 - [ ] **Sign-in page**, and an **invite acceptance page** for choosing a username and password.
 - [ ] **Account page:** change password, personal access tokens (create, name, revoke), connected apps (OAuth grants), sign out of other sessions.
-- [ ] **Settings page:** your home location, radius, default schedule.
+- [ ] **Settings page:** home city (autocomplete) and radius in miles, default schedule, and a **Sources** section: one row per source the owner enabled, each with on/off, an optional location and radius, and the options generated from the source's settings schema; Craigslist adds the region picker with nearby regions suggested.
+- [ ] **Source settings on searches and wants:** an "Options" panel to override the source settings for that search or want, and the effective-settings summary line in the header.
 - [ ] **Admin page (owner):** users (disable, reset link), invites (create, copy link, revoke), usage per user, request budget per source, quotas, instance settings.
 - [ ] Shared values show who set them ("set by Sam's Claude").
 - [ ] **Feedback buttons** on every row (👍/👎); 👎 opens the reason tags, and "too expensive" asks for a target price.
@@ -1173,6 +1219,12 @@ dealscope/
   - `scam_pattern` notes produce warnings
   - only the reporter or the owner can edit
 - **No eBay-derived prices or counts in the catalog tables** (a schema-level test).
+- **Locations and source settings:**
+  - city and ZIP lookup from the embedded places list, including ambiguous names (the same city in two states)
+  - miles converted per source (Facebook km); fixed radius steps snap
+  - the three-layer merge, clamped to owner limits; unknown options rejected
+  - the Craigslist region cap, and nearest regions suggested first
+  - per-source settings are personal: user A's never reach user B's runs
 - **Ranking:** table-driven tests, one per adjustment, plus checks on the reasons text.
 - **Runs:**
   - a fake source that returns scripted pages and errors

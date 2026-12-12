@@ -1,0 +1,485 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
+-- Dealscope initial schema (design §5).
+-- Until the first tagged release this file may still be edited; after that, add new migrations only.
+-- Conventions: timestamps are ISO-8601 UTC TEXT written by the application; booleans are INTEGER 0/1;
+-- JSON is TEXT. Every personal table carries user_id (design §4.5).
+
+-- People -----------------------------------------------------------------------------------------
+
+CREATE TABLE users (
+  id            INTEGER PRIMARY KEY,
+  username      TEXT    NOT NULL UNIQUE,
+  display_name  TEXT    NOT NULL,
+  password_hash TEXT,                                   -- NULL until sign-in is set up
+  role          TEXT    NOT NULL CHECK (role IN ('owner', 'member')),
+  status        TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'disabled')),
+  created_at    TEXT    NOT NULL,
+  last_login_at TEXT
+) STRICT;
+
+-- At most one owner.
+CREATE UNIQUE INDEX users_one_owner ON users (role) WHERE role = 'owner';
+
+CREATE TABLE invites (
+  id         INTEGER PRIMARY KEY,
+  token_hash TEXT    NOT NULL UNIQUE,
+  role       TEXT    NOT NULL CHECK (role IN ('member')),
+  created_by INTEGER NOT NULL REFERENCES users (id),
+  expires_at TEXT    NOT NULL,
+  used_by    INTEGER REFERENCES users (id),
+  used_at    TEXT,
+  revoked_at TEXT
+) STRICT;
+
+CREATE TABLE sessions (
+  id           INTEGER PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  token_hash   TEXT    NOT NULL UNIQUE,
+  created_at   TEXT    NOT NULL,
+  expires_at   TEXT    NOT NULL,
+  last_seen_at TEXT
+) STRICT;
+CREATE INDEX sessions_user ON sessions (user_id);
+
+CREATE TABLE api_tokens (
+  id           INTEGER PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  name         TEXT    NOT NULL,
+  token_hash   TEXT    NOT NULL UNIQUE,
+  created_at   TEXT    NOT NULL,
+  last_used_at TEXT,
+  revoked_at   TEXT
+) STRICT;
+CREATE INDEX api_tokens_user ON api_tokens (user_id);
+
+-- OAuth tables for /mcp arrive with milestone 11, shaped by the MCP authorization spec.
+
+CREATE TABLE user_settings (
+  user_id                  INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+  home_json                TEXT,                        -- resolved place (design §6.3); NULL until set, no default location
+  radius_miles             REAL,                        -- miles everywhere; sources convert
+  default_schedule_minutes INTEGER,
+  updated_at               TEXT    NOT NULL
+) STRICT;
+
+-- Per-source defaults (design §6.3). No row means: on, if the owner enabled the source.
+CREATE TABLE user_source_settings (
+  user_id       INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  source        TEXT    NOT NULL,
+  enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  settings_json TEXT    NOT NULL DEFAULT '{}',         -- location/radius override and the source's own options
+  updated_at    TEXT    NOT NULL,
+  PRIMARY KEY (user_id, source)
+) STRICT;
+
+-- Sources and their health -----------------------------------------------------------------------
+
+CREATE TABLE source_health (
+  source               TEXT    PRIMARY KEY,
+  status               TEXT    NOT NULL CHECK (status IN ('ok', 'degraded', 'blocked', 'disabled')),
+  last_ok_at           TEXT,
+  last_error_at        TEXT,
+  last_error           TEXT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+-- Shared reference data from sources, e.g. Craigslist's region list (design §6.3).
+CREATE TABLE source_reference (
+  source     TEXT NOT NULL,
+  key        TEXT NOT NULL,
+  value_json TEXT NOT NULL,
+  fetched_at TEXT NOT NULL,
+  PRIMARY KEY (source, key)
+) STRICT;
+
+-- Listings (shared facts) ------------------------------------------------------------------------
+
+CREATE TABLE listings (
+  id                INTEGER PRIMARY KEY,
+  source            TEXT    NOT NULL,
+  source_listing_id TEXT    NOT NULL,
+  url               TEXT    NOT NULL,
+  title             TEXT    NOT NULL,
+  image_url         TEXT,
+  location          TEXT,
+  condition         TEXT,
+  seller            TEXT,                               -- never stored for eBay (design §7.7)
+  mpn               TEXT,
+  category          TEXT,
+  first_seen_at     TEXT    NOT NULL,
+  last_seen_at      TEXT    NOT NULL,
+  raw_json          TEXT,
+  UNIQUE (source, source_listing_id),
+  CHECK (source <> 'ebay' OR seller IS NULL)
+) STRICT;
+
+CREATE TABLE listing_details (
+  listing_id  INTEGER PRIMARY KEY REFERENCES listings (id) ON DELETE CASCADE,
+  description TEXT,
+  photos_json TEXT,
+  seller_json TEXT,                                     -- never for eBay
+  posted_at   TEXT,
+  fetched_at  TEXT    NOT NULL
+) STRICT;
+
+-- Wants and searches (personal) ------------------------------------------------------------------
+
+CREATE TABLE wants (
+  id               INTEGER PRIMARY KEY,
+  user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  name             TEXT    NOT NULL,
+  model_id         INTEGER REFERENCES catalog_models (id),
+  scope            TEXT    CHECK (scope IN ('model', 'series', 'family')),
+  constraints_json TEXT    NOT NULL DEFAULT '{}',
+  text_filter      TEXT,
+  target_price     REAL,
+  max_price        REAL,
+  condition        TEXT,
+  params_json      TEXT    NOT NULL DEFAULT '{}',       -- source-settings overrides for its generated searches
+  status           TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'found')),
+  schedule_minutes INTEGER,
+  created_by       TEXT    NOT NULL CHECK (created_by IN ('user', 'agent')),
+  created_at       TEXT    NOT NULL,
+  updated_at       TEXT    NOT NULL
+) STRICT;
+CREATE INDEX wants_user ON wants (user_id);
+
+CREATE TABLE searches (
+  id               INTEGER PRIMARY KEY,
+  user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  kind             TEXT    NOT NULL CHECK (kind IN ('saved', 'scratch', 'want')),
+  want_id          INTEGER REFERENCES wants (id) ON DELETE CASCADE,
+  name             TEXT    NOT NULL,
+  query            TEXT    NOT NULL,
+  params_json      TEXT    NOT NULL DEFAULT '{}',       -- price range, source-settings overrides
+  schedule_minutes INTEGER,
+  expires_at       TEXT,
+  created_by       TEXT    NOT NULL CHECK (created_by IN ('user', 'agent')),
+  created_at       TEXT    NOT NULL,
+  archived_at      TEXT,
+  CHECK ((kind = 'want') = (want_id IS NOT NULL))
+) STRICT;
+CREATE INDEX searches_user ON searches (user_id);
+CREATE INDEX searches_want ON searches (want_id);
+
+CREATE TABLE runs (
+  id                  INTEGER PRIMARY KEY,
+  search_id           INTEGER NOT NULL REFERENCES searches (id) ON DELETE CASCADE,
+  seq                 INTEGER NOT NULL,
+  trigger             TEXT    NOT NULL CHECK (trigger IN ('schedule', 'ui', 'agent')),
+  started_at          TEXT    NOT NULL,
+  finished_at         TEXT,
+  status              TEXT    NOT NULL CHECK (status IN ('running', 'ok', 'partial', 'failed')),
+  source_results_json TEXT,
+  UNIQUE (search_id, seq)
+) STRICT;
+
+-- Facts ------------------------------------------------------------------------------------------
+
+CREATE TABLE observations (
+  run_id     INTEGER NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
+  listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  price      REAL,
+  shipping   REAL,
+  position   INTEGER NOT NULL,
+  PRIMARY KEY (run_id, listing_id)
+) STRICT;
+CREATE INDEX observations_listing ON observations (listing_id, run_id);
+
+CREATE TABLE availability_checks (
+  id         INTEGER PRIMARY KEY,
+  listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  checked_at TEXT    NOT NULL,
+  result     TEXT    NOT NULL CHECK (result IN ('live', 'gone', 'unknown')),
+  method     TEXT    NOT NULL,
+  detail     TEXT
+) STRICT;
+CREATE INDEX availability_checks_listing ON availability_checks (listing_id, id);
+
+-- Product catalog (shared, mined; design §7.2). No eBay-derived counts or prices are stored. ----
+
+CREATE TABLE catalog_models (
+  id            INTEGER PRIMARY KEY,
+  canonical_key TEXT    NOT NULL UNIQUE,
+  brand         TEXT    NOT NULL,
+  family        TEXT    NOT NULL,
+  model         TEXT    NOT NULL,
+  series        TEXT,
+  display_name  TEXT    NOT NULL,
+  status        TEXT    NOT NULL CHECK (status IN ('provisional', 'established', 'rejected')),
+  merged_into   INTEGER REFERENCES catalog_models (id),
+  first_seen_at TEXT    NOT NULL,
+  updated_at    TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE catalog_aliases (
+  model_id INTEGER NOT NULL REFERENCES catalog_models (id) ON DELETE CASCADE,
+  alias    TEXT    NOT NULL,
+  PRIMARY KEY (model_id, alias)
+) STRICT;
+CREATE INDEX catalog_aliases_alias ON catalog_aliases (alias);
+
+CREATE TABLE catalog_axes (
+  model_id INTEGER NOT NULL REFERENCES catalog_models (id) ON DELETE CASCADE,
+  axis     TEXT    NOT NULL,
+  value    TEXT    NOT NULL,
+  origin   TEXT    NOT NULL CHECK (origin IN ('ebay_field', 'title', 'price_cluster')),
+  PRIMARY KEY (model_id, axis, value)
+) STRICT;
+
+CREATE TABLE catalog_mpns (
+  mpn_norm  TEXT    PRIMARY KEY,
+  model_id  INTEGER NOT NULL REFERENCES catalog_models (id) ON DELETE CASCADE,
+  axes_json TEXT    NOT NULL DEFAULT '{}'
+) STRICT;
+
+CREATE TABLE catalog_samples (
+  id         INTEGER PRIMARY KEY,
+  query      TEXT    NOT NULL,
+  fetched_at TEXT    NOT NULL,
+  items      INTEGER NOT NULL,
+  details    INTEGER NOT NULL
+) STRICT;
+
+-- Classification and claims (shared, with per-user overrides; design §7.3–7.4) -------------------
+
+CREATE TABLE classifications (
+  listing_id      INTEGER PRIMARY KEY REFERENCES listings (id) ON DELETE CASCADE,
+  model_id        INTEGER REFERENCES catalog_models (id),
+  family          TEXT,
+  axes_json       TEXT    NOT NULL DEFAULT '{}',
+  confidence      REAL    NOT NULL,
+  flags_json      TEXT    NOT NULL DEFAULT '[]',
+  catalog_version INTEGER NOT NULL,
+  classified_at   TEXT    NOT NULL
+) STRICT;
+CREATE INDEX classifications_model ON classifications (model_id);
+
+CREATE TABLE claims (
+  id           INTEGER PRIMARY KEY,
+  listing_id   INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  attr         TEXT    NOT NULL,
+  value        TEXT    NOT NULL,
+  source       TEXT    NOT NULL CHECK (source IN ('rules', 'agent', 'user')),
+  user_id      INTEGER REFERENCES users (id) ON DELETE SET NULL,
+  evidence     TEXT,
+  confidence   REAL    NOT NULL,
+  withdrawn_at TEXT,
+  created_at   TEXT    NOT NULL
+) STRICT;
+CREATE INDEX claims_listing ON claims (listing_id, attr);
+
+CREATE TABLE condition_signals (
+  id         INTEGER PRIMARY KEY,
+  listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  signal     TEXT    NOT NULL CHECK (signal IN
+               ('for_parts', 'damaged', 'bad_condition', 'shutter_count', 'battery', 'bundle', 'scam')),
+  value      TEXT,
+  source     TEXT    NOT NULL,
+  user_id    INTEGER REFERENCES users (id) ON DELETE SET NULL,
+  confidence REAL    NOT NULL,
+  created_at TEXT    NOT NULL
+) STRICT;
+CREATE INDEX condition_signals_listing ON condition_signals (listing_id);
+
+-- Market knowledge (design §7.9); shared unless marked private -----------------------------------
+
+CREATE TABLE market_observations (
+  id               INTEGER PRIMARY KEY,
+  reported_by      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  kind             TEXT    NOT NULL CHECK (kind IN ('sold', 'offer_accepted', 'retail', 'asking_elsewhere',
+                     'trade_in', 'bound', 'velocity', 'supply', 'event', 'regional')),
+  model_id         INTEGER REFERENCES catalog_models (id),
+  scope            TEXT,
+  constraints_json TEXT    NOT NULL DEFAULT '{}',
+  listing_id       INTEGER REFERENCES listings (id) ON DELETE SET NULL,
+  price            REAL,
+  price_low        REAL,
+  price_high       REAL,
+  count            INTEGER,
+  condition        TEXT,
+  period_start     TEXT,
+  period_end       TEXT,
+  expires_at       TEXT,
+  source_label     TEXT,
+  evidence         TEXT,
+  confidence       REAL    NOT NULL,
+  visibility       TEXT    NOT NULL CHECK (visibility IN ('shared', 'private')),
+  created_at       TEXT    NOT NULL,
+  retired_at       TEXT
+) STRICT;
+CREATE INDEX market_observations_model ON market_observations (model_id);
+
+CREATE TABLE model_notes (
+  id              INTEGER PRIMARY KEY,
+  reported_by     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  model_id        INTEGER NOT NULL REFERENCES catalog_models (id),
+  scope           TEXT,
+  kind            TEXT    NOT NULL CHECK (kind IN ('valid_combo', 'identify', 'issue', 'value_factor', 'scam_pattern')),
+  body            TEXT    NOT NULL,
+  structured_json TEXT,
+  source_label    TEXT,
+  evidence        TEXT,
+  confidence      REAL    NOT NULL,
+  visibility      TEXT    NOT NULL CHECK (visibility IN ('shared', 'private')),
+  created_at      TEXT    NOT NULL,
+  retired_at      TEXT
+) STRICT;
+CREATE INDEX model_notes_model ON model_notes (model_id);
+
+CREATE TABLE purchases (
+  id               INTEGER PRIMARY KEY,
+  user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  listing_id       INTEGER REFERENCES listings (id) ON DELETE SET NULL,
+  model_id         INTEGER REFERENCES catalog_models (id),
+  constraints_json TEXT    NOT NULL DEFAULT '{}',
+  price            REAL    NOT NULL,
+  condition        TEXT,
+  bought_at        TEXT    NOT NULL,
+  share            INTEGER NOT NULL DEFAULT 1 CHECK (share IN (0, 1))
+) STRICT;
+CREATE INDEX purchases_user ON purchases (user_id);
+
+-- Comparable cache (eBay asking: max 6 h, summaries only) and calibration ------------------------
+
+CREATE TABLE comps_cache (
+  model_id        INTEGER NOT NULL REFERENCES catalog_models (id) ON DELETE CASCADE,
+  constraints_key TEXT    NOT NULL,
+  condition       TEXT    NOT NULL,
+  source          TEXT    NOT NULL,
+  summary_json    TEXT    NOT NULL,
+  fetched_at      TEXT    NOT NULL,
+  expires_at      TEXT    NOT NULL,
+  PRIMARY KEY (model_id, constraints_key, condition, source)
+) STRICT;
+
+CREATE TABLE calibration (
+  category   TEXT    NOT NULL,
+  condition  TEXT    NOT NULL,
+  factor     REAL    NOT NULL,
+  points     INTEGER NOT NULL,
+  updated_at TEXT    NOT NULL,
+  PRIMARY KEY (category, condition)
+) STRICT;
+
+-- Personal marks ---------------------------------------------------------------------------------
+
+-- Hides are per search; the search carries the user_id.
+CREATE TABLE search_hides (
+  search_id  INTEGER NOT NULL REFERENCES searches (id) ON DELETE CASCADE,
+  listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  hidden_at  TEXT    NOT NULL,
+  by         TEXT    NOT NULL CHECK (by IN ('user', 'agent')),
+  PRIMARY KEY (search_id, listing_id)
+) STRICT;
+
+CREATE TABLE listing_marks (
+  user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  listing_id       INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  verdict          TEXT    CHECK (verdict IN ('saved', 'passed', 'bought')),
+  target_price     REAL,
+  price_at_verdict REAL,
+  too_much_at      TEXT,
+  updated_by       TEXT    NOT NULL CHECK (updated_by IN ('user', 'agent')),
+  updated_at       TEXT    NOT NULL,
+  PRIMARY KEY (user_id, listing_id)
+) STRICT;
+
+CREATE TABLE notes (
+  id         INTEGER PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  author     TEXT    NOT NULL CHECK (author IN ('user', 'agent')),
+  topic      TEXT    NOT NULL DEFAULT 'general' CHECK (topic IN ('general', 'seller')),
+  body       TEXT    NOT NULL,
+  created_at TEXT    NOT NULL
+) STRICT;
+CREATE INDEX notes_user_listing ON notes (user_id, listing_id);
+
+CREATE TABLE preferences (
+  user_id    INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+  body       TEXT    NOT NULL,
+  updated_at TEXT    NOT NULL,
+  updated_by TEXT    NOT NULL CHECK (updated_by IN ('user', 'agent'))
+) STRICT;
+
+CREATE TABLE preference_suggestions (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  body        TEXT    NOT NULL,
+  rationale   TEXT,
+  status      TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'dismissed')),
+  created_at  TEXT    NOT NULL,
+  resolved_at TEXT
+) STRICT;
+CREATE INDEX preference_suggestions_user ON preference_suggestions (user_id);
+
+CREATE TABLE comparisons (
+  id         INTEGER PRIMARY KEY,
+  user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  name       TEXT    NOT NULL,
+  created_at TEXT    NOT NULL
+) STRICT;
+CREATE INDEX comparisons_user ON comparisons (user_id);
+
+-- Items belong to a comparison, which carries the user_id.
+CREATE TABLE comparison_items (
+  comparison_id INTEGER NOT NULL REFERENCES comparisons (id) ON DELETE CASCADE,
+  listing_id    INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  note          TEXT,
+  PRIMARY KEY (comparison_id, listing_id)
+) STRICT;
+
+-- Feedback (design §7.5) -------------------------------------------------------------------------
+
+CREATE TABLE feedback (
+  user_id           INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  listing_id        INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  author            TEXT    NOT NULL CHECK (author IN ('user', 'agent')),
+  vote              INTEGER CHECK (vote IN (1, -1)),
+  reasons_json      TEXT    NOT NULL DEFAULT '[]',
+  note              TEXT,
+  price_at_feedback REAL,
+  created_at        TEXT    NOT NULL,
+  updated_at        TEXT    NOT NULL,
+  PRIMARY KEY (user_id, listing_id, author)
+) STRICT;
+CREATE INDEX feedback_listing ON feedback (listing_id);
+
+-- Agent state, activity and the change log -------------------------------------------------------
+
+CREATE TABLE agent_state (
+  user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  key        TEXT    NOT NULL,
+  value      TEXT    NOT NULL,
+  updated_at TEXT    NOT NULL,
+  PRIMARY KEY (user_id, key)
+) STRICT;
+
+CREATE TABLE activity (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  actor       TEXT    NOT NULL CHECK (actor IN ('user', 'agent')),
+  via         TEXT,
+  op          TEXT    NOT NULL,
+  target      TEXT,
+  before_json TEXT,
+  after_json  TEXT,
+  undone_at   TEXT,
+  created_at  TEXT    NOT NULL
+) STRICT;
+CREATE INDEX activity_user ON activity (user_id, id);
+
+CREATE TABLE changes (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,         -- doubles as the "since" cursor
+  user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  search_id  INTEGER REFERENCES searches (id) ON DELETE CASCADE,
+  want_id    INTEGER REFERENCES wants (id) ON DELETE CASCADE,
+  listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  kind       TEXT    NOT NULL CHECK (kind IN ('new', 'price_drop', 'price_rise', 'target_met', 'want_match', 'gone', 'back')),
+  old_value  REAL,
+  new_value  REAL,
+  run_id     INTEGER REFERENCES runs (id) ON DELETE SET NULL,
+  created_at TEXT    NOT NULL
+) STRICT;
+CREATE INDEX changes_user ON changes (user_id, id);
