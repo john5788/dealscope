@@ -4,7 +4,7 @@ Decisions made while coding, and what the next session needs to know. The milest
 
 ## Milestone 1: Skeleton (2026-12-12)
 
-**State:** code complete and passing locally (`bun run check`, `bun test`: 44 pass, 1 skipped live test). All six executables build from Linux, and the linux-x64 executable passes the smoke test. **Still open:** the release workflow's smoke runs on real Windows, macOS, linux-arm64 and musl machines. These need the repo pushed to GitHub, then a manual run of the "Release" workflow (it has `workflow_dispatch`), or a `v0.1.0` tag.
+**State:** done. Release workflow run #1 (manual, 2026-12-12) built all six executables and smoke-tested each on its own platform: linux-x64, linux-arm64 (`ubuntu-24.04-arm`), darwin-arm64, darwin-x64 (`macos-15-intel`), windows-x64, and musl (Alpine via docker). The runner labels work as written. A manual run publishes nothing; only a `v*` tag creates a GitHub release, which the user wants only at beta.
 
 ### What exists
 - `src/main.ts`: the executable: `--home`, `--version`, `--help`. Resolves the home, creates the layout, rotates logs, loads config, refuses non-loopback, migrates (backing up first if the DB already exists), creates the owner, and serves.
@@ -33,9 +33,12 @@ Decisions made while coding, and what the next session needs to know. The milest
 - Live tests: `tests/live/*.live.test.ts`, gated by `describe.skipIf(DEALSCOPE_LIVE !== "1")`, so plain `bun test` skips them.
 - CI runs the tests on Ubuntu, Windows and macOS; the release workflow smoke-tests linux-x64, linux-arm64 (`ubuntu-24.04-arm`), darwin-arm64 (`macos-latest`), darwin-x64 (`macos-15-intel`), windows-x64 and musl (via `docker run oven/bun:<ver>-alpine`, because JavaScript actions don't run in Alpine containers).
 
-### Not yet verified
-- Windows-specific behavior (path handling in the smoke test, process kill, file locks on cleanup) has only been reasoned about. The first CI run will tell.
-- The `macos-15-intel` and `ubuntu-24.04-arm` runner labels; adjust if GitHub has renamed them.
+### CI
+- 2026-12-12: CI passes on Ubuntu, Windows and macOS (run #4). Two fixes got it there:
+  - SQLite's `-wal`/`-shm` files may remain in the home folder after the stop, and the home test now accepts them
+  - `.gitignore` and `check-repo` anchor the runtime folders to the repo root, because `data/` had also matched `src/domain/data/`
+
+- Artifact actions: `upload-artifact@v6` and `download-artifact@v7` (the Node 24 versions); v5 warned about Node 20.
 
 ## Step 0: reference notes
 

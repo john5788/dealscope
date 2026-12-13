@@ -6,7 +6,7 @@ For Claude Code. This is **how to build** Dealscope. **What** Dealscope is, and 
 - **Working notes** go in `docs/claude/`: progress, decisions made while coding, things the next session needs to know. Keep this file's progress list (§2) current.
 - **Changing the design:** if building shows the design is wrong or incomplete, propose the change to the user, then update `docs/design/design.md`. Don't let code and design drift apart.
 
-Status: milestone 1 code complete (cross-platform smoke pending a CI run); step 0 notes awaiting review. Details in `docs/claude/progress.md`.
+Status: milestones 1 and 2 done; milestone 3 next. Details in `docs/claude/progress.md`.
 
 ## 1. Working rules
 
@@ -26,7 +26,7 @@ Status: milestone 1 code complete (cross-platform smoke pending a CI run); step 
 ## 2. Progress
 
 - [x] 0. Reference notes from the old repo (§4): reviewed 2026-12-12; the old repo is no longer needed
-- [ ] 1. Skeleton: code complete and passing locally; waiting on the release workflow's Windows/macOS smoke run
+- [x] 1. Skeleton: done 2026-12-12 (CI green on Linux, Windows and macOS; release workflow run #1 smoke-tested all six executables)
 - [x] 2. Sources: accepted 2026-12-12 (live results from all four sources, eBay included)
 - [ ] 3. Core
 - [ ] 4. Catalog, classification and wants
