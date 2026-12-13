@@ -107,9 +107,14 @@ describe("no writes outside the home folder", () => {
     if (!r.ok) console.error(r.output);
     expect(r.error).toBeUndefined();
     expect(r.outsideWrites).toEqual([]);
-    expect(r.homeFiles.map((f) => f.replaceAll("\\", "/")).sort()).toEqual(
-      ["config.toml", "data/dealscope.db", "logs/dealscope.log"].sort(),
-    );
+    const files = r.homeFiles.map((f) => f.replaceAll("\\", "/"));
+    for (const f of ["config.toml", "data/dealscope.db", "logs/dealscope.log"]) {
+      expect(files).toContain(f);
+    }
+    // SQLite's -wal/-shm files may remain if the process is stopped abruptly (Windows has no
+    // SIGTERM); they're inside the home, which is all that matters here.
+    const expected = /^(config\.toml|logs\/dealscope\.log|data\/dealscope\.db(-wal|-shm)?)$/;
+    expect(files.filter((f) => !expected.test(f))).toEqual([]);
     expect(r.health).toMatchObject({ status: "ok" });
   }, 30_000);
 });
