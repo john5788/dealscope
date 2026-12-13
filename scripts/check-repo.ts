@@ -3,7 +3,7 @@
 // Run by `bun run check`; also usable as a pre-commit hook.
 const FORBIDDEN = [
   /(^|\/)\.env(\.(?!example$)[^/]*)?$/,
-  /(^|\/)(dev-home|data|logs|\.test-tmp|\.cache|node_modules|dist)\//,
+  /^(dev-home|data|logs|\.test-tmp|\.cache|node_modules|dist)\//,
   /\.db(-wal|-shm)?$/,
 ];
 

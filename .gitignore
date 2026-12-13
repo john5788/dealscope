@@ -1,7 +1,8 @@
-# Runtime and personal data: never commit (design §4.4, §14)
-dev-home/
-data/
-logs/
+# Runtime and personal data: never commit (design §4.4, §14). Anchored to the repo root, so
+# source folders that happen to be named data/ (src/domain/data/) are still tracked.
+/dev-home/
+/data/
+/logs/
 .env
 .env.*
 !.env.example
@@ -10,7 +11,7 @@ logs/
 *.db-shm
 
 # Build and tooling
-node_modules/
-dist/
-.cache/
-.test-tmp/
+/node_modules/
+/dist/
+/.cache/
+/.test-tmp/

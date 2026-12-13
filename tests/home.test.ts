@@ -122,14 +122,14 @@ describe("no writes outside the home folder", () => {
 test("dev-home is gitignored", () => {
   const ignore = readFileSync(join(REPO_ROOT, ".gitignore"), "utf8").split(/\r?\n/);
   for (const entry of [
-    "dev-home/",
-    "data/",
-    "logs/",
+    "/dev-home/",
+    "/data/",
+    "/logs/",
     ".env",
-    ".test-tmp/",
-    ".cache/",
-    "node_modules/",
-    "dist/",
+    "/.test-tmp/",
+    "/.cache/",
+    "/node_modules/",
+    "/dist/",
   ]) {
     expect(ignore).toContain(entry);
   }
