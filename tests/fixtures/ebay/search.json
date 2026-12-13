@@ -1,0 +1,21 @@
+{"href":"https://api.ebay.com/buy/browse/v1/item_summary/search?q=garmin&limit=2&offset=0","total":3,"limit":2,"offset":0,
+ "next":"https://api.ebay.com/buy/browse/v1/item_summary/search?q=garmin&limit=2&offset=2",
+ "itemSummaries":[
+  {"itemId":"v1|110000000001|0","legacyItemId":"110000000001","title":"Garmin Fenix 8 51mm AMOLED Sapphire",
+   "price":{"value":"649.99","currency":"USD"},"condition":"Pre-owned","conditionId":"3000",
+   "image":{"imageUrl":"https://i.ebayimg.com/images/g/test1/s-l225.jpg"},
+   "itemWebUrl":"https://www.ebay.com/itm/110000000001",
+   "itemLocation":{"city":"Denver","stateOrProvince":"CO","postalCode":"802**","country":"US"},
+   "shippingOptions":[{"shippingCostType":"FIXED","shippingCost":{"value":"12.50","currency":"USD"}}],
+   "buyingOptions":["FIXED_PRICE","BEST_OFFER"],
+   "categories":[{"categoryId":"178893","categoryName":"Smart Watches"}],
+   "seller":{"username":"some_seller_name","feedbackPercentage":"99.8","feedbackScore":1234},
+   "itemCreationDate":"2026-12-01T10:00:00.000Z"},
+  {"itemId":"v1|110000000002|0","title":"Garmin Fenix 8 47mm","price":{"value":"499.00","currency":"USD"},
+   "condition":"Certified - Refurbished","conditionId":"2000",
+   "itemWebUrl":"https://www.ebay.com/itm/110000000002",
+   "shippingOptions":[{"shippingCostType":"FIXED","shippingCost":{"value":"0.00","currency":"USD"}}],
+   "buyingOptions":["AUCTION"],
+   "seller":{"username":"another_seller"}},
+  {"itemId":"","title":"Missing id","itemWebUrl":"https://www.ebay.com/itm/x"}
+ ]}

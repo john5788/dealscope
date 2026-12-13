@@ -11,3 +11,12 @@ port = 8780
 # Host names the web UI and /mcp may be reached under. Requests with any other Host header
 # are refused, which also protects against DNS rebinding. Add your domain when running on a server.
 trusted_hosts = ["localhost", "127.0.0.1", "[::1]"]
+
+[sources.facebook]
+# Facebook's Marketplace search query id. It changes now and then; if Facebook searches start
+# failing, a newer Dealscope release (or a value from its release notes) goes here.
+doc_id = "7111939778879383"
+
+[sources.ebay]
+# eBay marketplace for the Browse API. The keys themselves go in .env, never here.
+marketplace_id = "EBAY_US"

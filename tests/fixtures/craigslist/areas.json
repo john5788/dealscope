@@ -1,0 +1,7 @@
+[{"Abbreviation":"aus","AreaID":15,"Country":"US","Description":"austin","Hostname":"austin","Latitude":30.3,"Longitude":-97.75,"Region":"TX","ShortDescription":"austin","SubAreas":[]},
+ {"Abbreviation":"sat","AreaID":53,"Country":"US","Description":"san antonio","Hostname":"sanantonio","Latitude":29.42,"Longitude":-98.49,"Region":"TX","ShortDescription":"san antonio"},
+ {"Abbreviation":"wco","AreaID":327,"Country":"US","Description":"waco","Hostname":"waco","Latitude":31.55,"Longitude":-97.15,"Region":"TX","ShortDescription":"waco"},
+ {"Abbreviation":"sfo","AreaID":1,"Country":"US","Description":"SF bay area","Hostname":"sfbay","Latitude":37.5,"Longitude":-122.25,"Region":"CA","ShortDescription":"SF bay area","SubAreas":[{"Abbreviation":"sfc","Description":"city of san francisco"}]},
+ {"Abbreviation":"tor","AreaID":35,"Country":"CA","Description":"toronto","Hostname":"toronto","Latitude":43.65,"Longitude":-79.38,"Region":"ON","ShortDescription":"toronto"},
+ {"Abbreviation":"bad","AreaID":999,"Country":"US","Description":"broken","Hostname":"Not A Host!","Latitude":1,"Longitude":2,"Region":"XX"},
+ {"Abbreviation":"nol","AreaID":998,"Country":"US","Description":"no location","Hostname":"nolocation","Region":"TX"}]

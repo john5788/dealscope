@@ -52,5 +52,51 @@ New design §6.3, plus edits to §3, §4.5, §4.6, §5, §6.1, §9.2, §13 and �
 
 Milestone 2 work this adds: build the places list (a script that turns the Census files into a compact embedded data file; the source files aren't committed), the settings merge, `find_places` and `list_craigslist_regions`.
 
+## Milestone 2: Sources (2026-12-12)
+
+**State:** done and accepted. `bun run test:live` got real results from Facebook and Craigslist (and OfferUp) near Austin, and each first result's availability check came back live. eBay passed its live check too (search, asking comps, catalog sample with 18 to 22 item specifics per item, no seller data) once the user's production keys were in `dev-home/.env`, which the live tests read.
+
+### What exists
+- `src/domain/`
+  - `query-syntax.ts`: the search operators
+  - `text.ts`: price parsing, normalization, similarity, accessory and model-token checks (review decisions applied)
+  - `location.ts`: miles to km, distance, round up to fixed radius steps, nearest
+  - `places.ts` + `data/`: the embedded Census places list (rebuild with `bun scripts/build-places.ts`)
+  - `source-settings.ts`: the three-layer merge
+- `src/sources/`
+  - `types.ts`, `errors.ts`: the interface and errors
+  - `http.ts`: one request at a time per source, minimum gap, retries for 5xx/429/network errors, 403 and challenge pages reported as blocked
+  - one file per source
+  - `registry.ts`
+  - `test-source.ts`: the one-query check behind the live tests (later the Sources page and `test_source`)
+- `src/services/sources.ts`: builds the sources' env from config.
+- `config.toml` gained `[sources.facebook] doc_id` and `[sources.ebay] marketplace_id`.
+- Fixtures are synthetic, shaped like the live pages; each fixture folder has a README. No real captures are committed (raw probes stayed in the session scratchpad).
+
+### Live probe findings (2026-12-12), now in design §6.2 and §6.3
+- **Craigslist:** search moved to `www.craigslist.org/search/area/<region>`. Confirmed parameters: `srchType=T` (titles only, on by default; it halves the noise), `purveyor=owner|dealer`, `hasPic`, `postedToday`, `postal` + `search_distance` (redirects to `/search/city/...&radius=`), `condition` codes (30 = excellent seen on a live page; the others are the standard series). `searchNearby` no longer exists. The region list is at `reference.craigslist.org/Areas`. Posting pages have `ld_posting_data` JSON-LD and an attribute block (condition, make, model, size).
+- **Facebook:** the `doc_id` from the old repo still works. Fields changed:
+  - price is in `amount_with_offset_in_currency` (cents)
+  - `delivery_types` replaced `is_shipping_offered`
+  - new flags: `is_sold`, `is_live`, `strikethrough_price`
+  - 15 to 24 results per page; paging works
+  - `listedWithinDays` changes the results; the condition value is accepted but its effect is unconfirmed
+  - **Item page, logged out:** only the title, a generated summary (price and city), the category and one photo. The desktop item page returns 400. Design §6.2 still says the item page gives the description and photos: a correction has been proposed to the user.
+- **OfferUp:** works with the cookie. Confirmed parameters: `radius` (steps 5/10/20/30/50/80), `SORT`, `CONDITION`, `PRICE_MIN`, `PRICE_MAX`. No paging (one page of up to 50).
+
+### Decisions
+- A source's `search` returns one page. Cursors: Craigslist's is the next region index; Facebook's carries the lsd token, so later pages don't refetch it; eBay's is the next offset.
+- Radius steps round **up** (OfferUp), so a search covers at least the requested radius.
+- A failed availability check throws (after retries); the run executor (milestone 3) must count that as unknown, never gone.
+- eBay:
+  - listings and raw JSON are built from a whitelist, so seller fields never get in (a test checks)
+  - sandbox client ids (`-SBX-`) are refused
+  - `comps` returns buy-it-now asking prices only
+  - `catalogSample` fetches item specifics for the first N items
+- cheerio is imported as `cheerio/slim` (no network code, no parse5).
+- The places data (about 2 MB) is committed: it's derived from public-domain data and must be bundled into the executable. The Census downloads stay in `.cache/`.
+- **For milestone 4:** a live eBay item had the MPN "Varies by configuration": a real junk MPN for the mining's rejection rules (design §16).
+- Not built yet, for later milestones: caching the region list in `source_reference` (services), the per-source summary line, the owner limits in config (pages per run, region cap: the merge function takes them as inputs).
+
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

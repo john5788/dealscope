@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// fetch wrapper for sources (design §6.1): one request at a time per source, a minimum gap
+// between requests, timeouts, retries with backoff for transient failures, and block detection.
+// A block (403, challenge page) is reported, never retried or worked around (design §2.6).
+import { SourceBlocked, SourceError } from "./errors.ts";
+
+export interface HttpRequest {
+  url: string;
+  method?: "GET" | "POST";
+  headers?: Record<string, string>;
+  body?: string;
+  /** "manual" returns 3xx responses as they are. Default "follow". */
+  redirect?: "follow" | "manual";
+  timeoutMs?: number;
+}
+
+export interface HttpResponse {
+  status: number;
+  /** The final URL after redirects. */
+  url: string;
+  headers: Headers;
+  text: string;
+}
+
+export interface HttpClient {
+  request(req: HttpRequest): Promise<HttpResponse>;
+}
+
+export interface HttpOptions {
+  source: string;
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /** Minimum gap between the starts of two requests. */
+  minIntervalMs?: number;
+  timeoutMs?: number;
+  /** Retries for network errors, 5xx and 429. */
+  retries?: number;
+  backoffMs?: number;
+  maxBytes?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+const CHALLENGE_MARKERS = [
+  /<title>\s*Just a moment\.\.\.\s*<\/title>/i,
+  /\/cdn-cgi\/challenge-platform\//,
+  /captcha-delivery\.com/,
+];
+
+/** A challenge page or bot wall, whatever the status code. */
+export function looksLikeChallenge(status: number, headers: Headers, text: string): boolean {
+  if (headers.get("cf-mitigated") === "challenge") return true;
+  if (![200, 403, 429, 503].includes(status)) return false;
+  const head = text.slice(0, 20_000);
+  return CHALLENGE_MARKERS.some((re) => re.test(head));
+}
+
+export function createHttpClient(opts: HttpOptions): HttpClient {
+  const doFetch = opts.fetch ?? ((url: string, init: RequestInit) => fetch(url, init));
+  const minInterval = opts.minIntervalMs ?? 1500;
+  const timeoutMs = opts.timeoutMs ?? 20_000;
+  const retries = opts.retries ?? 2;
+  const backoff = opts.backoffMs ?? 1000;
+  const maxBytes = opts.maxBytes ?? 10 * 1024 * 1024;
+  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = opts.now ?? (() => Date.now());
+
+  let queue: Promise<unknown> = Promise.resolve();
+  let lastStart = Number.NEGATIVE_INFINITY;
+
+  const once = async (req: HttpRequest): Promise<HttpResponse> => {
+    const wait = lastStart + minInterval - now();
+    if (wait > 0) await sleep(wait);
+    lastStart = now();
+    const init: RequestInit = {
+      method: req.method ?? "GET",
+      headers: req.headers ?? {},
+      redirect: req.redirect ?? "follow",
+      signal: AbortSignal.timeout(req.timeoutMs ?? timeoutMs),
+    };
+    if (req.body !== undefined) init.body = req.body;
+    const res = await doFetch(req.url, init);
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+      throw new SourceError(`${opts.source}: response over ${maxBytes} bytes`);
+    }
+    return {
+      status: res.status,
+      url: res.url || req.url,
+      headers: res.headers,
+      text: new TextDecoder().decode(buf),
+    };
+  };
+
+  const withRetries = async (req: HttpRequest): Promise<HttpResponse> => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      if (attempt > 0) await sleep(backoff * 2 ** (attempt - 1));
+      let res: HttpResponse;
+      try {
+        res = await once(req);
+      } catch (err) {
+        if (err instanceof SourceError) throw err;
+        lastError = err;
+        continue;
+      }
+      if (looksLikeChallenge(res.status, res.headers, res.text)) {
+        throw new SourceBlocked(`${opts.source}: challenge page at ${res.url}`);
+      }
+      if (res.status === 403) throw new SourceBlocked(`${opts.source}: HTTP 403 at ${res.url}`);
+      if (res.status === 429 || res.status >= 500) {
+        lastError = new SourceError(`${opts.source}: HTTP ${res.status} at ${res.url}`);
+        continue;
+      }
+      return res;
+    }
+    if (lastError instanceof SourceError) throw lastError;
+    const message = lastError instanceof Error ? lastError.message : String(lastError);
+    throw new SourceError(`${opts.source}: request failed: ${message}`);
+  };
+
+  return {
+    request(req) {
+      // Serialize: one request at a time for this source.
+      const run = queue.then(() => withRetries(req));
+      queue = run.catch(() => undefined);
+      return run;
+    },
+  };
+}

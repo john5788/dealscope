@@ -526,9 +526,9 @@ Hard-won details about each marketplace. They explain code that might otherwise 
 
 | Source | Notes |
 |---|---|
-| Facebook | **Page with the cursor** in `variables.cursor`, up to about 4 pages; a single page gives about 15 results that change from request to request. Set `commerce_enable_shipping: false` to get local results only. The item page `/marketplace/item/{id}/` serves both the availability check (an `og:title` means live, a bare "Facebook" title means gone) and **details** (description, photos). **Image URLs expire after about 5 days**, so cache them early. The `doc_id` changes now and then; keep it in config. |
-| Craigslist | **Photos come only from the JSON-LD block `ld_searchpage_results`**, matched by title; the cards carry none. Don't truncate the page before parsing. Availability: 404/410 or "deleted" text means gone; `id="postingbody"` means live. The posting page also gives details. |
-| OfferUp | Item pages sit behind Cloudflare: **no availability check and no details**, so return `unknown` or `None` and don't try to get around it. |
+| Facebook | **Page with the cursor** in `variables.cursor`, up to about 4 pages; a single page gives about 15 results that change from request to request. Set `commerce_enable_shipping: false` to get local results only. The item page `/marketplace/item/{id}/` serves both the availability check (an `og:title` means live, a bare "Facebook" title means gone) and **basic details**: logged out, it gives only the title, a generated summary with price and city, the category and the main photo. The seller's description and other photos need a login, which Dealscope doesn't do (§2.6). **Image URLs expire after about 5 days**, so cache them early. The `doc_id` changes now and then; keep it in config. |
+| Craigslist | Search is per region at `www.craigslist.org/search/area/<region>?cat=…&query=…` (the old `<region>.craigslist.org/search/sss` URLs redirect there); one page per region. **Photos come only from the JSON-LD block `ld_searchpage_results`**, matched by title; the cards carry none. Don't truncate the page before parsing. Availability: 404/410 or "deleted", "expired" or "flagged" text means gone; `id="postingbody"` means live. The posting page gives details: the `ld_posting_data` JSON-LD (description, all photos, city and state) and the attribute block (condition, make, model, size). Keep the seller's city and state only, never their coordinates. |
+| OfferUp | Item pages sit behind Cloudflare: **no availability check and no details**, so return `unknown` or `None` and don't try to get around it. Search results are one page of up to 50, embedded twice in `__NEXT_DATA__` (de-duplicate by id); location goes in the `ou.location` cookie. |
 | eBay | **Production keys only**: refuse sandbox keys with a clear message (sandbox keys return almost no listings, so a source using them would fail silently). Item details (`fieldgroups=PRODUCT`) give item specifics, MPN and category for the catalog. **Never store seller data.** Don't port `ebay_public.py`. Also provides comps (§8) and catalog samples (§7.2). |
 
 ### 6.3 Locations and per-source settings
@@ -546,19 +546,19 @@ Hard-won details about each marketplace. They explain code that might otherwise 
 
 The effective settings are the merge, clamped to the owner's limits. Each run records the effective settings it used, and the search view shows a one-line summary ("Facebook: Austin 25 mi, local only · Craigslist: austin, sanantonio").
 
-**Each source declares its settings** as a Zod schema with defaults and labels, and marks each option as either **sent to the site** or **filtered by Dealscope** after fetching. The Settings form and the MCP input schema are generated from it, and unknown options are rejected. Options marked *(verify)* below must be confirmed by milestone 2's live checks, or dropped.
+**Each source declares its settings** as a Zod schema with defaults and labels, and marks each option as either **sent to the site** or **filtered by Dealscope** after fetching. The Settings form and the MCP input schema are generated from it, and unknown options are rejected. Milestone 2's live checks (2026-12-12) confirmed the options below; Facebook sort, Craigslist "include nearby regions" and OfferUp's local-or-shipping filter were dropped because the sites don't offer them.
 
 | Source | Options beyond on/off, location and radius |
 |---|---|
-| Facebook | local pickup only, or include shipped items; condition (new, used like new, used good, used fair) *(verify)*; listed within N days; sort *(verify)* |
-| Craigslist | **regions** (multi-pick, below); "include nearby regions" *(verify)*; ZIP and distance within a region; category (all for sale, or narrower); by owner or dealer *(verify)*; has photos and posted today *(verify)*; search titles only *(verify)*; condition *(verify)* |
-| OfferUp | local or shipping, condition, sort *(verify)* |
+| Facebook | local pickup only, or include shipped items; listed within 1, 7 or 30 days; condition (new, used like new, used good, used fair): accepted by the API, but whether it filters is unconfirmed |
+| Craigslist | **regions** (multi-pick, below); ZIP and distance within a region; category (all for sale, or narrower); by owner or dealer; has photos; posted today; search titles only (on by default: without it, descriptions match too); condition (new, like new, excellent, good, fair, salvage) |
+| OfferUp | condition (new, open box, reconditioned, used, for parts, other); sort (newest, best match, closest, price up or down). Its radius has fixed steps (5, 10, 20, 30, 50 miles, or maximum): Dealscope rounds up to the next step. |
 | eBay | your ZIP, so shipping is calculated to you; buying options (buy it now, best offer, auction); item location country; free shipping only or a maximum shipping cost; local pickup within a radius; returns accepted; category; sort (price, newly listed, ending soonest) |
 | All | default price range and condition; pages or results to fetch, within the owner's limit |
 
 **Craigslist regions.** Craigslist searches a region (a subdomain such as `austin`), not a point.
 - The Settings page offers a searchable list of Craigslist's regions, with the ones nearest your city suggested. You can pick any, near or far, up to the owner's cap; each region is one more request per run.
-- The region list (with each region's location) comes from Craigslist's public reference data, cached in `source_reference` and refreshed weekly. Milestone 2 confirms where it comes from.
+- The region list (hostname, name, state and location of each region) comes from Craigslist's public reference data at `https://reference.craigslist.org/Areas`, cached in `source_reference` and refreshed weekly.
 
 **Rules.**
 - No option may help get around a site's protections (§2.6).

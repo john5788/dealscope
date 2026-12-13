@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// eBay Browse API (reference notes §5, design §6.2, §7.7). Synthetic fixtures; no network.
+import { beforeEach, describe, expect, test } from "bun:test";
+import type { SearchLocation } from "../src/domain/location.ts";
+import { type EbaySettings, ebay, resetEbayTokenCache } from "../src/sources/ebay.ts";
+import type { HttpRequest } from "../src/sources/http.ts";
+import { SourceNotConfigured, type SourceQuery } from "../src/sources/types.ts";
+import { ctx, type FakeReply, fakeHttp, fixture, TEST_ENV } from "./helpers/fake-http.ts";
+
+const AUSTIN: SearchLocation = {
+  label: "Austin, TX",
+  city: "Austin",
+  state: "TX",
+  zip: "78701",
+  lat: 30.27,
+  lon: -97.74,
+  radiusMiles: 25,
+};
+
+function query(o: Partial<SourceQuery<EbaySettings>> = {}, settings: Partial<EbaySettings> = {}) {
+  return {
+    text: "garmin fenix 8",
+    condition: "any" as const,
+    location: AUSTIN,
+    limit: 50,
+    settings: ebay.settings.parse(settings),
+    ...o,
+  };
+}
+
+function api(
+  search = fixture("ebay", "search.json"),
+  extra: (r: HttpRequest) => FakeReply | undefined = () => undefined,
+) {
+  return fakeHttp((req) => {
+    if (req.url === "https://api.ebay.com/identity/v1/oauth2/token")
+      return { body: fixture("ebay", "token.json") };
+    if (req.url.startsWith("https://api.ebay.com/buy/browse/v1/item_summary/search"))
+      return { body: search };
+    return extra(req);
+  });
+}
+
+const searchUrl = (requests: HttpRequest[]) =>
+  new URL(requests.find((r) => r.url.includes("/item_summary/search"))?.url ?? "https://x/");
+
+beforeEach(() => resetEbayTokenCache());
+
+describe("configuration", () => {
+  test("needs production keys; sandbox keys are refused with a clear reason", () => {
+    expect(ebay.configured(TEST_ENV).ok).toBe(true);
+    expect(ebay.configured({ ...TEST_ENV, ebay: undefined })).toMatchObject({ ok: false });
+    const sbx = ebay.configured({
+      ...TEST_ENV,
+      ebay: { clientId: "MyApp-abc-SBX-1234", clientSecret: "s", marketplaceId: "EBAY_US" },
+    });
+    expect(sbx.ok).toBe(false);
+    expect(sbx.reason).toMatch(/sandbox/i);
+  });
+  test("searching without keys is a configuration error", async () => {
+    const { http } = api();
+    await expect(
+      ebay.search(query(), ctx(http, { ...TEST_ENV, ebay: undefined })),
+    ).rejects.toBeInstanceOf(SourceNotConfigured);
+  });
+  test("defaults", () => {
+    expect(ebay.settings.parse({})).toEqual({
+      sort: "best_match",
+      buyingOptions: [],
+      itemLocationCountry: "US",
+      freeShippingOnly: false,
+      maxShipping: null,
+      localPickup: false,
+      returnsAccepted: false,
+      categoryIds: [],
+      shipToMyZip: true,
+    });
+  });
+});
+
+describe("app token", () => {
+  test("client credentials with Basic auth, cached across calls", async () => {
+    const { http, requests } = api();
+    await ebay.search(query(), ctx(http));
+    await ebay.search(query(), ctx(http));
+    const tokenCalls = requests.filter((r) => r.url.includes("oauth2/token"));
+    expect(tokenCalls).toHaveLength(1);
+    expect(tokenCalls[0]?.method).toBe("POST");
+    expect(tokenCalls[0]?.headers?.Authorization).toBe(`Basic ${btoa("test-client:test-secret")}`);
+    expect(new URLSearchParams(tokenCalls[0]?.body)).toEqual(
+      new URLSearchParams({
+        grant_type: "client_credentials",
+        scope: "https://api.ebay.com/oauth/api_scope",
+      }),
+    );
+    const searches = requests.filter((r) => r.url.includes("item_summary"));
+    expect(searches.every((r) => r.headers?.Authorization === "Bearer v^1.1#test-app-token")).toBe(
+      true,
+    );
+  });
+  test("rejected keys are a configuration error", async () => {
+    const { http } = fakeHttp((req) =>
+      req.url.includes("oauth2/token")
+        ? { status: 401, body: '{"error":"invalid_client"}' }
+        : undefined,
+    );
+    await expect(ebay.search(query(), ctx(http))).rejects.toBeInstanceOf(SourceNotConfigured);
+  });
+});
+
+describe("search request", () => {
+  test("query, limit, marketplace, and the ZIP for shipping costs", async () => {
+    const { http, requests } = api();
+    await ebay.search(query(), ctx(http));
+    const url = searchUrl(requests);
+    expect(url.searchParams.get("q")).toBe("garmin fenix 8");
+    expect(url.searchParams.get("limit")).toBe("50");
+    expect(url.searchParams.get("offset")).toBe("0");
+    expect(url.searchParams.get("sort")).toBeNull();
+    expect(url.searchParams.get("filter")).toBe("itemLocationCountry:US");
+    const req = requests.find((r) => r.url.includes("item_summary"));
+    expect(req?.headers?.["X-EBAY-C-MARKETPLACE-ID"]).toBe("EBAY_US");
+    expect(req?.headers?.["X-EBAY-C-ENDUSERCTX"]).toBe(
+      "contextualLocation=country%3DUS%2Czip%3D78701",
+    );
+  });
+
+  test("every option maps to a filter", async () => {
+    const { http, requests } = api();
+    await ebay.search(
+      query(
+        { priceMin: 100, priceMax: 700, condition: "used", limit: 500 },
+        {
+          sort: "newlyListed",
+          buyingOptions: ["FIXED_PRICE", "BEST_OFFER"],
+          freeShippingOnly: true,
+          localPickup: true,
+          returnsAccepted: true,
+          categoryIds: ["178893"],
+          shipToMyZip: false,
+        },
+      ),
+      ctx(http),
+    );
+    const url = searchUrl(requests);
+    expect(url.searchParams.get("limit")).toBe("200");
+    expect(url.searchParams.get("sort")).toBe("newlyListed");
+    expect(url.searchParams.get("category_ids")).toBe("178893");
+    expect(url.searchParams.get("filter")?.split(",")).toEqual([
+      "price:[100.00..700.00]",
+      "priceCurrency:USD",
+      "conditionIds:{3000}",
+      "buyingOptions:{FIXED_PRICE|BEST_OFFER}",
+      "itemLocationCountry:US",
+      "maxDeliveryCost:0",
+      "pickupCountry:US",
+      "pickupPostalCode:78701",
+      "pickupRadius:25",
+      "pickupRadiusUnit:mi",
+      "returnsAccepted:true",
+    ]);
+    expect(
+      requests.find((r) => r.url.includes("item_summary"))?.headers?.["X-EBAY-C-ENDUSERCTX"],
+    ).toBeUndefined();
+  });
+
+  test("an open price range and a shipping cap", async () => {
+    const { http, requests } = api();
+    await ebay.search(
+      query({ priceMax: 300, condition: "new" }, { maxShipping: 15, itemLocationCountry: null }),
+      ctx(http),
+    );
+    expect(searchUrl(requests).searchParams.get("filter")?.split(",")).toEqual([
+      "price:[..300.00]",
+      "priceCurrency:USD",
+      "conditionIds:{1000}",
+      "maxDeliveryCost:15",
+    ]);
+  });
+
+  test("local pickup needs a ZIP", async () => {
+    const { http } = api();
+    await expect(
+      ebay.search(query({ location: { ...AUSTIN, zip: null } }, { localPickup: true }), ctx(http)),
+    ).rejects.toBeInstanceOf(SourceNotConfigured);
+  });
+
+  test("works without a location (eBay is nationwide)", async () => {
+    const { http, requests } = api();
+    await ebay.search(query({ location: null }), ctx(http));
+    expect(
+      requests.find((r) => r.url.includes("item_summary"))?.headers?.["X-EBAY-C-ENDUSERCTX"],
+    ).toBeUndefined();
+  });
+});
+
+describe("parsing", () => {
+  test("fields, total with shipping, and no seller data anywhere", async () => {
+    const { http } = api();
+    const page = await ebay.search(query(), ctx(http));
+    expect(page.listings).toHaveLength(2);
+    const [a, b] = page.listings;
+    expect(a).toMatchObject({
+      sourceListingId: "v1|110000000001|0",
+      url: "https://www.ebay.com/itm/110000000001",
+      title: "Garmin Fenix 8 51mm AMOLED Sapphire",
+      price: 649.99,
+      shipping: 12.5,
+      currency: "USD",
+      imageUrl: "https://i.ebayimg.com/images/g/test1/s-l225.jpg",
+      location: "Denver, CO",
+      condition: "used",
+      seller: null,
+      category: "178893",
+      delivery: ["shipping"],
+    });
+    expect(b).toMatchObject({
+      price: 499,
+      shipping: 0,
+      condition: "refurbished",
+      imageUrl: null,
+      location: null,
+    });
+    const serialized = JSON.stringify(page);
+    expect(serialized).not.toContain("some_seller_name");
+    expect(serialized).not.toContain("another_seller");
+    expect(serialized).not.toContain("feedback");
+  });
+
+  test("offset paging: next cursor while eBay says there's more", async () => {
+    const { http } = api();
+    const first = await ebay.search(query({ limit: 2 }), ctx(http));
+    expect(first.nextCursor).toBe("2");
+    const { http: h2, requests } = api(fixture("ebay", "search-last.json"));
+    const last = await ebay.search({ ...query({ limit: 2 }), cursor: "2" }, ctx(h2));
+    expect(searchUrl(requests).searchParams.get("offset")).toBe("2");
+    expect(last.nextCursor).toBeUndefined();
+    expect(last.listings[0]).toMatchObject({ condition: "new", shipping: null });
+  });
+
+  test("no results", async () => {
+    const { http } = api(fixture("ebay", "search-empty.json"));
+    expect(await ebay.search(query(), ctx(http))).toEqual({ listings: [] });
+  });
+});
+
+describe("details, availability, comps and catalog samples", () => {
+  const ref = {
+    sourceListingId: "v1|110000000001|0",
+    title: "x",
+    url: "https://www.ebay.com/itm/110000000001",
+  };
+  const itemRoute =
+    (body: string, status = 200) =>
+    (r: HttpRequest) =>
+      r.url.includes("/buy/browse/v1/item/") ? { status, body } : undefined;
+
+  test("details: item specifics, MPN, category, photos, plain-text description, no seller", async () => {
+    const { http, requests } = api(undefined, itemRoute(fixture("ebay", "item.json")));
+    const d = await ebay.details?.(ref, ctx(http));
+    const itemReq = requests.find((r) => r.url.includes("/item/"));
+    expect(itemReq?.url).toBe(
+      "https://api.ebay.com/buy/browse/v1/item/v1%7C110000000001%7C0?fieldgroups=PRODUCT",
+    );
+    expect(d).toEqual({
+      description: "Lightly used Fenix 8, 51mm, sapphire lens. Box & charger included.",
+      photos: [
+        "https://i.ebayimg.com/images/g/test1/s-l1600.jpg",
+        "https://i.ebayimg.com/images/g/test2/s-l1600.jpg",
+      ],
+      attributes: {
+        Brand: "Garmin",
+        Model: "Garmin Fenix 8",
+        "Case Size": "51 mm",
+        Lens: "Sapphire Crystal",
+      },
+      postedAt: "2026-12-01T10:00:00.000Z",
+      location: "Denver, CO",
+      condition: "used",
+      category: "Jewelry & Watches|Watches, Parts & Accessories|Watches|Smart Watches",
+      mpn: "010-02905-10",
+    });
+    expect(JSON.stringify(d)).not.toContain("some_seller_name");
+  });
+
+  test("details of a missing item is null", async () => {
+    const { http } = api(undefined, itemRoute("{}", 404));
+    expect(await ebay.details?.(ref, ctx(http))).toBeNull();
+  });
+
+  test("availability: 404 or out of stock is gone; in stock is live", async () => {
+    const check = async (body: string, status = 200) => {
+      const { http } = api(undefined, itemRoute(body, status));
+      return (await ebay.check?.(ref, ctx(http)))?.result;
+    };
+    expect(await check(fixture("ebay", "item.json"))).toBe("live");
+    expect(await check(fixture("ebay", "item-oos.json"))).toBe("gone");
+    expect(await check("{}", 404)).toBe("gone");
+  });
+
+  test("comps: asking prices only (price, shipping, condition, age), nothing that identifies a seller", async () => {
+    const { http, requests } = api();
+    const comps = await ebay.comps(
+      { text: "garmin fenix 8", condition: "used", limit: 200 },
+      ctx(http),
+    );
+    expect(comps).toEqual([
+      {
+        title: "Garmin Fenix 8 51mm AMOLED Sapphire",
+        price: 649.99,
+        shipping: 12.5,
+        condition: "used",
+        listedAt: "2026-12-01T10:00:00.000Z",
+      },
+      {
+        title: "Garmin Fenix 8 47mm",
+        price: 499,
+        shipping: 0,
+        condition: "refurbished",
+        listedAt: null,
+      },
+    ]);
+    expect(searchUrl(requests).searchParams.get("filter")).toContain("buyingOptions:{FIXED_PRICE}");
+  });
+
+  test("catalog sample: summaries plus item specifics for the first N items", async () => {
+    const { http, requests } = api(undefined, itemRoute(fixture("ebay", "item.json")));
+    const sample = await ebay.catalogSample(
+      { text: "garmin fenix", items: 2, details: 1 },
+      ctx(http),
+    );
+    expect(sample).toHaveLength(2);
+    expect(sample[0]).toEqual({
+      itemId: "v1|110000000001|0",
+      title: "Garmin Fenix 8 51mm AMOLED Sapphire",
+      price: 649.99,
+      condition: "used",
+      categoryId: "178893",
+      categoryPath: "Jewelry & Watches|Watches, Parts & Accessories|Watches|Smart Watches",
+      mpn: "010-02905-10",
+      aspects: {
+        Brand: "Garmin",
+        Model: "Garmin Fenix 8",
+        "Case Size": "51 mm",
+        Lens: "Sapphire Crystal",
+      },
+    });
+    expect(sample[1]).toEqual({
+      itemId: "v1|110000000002|0",
+      title: "Garmin Fenix 8 47mm",
+      price: 499,
+      condition: "refurbished",
+      categoryId: null,
+      categoryPath: null,
+      mpn: null,
+      aspects: {},
+    });
+    expect(requests.filter((r) => r.url.includes("/item/"))).toHaveLength(1);
+  });
+});

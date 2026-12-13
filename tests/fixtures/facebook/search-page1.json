@@ -1,0 +1,33 @@
+for (;;);{"data":{"marketplace_search":{"feed_units":{"edges":[
+ {"node":{"__typename":"MarketplaceFeedListingStoryObject","story_type":"POST","listing":{
+   "__typename":"GroupCommerceProductItem","id":"900000000000001",
+   "primary_listing_photo":{"image":{"uri":"https://scontent-test.xx.fbcdn.net/v/t39/p1.jpg?oh=sig1"},"id":"1"},
+   "listing_price":{"formatted_amount":"$250","amount_with_offset_in_currency":"25000"},
+   "strikethrough_price":{"formatted_amount":"$300"},
+   "location":{"reverse_geocode":{"city":"Austin","state":"TX","city_page":{"display_name":"Austin, Texas","id":"1"}}},
+   "is_hidden":false,"is_live":true,"is_pending":false,"is_sold":false,
+   "marketplace_listing_category_id":"1001","marketplace_listing_title":"Garmin Fenix 7 Pro Sapphire",
+   "marketplace_listing_seller":{"__typename":"User","name":"Test Seller","id":"5"},
+   "delivery_types":["IN_PERSON","PUBLIC_MEETUP"]}}},
+ {"node":{"__typename":"MarketplaceFeedListingStoryObject","listing":{
+   "id":"900000000000002","marketplace_listing_title":"Garmin Edge 840 bike computer",
+   "listing_price":{"formatted_amount":"$1,099.50"},
+   "primary_listing_photo":{"uri":"https://scontent-test.xx.fbcdn.net/v/t39/p2.jpg"},
+   "location":{"city_page":{"display_name":"Round Rock, Texas"}},
+   "is_live":true,"is_pending":true,"is_sold":false,"delivery_types":["SHIPPING","IN_PERSON"]}}},
+ {"node":{"__typename":"MarketplaceFeedListingStoryObject","listing":{
+   "id":"900000000000003","marketplace_listing_title":"Garmin Venu 2 (sold)",
+   "listing_price":{"amount":"8000"},
+   "location":{"reverse_geocode":{"city":"Kyle","state":"TX"}},
+   "is_live":false,"is_pending":false,"is_sold":true}}},
+ {"node":{"__typename":"MarketplaceFeedAdStoryObject","ad":{"id":"ad1"}}},
+ {"node":{"__typename":"MarketplaceFeedListingStoryObject","listing":{
+   "id":"900000000000001","marketplace_listing_title":"Garmin Fenix 7 Pro Sapphire (duplicate)",
+   "listing_price":{"amount_with_offset_in_currency":"25000"}}}},
+ {"node":{"__typename":"MarketplaceFeedListingStoryObject","listing":{
+   "id":"","marketplace_listing_title":"No id"}}},
+ {"node":{"__typename":"MarketplaceFeedListingStoryObject","listing":{
+   "id":"900000000000004","marketplace_listing_title":"Free garmin mount",
+   "listing_price":{"formatted_amount":"FREE","amount_with_offset_in_currency":"0"},
+   "is_shipping_offered":true}}}
+],"page_info":{"end_cursor":"{\"pg\":0,\"c2c\":{\"it\":15}}","has_next_page":true}}}},"extensions":{"is_final":true}}

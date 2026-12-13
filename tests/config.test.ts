@@ -17,6 +17,10 @@ import { makeTempDir, REPO_ROOT } from "./helpers/tmp.ts";
 describe("buildConfig", () => {
   test("defaults: loopback on 8780", () => {
     const { instance, secrets } = buildConfig(undefined, {});
+    expect(instance.sources).toEqual({
+      facebook: { doc_id: "7111939778879383" },
+      ebay: { marketplace_id: "EBAY_US" },
+    });
     expect(instance.server).toEqual({
       host: "127.0.0.1",
       port: 8780,

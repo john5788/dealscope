@@ -21,9 +21,31 @@ const ServerSchema = z
   })
   .strict();
 
+/** The doc_id Facebook's Marketplace search used as of 2026-12-12; it changes now and then. */
+export const DEFAULT_FACEBOOK_DOC_ID = "7111939778879383";
+
+const SourcesSchema = z
+  .object({
+    facebook: z
+      .object({ doc_id: z.string().regex(/^\d+$/).default(DEFAULT_FACEBOOK_DOC_ID) })
+      .strict()
+      .prefault({}),
+    ebay: z
+      .object({
+        marketplace_id: z
+          .string()
+          .regex(/^[A-Z_]+$/)
+          .default("EBAY_US"),
+      })
+      .strict()
+      .prefault({}),
+  })
+  .strict();
+
 const ConfigFileSchema = z
   .object({
     server: ServerSchema.prefault({}),
+    sources: SourcesSchema.prefault({}),
   })
   .strict();
 

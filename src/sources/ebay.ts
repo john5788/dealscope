@@ -1,0 +1,520 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// eBay through the official Browse API (design §6.2, §7.7, §8; reference notes §5).
+// Production keys only: sandbox keys are refused. Never store seller data: summaries are built
+// from a whitelist, so seller fields never reach listings, raw JSON, comps or catalog samples.
+// Also provides asking-price comps and catalog samples (item specifics, MPN, category).
+import { load } from "cheerio/slim";
+import { z } from "zod";
+import { parsePrice } from "../domain/text.ts";
+import {
+  type Availability,
+  type ConditionFilter,
+  type ListingCondition,
+  type ListingDetails,
+  type ListingRef,
+  type RawListing,
+  type Source,
+  type SourceContext,
+  SourceError,
+  SourceNotConfigured,
+  type SourcePage,
+  type SourceQuery,
+} from "./types.ts";
+
+const API = "https://api.ebay.com";
+const MAX_LIMIT = 200;
+
+export const ebaySettings = z
+  .object({
+    sort: z
+      .enum(["best_match", "price", "newlyListed", "endingSoonest"])
+      .default("best_match")
+      .meta({ label: "Sort", applies: "site" }),
+    buyingOptions: z
+      .array(z.enum(["FIXED_PRICE", "BEST_OFFER", "AUCTION"]))
+      .default([])
+      .meta({ label: "Buying options (none = all)", applies: "site" }),
+    itemLocationCountry: z
+      .string()
+      .regex(/^[A-Z]{2}$/)
+      .nullable()
+      .default("US")
+      .meta({ label: "Item location country", applies: "site" }),
+    freeShippingOnly: z
+      .boolean()
+      .default(false)
+      .meta({ label: "Free shipping only", applies: "site" }),
+    maxShipping: z
+      .number()
+      .min(0)
+      .nullable()
+      .default(null)
+      .meta({ label: "Maximum shipping cost", applies: "site" }),
+    localPickup: z
+      .boolean()
+      .default(false)
+      .meta({ label: "Local pickup within my radius", applies: "site" }),
+    returnsAccepted: z
+      .boolean()
+      .default(false)
+      .meta({ label: "Returns accepted", applies: "site" }),
+    categoryIds: z
+      .array(z.string().regex(/^\d+$/))
+      .default([])
+      .meta({ label: "eBay category ids", applies: "site" }),
+    shipToMyZip: z
+      .boolean()
+      .default(true)
+      .meta({ label: "Calculate shipping to my ZIP", applies: "site" }),
+  })
+  .strict();
+
+export type EbaySettings = z.infer<typeof ebaySettings>;
+
+// ---------------------------------------------------------------- app token
+
+const tokens = new Map<string, { token: string; expiresAt: number }>();
+
+/** For tests: forget cached app tokens. */
+export function resetEbayTokenCache(): void {
+  tokens.clear();
+}
+
+function keys(ctx: SourceContext) {
+  const k = ctx.env.ebay;
+  if (!k?.clientId || !k.clientSecret)
+    throw new SourceNotConfigured("ebay: production API keys are not set");
+  if (isSandboxKey(k.clientId))
+    throw new SourceNotConfigured("ebay: sandbox keys are not supported");
+  return k;
+}
+
+function isSandboxKey(clientId: string): boolean {
+  return /-SBX-/i.test(clientId);
+}
+
+async function appToken(ctx: SourceContext): Promise<string> {
+  const k = keys(ctx);
+  const cached = tokens.get(k.clientId);
+  if (cached && Date.now() < cached.expiresAt) return cached.token;
+  const res = await ctx.http.request({
+    url: `${API}/identity/v1/oauth2/token`,
+    method: "POST",
+    headers: {
+      Authorization: `Basic ${btoa(`${k.clientId}:${k.clientSecret}`)}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      scope: "https://api.ebay.com/oauth/api_scope",
+    }).toString(),
+  });
+  if (res.status === 400 || res.status === 401) {
+    throw new SourceNotConfigured(`ebay: the API keys were rejected (HTTP ${res.status})`);
+  }
+  if (res.status !== 200) throw new SourceError(`ebay: token request returned HTTP ${res.status}`);
+  const body = JSON.parse(res.text) as { access_token?: string; expires_in?: number };
+  if (!body.access_token) throw new SourceError("ebay: token response had no access_token");
+  const lifetime = Math.max((body.expires_in ?? 7200) - 300, 60);
+  tokens.set(k.clientId, { token: body.access_token, expiresAt: Date.now() + lifetime * 1000 });
+  return body.access_token;
+}
+
+async function apiGet(ctx: SourceContext, url: string, extraHeaders: Record<string, string> = {}) {
+  const token = await appToken(ctx);
+  return ctx.http.request({
+    url,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "X-EBAY-C-MARKETPLACE-ID": keys(ctx).marketplaceId,
+      Accept: "application/json",
+      ...extraHeaders,
+    },
+  });
+}
+
+function apiError(res: { status: number; text: string }, what: string): SourceError {
+  let message = "";
+  try {
+    message =
+      (JSON.parse(res.text) as { errors?: { message?: string }[] }).errors?.[0]?.message ?? "";
+  } catch {
+    // not JSON
+  }
+  return new SourceError(
+    `ebay: ${what} returned HTTP ${res.status}${message ? `: ${message}` : ""}`,
+  );
+}
+
+// ---------------------------------------------------------------- mapping
+
+type Json = Record<string, unknown>;
+const obj = (v: unknown): Json | undefined =>
+  v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : undefined;
+const str = (v: unknown): string | undefined =>
+  typeof v === "string" && v.trim() ? v.trim() : undefined;
+const amount = (v: unknown): number | null => parsePrice(obj(v)?.value ?? null);
+
+export function conditionFrom(conditionId: unknown, text: unknown): ListingCondition {
+  const id = Number(conditionId);
+  if (id === 1000) return "new";
+  if (id === 1500 || id === 1750) return "open_box";
+  if (id >= 2000 && id < 3000) return "refurbished";
+  if (id >= 3000 && id < 7000) return "used";
+  if (id === 7000) return "for_parts";
+  const t = String(text ?? "").toLowerCase();
+  if (t.includes("certified") || t.includes("refurb")) return "refurbished";
+  if (t.includes("open")) return "open_box";
+  if (t.includes("parts")) return "for_parts";
+  if (t.includes("used") || t.includes("pre-owned")) return "used";
+  if (t.includes("new")) return "new";
+  return "unknown";
+}
+
+function locationOf(v: unknown): string | null {
+  const l = obj(v);
+  const city = str(l?.city);
+  const state = str(l?.stateOrProvince);
+  return city && state ? `${city}, ${state}` : null;
+}
+
+function shippingOf(item: Json): number | null {
+  const options = Array.isArray(item.shippingOptions) ? item.shippingOptions : [];
+  return amount(obj(options[0])?.shippingCost);
+}
+
+/** Only these fields are kept from an item summary: nothing about the seller. */
+function safeRaw(item: Json): Json {
+  const l = obj(item.itemLocation);
+  return {
+    itemId: item.itemId,
+    legacyItemId: item.legacyItemId,
+    title: item.title,
+    price: item.price,
+    condition: item.condition,
+    conditionId: item.conditionId,
+    buyingOptions: item.buyingOptions,
+    categories: item.categories,
+    shippingOptions: item.shippingOptions,
+    itemLocation: l
+      ? { city: l.city, stateOrProvince: l.stateOrProvince, country: l.country }
+      : undefined,
+    itemCreationDate: item.itemCreationDate,
+    itemEndDate: item.itemEndDate,
+  };
+}
+
+function toListing(item: Json): RawListing | null {
+  const id = str(item.itemId);
+  const title = str(item.title);
+  const url = str(item.itemWebUrl);
+  if (!id || !title || !url?.startsWith("https://")) return null;
+  const image = str(obj(item.image)?.imageUrl);
+  const listing: RawListing = {
+    sourceListingId: id,
+    url,
+    title,
+    price: amount(item.price),
+    shipping: shippingOf(item),
+    currency: str(obj(item.price)?.currency) ?? "USD",
+    imageUrl: image?.startsWith("https://") ? image : null,
+    location: locationOf(item.itemLocation),
+    condition: conditionFrom(item.conditionId, item.condition),
+    seller: null, // never stored for eBay (design §7.7)
+    delivery: ["shipping"],
+    raw: safeRaw(item),
+  };
+  const category = str(
+    obj(Array.isArray(item.categories) ? item.categories[0] : undefined)?.categoryId,
+  );
+  if (category) listing.category = category;
+  return listing;
+}
+
+function htmlToText(html: string): string {
+  const spaced = html.replace(/<\/(p|div|li|h[1-6]|tr)>|<br\s*\/?>/gi, " ");
+  return load(spaced).text().replace(/\s+/g, " ").trim();
+}
+
+// ---------------------------------------------------------------- search
+
+interface SearchArgs {
+  text: string;
+  condition: ConditionFilter;
+  priceMin?: number | undefined;
+  priceMax?: number | undefined;
+  settings: EbaySettings;
+  zip: string | null;
+  radiusMiles: number | null;
+  limit: number;
+  offset: number;
+}
+
+export function searchUrl(a: SearchArgs): string {
+  const s = a.settings;
+  const filters: string[] = [];
+  if (a.priceMin !== undefined || a.priceMax !== undefined) {
+    const lo = a.priceMin !== undefined ? a.priceMin.toFixed(2) : "";
+    const hi = a.priceMax !== undefined ? a.priceMax.toFixed(2) : "";
+    filters.push(`price:[${lo}..${hi}]`, "priceCurrency:USD");
+  }
+  if (a.condition === "new") filters.push("conditionIds:{1000}");
+  if (a.condition === "used") filters.push("conditionIds:{3000}");
+  if (s.buyingOptions.length) filters.push(`buyingOptions:{${s.buyingOptions.join("|")}}`);
+  if (s.itemLocationCountry) filters.push(`itemLocationCountry:${s.itemLocationCountry}`);
+  if (s.freeShippingOnly) filters.push("maxDeliveryCost:0");
+  else if (s.maxShipping !== null) filters.push(`maxDeliveryCost:${s.maxShipping}`);
+  if (s.localPickup) {
+    if (!a.zip || a.radiusMiles === null) {
+      throw new SourceNotConfigured("ebay: local pickup needs a location with a ZIP");
+    }
+    filters.push(
+      "pickupCountry:US",
+      `pickupPostalCode:${a.zip}`,
+      `pickupRadius:${Math.round(a.radiusMiles)}`,
+      "pickupRadiusUnit:mi",
+    );
+  }
+  if (s.returnsAccepted) filters.push("returnsAccepted:true");
+  const p = new URLSearchParams({
+    q: a.text,
+    limit: String(Math.max(1, Math.min(a.limit, MAX_LIMIT))),
+    offset: String(a.offset),
+  });
+  if (s.sort !== "best_match") p.set("sort", s.sort);
+  if (s.categoryIds.length) p.set("category_ids", s.categoryIds.join(","));
+  if (filters.length) p.set("filter", filters.join(","));
+  return `${API}/buy/browse/v1/item_summary/search?${p}`;
+}
+
+async function runSearch(
+  a: SearchArgs,
+  ctx: SourceContext,
+): Promise<{ items: Json[]; next: boolean; offset: number; limit: number }> {
+  const headers: Record<string, string> = {};
+  if (a.settings.shipToMyZip && a.zip) {
+    headers["X-EBAY-C-ENDUSERCTX"] =
+      `contextualLocation=${encodeURIComponent(`country=US,zip=${a.zip}`)}`;
+  }
+  const res = await apiGet(ctx, searchUrl(a), headers);
+  if (res.status !== 200) throw apiError(res, "search");
+  const body = JSON.parse(res.text) as Json;
+  const items = (Array.isArray(body.itemSummaries) ? body.itemSummaries : []).map(
+    (x) => obj(x) ?? {},
+  );
+  const offset = Number(body.offset ?? a.offset);
+  const limit = Number(body.limit ?? a.limit);
+  return { items, next: typeof body.next === "string" && body.next !== "", offset, limit };
+}
+
+// ---------------------------------------------------------------- item
+
+async function getItem(id: string, ctx: SourceContext): Promise<Json | null> {
+  const res = await apiGet(
+    ctx,
+    `${API}/buy/browse/v1/item/${encodeURIComponent(id)}?fieldgroups=PRODUCT`,
+  );
+  if (res.status === 404) return null;
+  if (res.status !== 200) throw apiError(res, "item");
+  return obj(JSON.parse(res.text)) ?? null;
+}
+
+function aspectsOf(item: Json): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const a of Array.isArray(item.localizedAspects) ? item.localizedAspects : []) {
+    const name = str(obj(a)?.name);
+    const value = str(obj(a)?.value);
+    if (name && value) out[name] = value;
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- comps and catalog samples
+
+export interface AskingComp {
+  title: string;
+  price: number;
+  shipping: number | null;
+  condition: ListingCondition;
+  listedAt: string | null;
+}
+
+export interface CatalogItem {
+  itemId: string;
+  title: string;
+  price: number | null;
+  condition: ListingCondition;
+  categoryId: string | null;
+  categoryPath: string | null;
+  mpn: string | null;
+  aspects: Record<string, string>;
+}
+
+const COMPS_SETTINGS: EbaySettings = ebaySettings.parse({ buyingOptions: ["FIXED_PRICE"] });
+
+export interface EbaySource extends Source<EbaySettings> {
+  /** Live asking prices (buy-it-now), for the asking-price comparable (design §8). Not sold prices. */
+  comps(
+    q: { text: string; condition: ConditionFilter; limit: number; categoryIds?: string[] },
+    ctx: SourceContext,
+  ): Promise<AskingComp[]>;
+  /** Item summaries plus item specifics for the first `details` items, for catalog mining (design §7.2). */
+  catalogSample(
+    q: { text: string; items: number; details: number; categoryIds?: string[] },
+    ctx: SourceContext,
+  ): Promise<CatalogItem[]>;
+}
+
+export const ebay: EbaySource = {
+  name: "ebay",
+  displayName: "eBay",
+  capabilities: new Set(["search", "paging", "availability", "details", "comps_asking", "catalog"]),
+  settings: ebaySettings,
+
+  configured(env) {
+    const k = env.ebay;
+    if (!k?.clientId || !k.clientSecret)
+      return { ok: false, reason: "production eBay API keys are not set" };
+    if (isSandboxKey(k.clientId)) {
+      return {
+        ok: false,
+        reason:
+          "these are sandbox keys; Dealscope needs production keys (sandbox returns almost no listings)",
+      };
+    }
+    return { ok: true };
+  },
+
+  async search(q: SourceQuery<EbaySettings>, ctx: SourceContext): Promise<SourcePage> {
+    keys(ctx);
+    const offset = q.cursor ? Number(q.cursor) : 0;
+    if (!Number.isInteger(offset) || offset < 0) throw new SourceError("ebay: malformed cursor");
+    const r = await runSearch(
+      {
+        text: q.text,
+        condition: q.condition,
+        priceMin: q.priceMin,
+        priceMax: q.priceMax,
+        settings: q.settings,
+        zip: q.location?.zip ?? null,
+        radiusMiles: q.location?.radiusMiles ?? null,
+        limit: q.limit,
+        offset,
+      },
+      ctx,
+    );
+    const listings = r.items.map(toListing).filter((l): l is RawListing => l !== null);
+    return { listings, nextCursor: r.next ? String(r.offset + r.limit) : undefined };
+  },
+
+  async check(listing: ListingRef, ctx: SourceContext): Promise<Availability> {
+    const item = await getItem(listing.sourceListingId, ctx);
+    if (!item) return { result: "gone", detail: "item not found" };
+    const avail = obj(
+      Array.isArray(item.estimatedAvailabilities) ? item.estimatedAvailabilities[0] : undefined,
+    );
+    if (avail?.estimatedAvailabilityStatus === "OUT_OF_STOCK")
+      return { result: "gone", detail: "out of stock" };
+    const end = str(item.itemEndDate);
+    if (end && Date.parse(end) < Date.now()) return { result: "gone", detail: "listing ended" };
+    return { result: "live", detail: "item found" };
+  },
+
+  async details(listing: ListingRef, ctx: SourceContext): Promise<ListingDetails | null> {
+    const item = await getItem(listing.sourceListingId, ctx);
+    if (!item) return null;
+    const html = str(item.description);
+    const photos = [str(obj(item.image)?.imageUrl)]
+      .concat(
+        (Array.isArray(item.additionalImages) ? item.additionalImages : []).map((i) =>
+          str(obj(i)?.imageUrl),
+        ),
+      )
+      .filter((u): u is string => typeof u === "string" && u.startsWith("https://"));
+    return {
+      description: html ? htmlToText(html) : (str(item.shortDescription) ?? null),
+      photos: [...new Set(photos)],
+      attributes: aspectsOf(item),
+      postedAt: str(item.itemCreationDate) ?? null,
+      location: locationOf(item.itemLocation),
+      condition: conditionFrom(item.conditionId, item.condition),
+      category: str(item.categoryPath) ?? str(item.categoryId) ?? null,
+      mpn: str(item.mpn) ?? null,
+    };
+  },
+
+  async comps(q, ctx) {
+    keys(ctx);
+    const r = await runSearch(
+      {
+        text: q.text,
+        condition: q.condition,
+        settings: { ...COMPS_SETTINGS, categoryIds: q.categoryIds ?? [] },
+        zip: null,
+        radiusMiles: null,
+        limit: q.limit,
+        offset: 0,
+      },
+      ctx,
+    );
+    const out: AskingComp[] = [];
+    for (const item of r.items) {
+      const price = amount(item.price);
+      const title = str(item.title);
+      if (price === null || !title) continue;
+      out.push({
+        title,
+        price,
+        shipping: shippingOf(item),
+        condition: conditionFrom(item.conditionId, item.condition),
+        listedAt: str(item.itemCreationDate) ?? null,
+      });
+    }
+    return out;
+  },
+
+  async catalogSample(q, ctx) {
+    keys(ctx);
+    const settings = ebaySettings.parse({ categoryIds: q.categoryIds ?? [] });
+    const summaries: Json[] = [];
+    let offset = 0;
+    while (summaries.length < q.items) {
+      const r = await runSearch(
+        {
+          text: q.text,
+          condition: "any",
+          settings,
+          zip: null,
+          radiusMiles: null,
+          limit: q.items - summaries.length,
+          offset,
+        },
+        ctx,
+      );
+      summaries.push(...r.items);
+      if (!r.next || r.items.length === 0) break;
+      offset = r.offset + r.limit;
+    }
+    const out: CatalogItem[] = [];
+    for (const [i, s] of summaries.slice(0, q.items).entries()) {
+      const id = str(s.itemId);
+      const title = str(s.title);
+      if (!id || !title) continue;
+      const item = i < q.details ? await getItem(id, ctx) : null;
+      const summaryCategory = str(
+        obj(Array.isArray(s.categories) ? s.categories[0] : undefined)?.categoryId,
+      );
+      out.push({
+        itemId: id,
+        title,
+        price: amount(s.price),
+        condition: conditionFrom(s.conditionId, s.condition),
+        categoryId: str(item?.categoryId) ?? summaryCategory ?? null,
+        categoryPath: str(item?.categoryPath) ?? null,
+        mpn: str(item?.mpn) ?? null,
+        aspects: item ? aspectsOf(item) : {},
+      });
+    }
+    return out;
+  },
+};

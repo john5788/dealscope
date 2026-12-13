@@ -25,9 +25,9 @@ Status: milestone 1 code complete (cross-platform smoke pending a CI run); step 
 
 ## 2. Progress
 
-- [ ] 0. Reference notes from the old repo (§4), done before the user deletes it: written to `docs/claude/reference-notes.md`, awaiting review
+- [x] 0. Reference notes from the old repo (§4): reviewed 2026-12-12; the old repo is no longer needed
 - [ ] 1. Skeleton: code complete and passing locally; waiting on the release workflow's Windows/macOS smoke run
-- [ ] 2. Sources
+- [x] 2. Sources: accepted 2026-12-12 (live results from all four sources, eBay included)
 - [ ] 3. Core
 - [ ] 4. Catalog, classification and wants
 - [ ] 5. Comparables, market knowledge, feedback and ranking

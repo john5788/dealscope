@@ -1,0 +1,6 @@
+{"data":{"marketplace_search":{"feed_units":{"edges":[
+ {"node":{"__typename":"MarketplaceFeedListingStoryObject","listing":{
+   "id":"900000000000010","marketplace_listing_title":"Garmin Forerunner 265",
+   "listing_price":{"formatted_amount":"$180","amount_with_offset_in_currency":"18000"},
+   "location":{"reverse_geocode":{"city":"Austin","state":"TX"}},"is_live":true,"delivery_types":["IN_PERSON"]}}}
+],"page_info":{"end_cursor":"{\"pg\":1}","has_next_page":false}}}}}
