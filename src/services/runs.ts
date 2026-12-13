@@ -1,0 +1,423 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The run executor (design §12): one execution of a search.
+//   1. create the run with the next seq        2. parse the query; sources get positive terms only
+//   3. fetch each enabled source, paging, isolated from the others
+//   4. dedupe by (source, id), filter titles with the operators and prices with the range
+//   5. upsert listings and insert observations
+//   8. write the change log                    9. finish with the status and per-source results
+// Steps 6 (classification, want matches) and 7 (the availability pass) arrive with milestones 4
+// and 6. Steps 5, 8 and 9 happen in one transaction, so a run's observations only ever appear
+// together with its final status.
+import type { Database } from "bun:sqlite";
+import { type ChangeInput, insertChange } from "../db/repo/changes.ts";
+import {
+  insertObservation,
+  listingChecks,
+  listingObservations,
+  listingTrackers,
+  searchObservations,
+  upsertListing,
+} from "../db/repo/listings.ts";
+import { listingTargets } from "../db/repo/marks.ts";
+import { finishRun, type RunTrigger, startRun } from "../db/repo/runs.ts";
+import { getSearch } from "../db/repo/searches.ts";
+import { getUserSettings, getUserSourceLayers, type UserSettings } from "../db/repo/settings.ts";
+import { recordSourceFailure, recordSourceOk } from "../db/repo/source-health.ts";
+import { crossedTarget, isGone, priceChange } from "../domain/derive.ts";
+import { matchesTitle, type ParsedQuery, parseQuery } from "../domain/query-syntax.ts";
+import {
+  type EffectiveSourceSettings,
+  mergeSourceSettings,
+  overrideFor,
+  type SearchParams,
+  SearchParamsSchema,
+  type SourceLayer,
+} from "../domain/source-settings.ts";
+import {
+  type RawListing,
+  type Source,
+  SourceBlocked,
+  type SourceContext,
+  type SourceName,
+  SourceNotConfigured,
+} from "../sources/types.ts";
+import type { OwnerLimits } from "./sources.ts";
+
+/** Results asked of a source per page; each source also applies its own maximum. */
+export const PAGE_SIZE = 50;
+
+export class SearchNotFoundError extends Error {}
+
+export interface RunDeps {
+  db: Database;
+  /** In display order. Tests pass fake sources. */
+  sources: readonly Source<unknown>[];
+  contextFor: (name: SourceName) => SourceContext;
+  owner: OwnerLimits;
+  now?: () => Date;
+}
+
+export interface SourceRunResult {
+  source: SourceName;
+  status: "ok" | "error" | "blocked" | "not_configured" | "disabled";
+  /** Every page came back without an error: absence from this source's results means something. */
+  complete: boolean;
+  pages: number;
+  /** Listings the source returned. */
+  fetched: number;
+  duplicates: number;
+  /** Dropped by the search's -word, +word and "phrase" operators. */
+  filteredByQuery: number;
+  /** Dropped by the price range (listings without a price are kept). */
+  outsidePriceRange: number;
+  /** Observed in this run. */
+  kept: number;
+  error?: string;
+  /** The effective settings used (design §6.3). */
+  settings?: {
+    location: string | null;
+    radiusMiles: number | null;
+    priceMin?: number;
+    priceMax?: number;
+    condition: string;
+    maxPages: number;
+    options: unknown;
+  };
+  notes: string[];
+}
+
+export interface RunResult {
+  runId: number;
+  seq: number;
+  status: "ok" | "partial" | "failed";
+  error?: string;
+  sources: SourceRunResult[];
+  observed: number;
+  changes: number;
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function emptyResult(source: SourceName): SourceRunResult {
+  return {
+    source,
+    status: "ok",
+    complete: false,
+    pages: 0,
+    fetched: 0,
+    duplicates: 0,
+    filteredByQuery: 0,
+    outsidePriceRange: 0,
+    kept: 0,
+    notes: [],
+  };
+}
+
+function effectiveFor(
+  source: Source<unknown>,
+  deps: RunDeps,
+  user: UserSettings,
+  userLayer: SourceLayer | undefined,
+  params: SearchParams,
+): EffectiveSourceSettings<unknown> {
+  const owner = deps.owner[source.name];
+  return mergeSourceSettings<unknown>({
+    owner: { enabled: owner.enabled, maxPages: owner.maxPages },
+    home: user.home,
+    homeRadiusMiles: user.radiusMiles,
+    user: userLayer,
+    override: overrideFor(params, source.name),
+    parseOptions: (raw) => source.settings.parse(raw),
+    ...(owner.limitOptions ? { limitOptions: owner.limitOptions } : {}),
+  });
+}
+
+function inPriceRange(price: number | null, min?: number, max?: number): boolean {
+  if (price === null) return true;
+  return (min === undefined || price >= min) && (max === undefined || price <= max);
+}
+
+/** Step 3 and 4 for one source. Never throws: every failure becomes part of the result. */
+async function runSource(
+  source: Source<unknown>,
+  deps: RunDeps,
+  query: ParsedQuery,
+  settings: () => EffectiveSourceSettings<unknown>,
+): Promise<{ result: SourceRunResult; listings: RawListing[] }> {
+  const result = emptyResult(source.name);
+  let eff: EffectiveSourceSettings<unknown>;
+  try {
+    eff = settings();
+  } catch (err) {
+    result.status = "not_configured";
+    result.error = `invalid ${source.displayName} settings: ${message(err)}`;
+    return { result, listings: [] };
+  }
+  result.notes.push(...eff.notes);
+  result.settings = {
+    location: eff.location?.label ?? null,
+    radiusMiles: eff.location?.radiusMiles ?? null,
+    condition: eff.condition,
+    maxPages: eff.maxPages,
+    options: eff.options,
+    ...(eff.priceMin !== undefined ? { priceMin: eff.priceMin } : {}),
+    ...(eff.priceMax !== undefined ? { priceMax: eff.priceMax } : {}),
+  };
+  if (!eff.enabled) {
+    result.status = "disabled";
+    return { result, listings: [] };
+  }
+  const ctx = deps.contextFor(source.name);
+  const configured = source.configured(ctx.env);
+  if (!configured.ok) {
+    result.status = "not_configured";
+    result.error = configured.reason ?? `${source.displayName} is not configured`;
+    return { result, listings: [] };
+  }
+
+  const fetched: RawListing[] = [];
+  let cursor: string | undefined;
+  try {
+    while (result.pages < eff.maxPages) {
+      const page = await source.search(
+        {
+          text: query.text,
+          priceMin: eff.priceMin,
+          priceMax: eff.priceMax,
+          condition: eff.condition,
+          location: eff.location,
+          settings: eff.options,
+          cursor,
+          limit: PAGE_SIZE,
+        },
+        ctx,
+      );
+      result.pages++;
+      fetched.push(...page.listings);
+      if (!page.nextCursor) break;
+      cursor = page.nextCursor;
+    }
+    result.complete = true;
+  } catch (err) {
+    if (err instanceof SourceNotConfigured && result.pages === 0) result.status = "not_configured";
+    else if (err instanceof SourceBlocked) result.status = "blocked";
+    else result.status = "error";
+    result.error = message(err);
+  }
+
+  result.fetched = fetched.length;
+  const seen = new Set<string>();
+  const listings: RawListing[] = [];
+  for (const l of fetched) {
+    if (!l.sourceListingId || !l.title || !l.url) continue;
+    if (seen.has(l.sourceListingId)) {
+      result.duplicates++;
+      continue;
+    }
+    seen.add(l.sourceListingId);
+    if (query.hasFilters && !matchesTitle(query, l.title)) {
+      result.filteredByQuery++;
+      continue;
+    }
+    if (!inPriceRange(l.price, eff.priceMin, eff.priceMax)) {
+      result.outsidePriceRange++;
+      continue;
+    }
+    listings.push(l);
+  }
+  result.kept = listings.length;
+  return { result, listings };
+}
+
+function runStatus(results: SourceRunResult[]): RunResult["status"] {
+  const searched = results.some((r) => r.pages > 0);
+  if (!searched) return "failed";
+  return results.some((r) => r.status === "error" || r.status === "blocked") ? "partial" : "ok";
+}
+
+function failureSummary(results: SourceRunResult[]): string {
+  const reasons = results
+    .filter((r) => r.status !== "ok")
+    .map((r) => `${r.source}: ${r.error ?? r.status}`);
+  return reasons.length ? `no source could search (${reasons.join("; ")})` : "no sources";
+}
+
+interface Observed {
+  listingId: number;
+  price: number | null;
+}
+
+/** Step 8: the change log for one run's observations (design §5.1, §5.2). */
+function writeChanges(
+  db: Database,
+  run: { id: number; userId: number; searchId: number; at: string },
+  observed: Observed[],
+  seenBefore: Set<number>,
+): number {
+  let count = 0;
+  const add = (c: Omit<ChangeInput, "runId" | "createdAt">) => {
+    insertChange(db, { ...c, runId: run.id, createdAt: run.at });
+    count++;
+  };
+  for (const { listingId, price } of observed) {
+    // Everything known before this run; the run is still 'running', so it isn't included.
+    const before = listingObservations(db, listingId, run.id);
+    const previous = before.at(-1);
+    const trackers = listingTrackers(db, listingId, run.id);
+    const searchFor = (userId: number) =>
+      userId === run.userId
+        ? run.searchId
+        : (trackers.find((t) => t.userId === userId)?.searchId ?? null);
+
+    // "New" is per search: its own runs only.
+    if (!seenBefore.has(listingId)) {
+      add({ userId: run.userId, searchId: run.searchId, listingId, kind: "new", newValue: price });
+    }
+    // Prices, gone and back are shared facts: everyone following the listing hears about them.
+    const kind = previous ? priceChange(previous.price, price) : null;
+    if (kind && previous) {
+      for (const t of trackers) {
+        add({
+          userId: t.userId,
+          searchId: searchFor(t.userId),
+          listingId,
+          kind,
+          oldValue: previous.price,
+          newValue: price,
+        });
+      }
+    }
+    if (isGone(listingChecks(db, listingId), before)) {
+      for (const t of trackers) {
+        add({
+          userId: t.userId,
+          searchId: searchFor(t.userId),
+          listingId,
+          kind: "back",
+          newValue: price,
+        });
+      }
+    }
+    for (const { userId, targetPrice } of listingTargets(db, listingId)) {
+      if (crossedTarget(targetPrice, previous?.price, price)) {
+        add({
+          userId,
+          searchId: searchFor(userId),
+          listingId,
+          kind: "target_met",
+          oldValue: previous?.price ?? null,
+          newValue: price,
+        });
+      }
+    }
+  }
+  return count;
+}
+
+/** Run a search now. The caller passes the user it acts for; the search must be theirs. */
+export async function executeRun(
+  deps: RunDeps,
+  req: { userId: number; searchId: number; trigger: RunTrigger },
+): Promise<RunResult> {
+  const { db } = deps;
+  const clock = deps.now ?? (() => new Date());
+  const iso = () => clock().toISOString();
+  const search = getSearch(db, req.userId, req.searchId);
+  if (!search) throw new SearchNotFoundError(`no search ${req.searchId} for this user`);
+
+  const { id: runId, seq } = startRun(db, search.id, req.trigger, iso());
+  const fail = (error: string, sources: SourceRunResult[] = []): RunResult => {
+    finishRun(db, runId, "failed", sources, iso());
+    return { runId, seq, status: "failed", error, sources, observed: 0, changes: 0 };
+  };
+
+  try {
+    let query: ParsedQuery;
+    let params: SearchParams;
+    try {
+      query = parseQuery(search.query);
+      params = SearchParamsSchema.parse(JSON.parse(search.params_json));
+    } catch (err) {
+      return fail(`the search can't run: ${message(err)}`);
+    }
+    const user = getUserSettings(db, req.userId);
+    const layers = getUserSourceLayers(db, req.userId);
+
+    // Sources are different sites, so they run side by side; each one pages on its own.
+    const outcomes = await Promise.all(
+      deps.sources.map((s) =>
+        runSource(s, deps, query, () => effectiveFor(s, deps, user, layers.get(s.name), params)),
+      ),
+    );
+    const results = outcomes.map((o) => o.result);
+    const status = runStatus(results);
+    if (status === "failed") {
+      db.transaction(() => recordHealth(db, results, iso()))();
+      return fail(failureSummary(results), results);
+    }
+
+    return db.transaction((): RunResult => {
+      const at = iso();
+      const seenBefore = new Set(searchObservations(db, search.id).map((o) => o.listingId));
+      const observed: Observed[] = [];
+      for (const { result, listings } of outcomes) {
+        listings.forEach((l, i) => {
+          const listingId = upsertListing(
+            db,
+            {
+              source: result.source,
+              sourceListingId: l.sourceListingId,
+              url: l.url,
+              title: l.title,
+              imageUrl: l.imageUrl,
+              location: l.location,
+              condition: l.condition,
+              seller: l.seller,
+              mpn: l.mpn ?? null,
+              category: l.category ?? null,
+              rawJson: l.raw === undefined ? null : JSON.stringify(l.raw),
+            },
+            at,
+          );
+          insertObservation(db, {
+            runId,
+            listingId,
+            price: l.price,
+            shipping: l.shipping,
+            position: i + 1,
+          });
+          observed.push({ listingId, price: l.price });
+        });
+      }
+      const changes = writeChanges(
+        db,
+        { id: runId, userId: req.userId, searchId: search.id, at },
+        observed,
+        seenBefore,
+      );
+      recordHealth(db, results, at);
+      finishRun(db, runId, status, results, at);
+      return { runId, seq, status, sources: results, observed: observed.length, changes };
+    })();
+  } catch (err) {
+    // A bug, not a source failure: record the run as failed, then let the caller see the error.
+    fail(`internal error: ${message(err)}`);
+    throw err;
+  }
+}
+
+function recordHealth(db: Database, results: SourceRunResult[], at: string): void {
+  for (const r of results) {
+    if (r.status === "ok") recordSourceOk(db, r.source, at);
+    else if (r.status === "error" || r.status === "blocked") {
+      recordSourceFailure(
+        db,
+        r.source,
+        { blocked: r.status === "blocked", message: r.error ?? r.status },
+        at,
+      );
+    }
+  }
+}

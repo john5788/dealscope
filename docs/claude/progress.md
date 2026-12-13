@@ -101,5 +101,37 @@ Milestone 2 work this adds: build the places list (a script that turns the Censu
 - **For milestone 4:** a live eBay item had the MPN "Varies by configuration": a real junk MPN for the mining's rejection rules (design §16).
 - Not built yet, for later milestones: caching the region list in `source_reference` (services), the per-source summary line, the owner limits in config (pages per run, region cap: the merge function takes them as inputs).
 
+## Milestone 3: Core (2026-12-13)
+
+**State:** built and tested; waiting for the user's review (build plan §3 stops here). The acceptance test, `tests/run-garmin-fenix.test.ts`, runs a "garmin fenix" search twice through the real Craigslist and Facebook parsers against synthetic fixtures (`tests/fixtures/runs/`) and checks new, missing, seen, the price drop and rise, and the change log rows.
+
+### What exists
+- `src/domain/derive.ts`: the derived states as pure functions: latest run, new, seen, missing, unchecked, gone, current and first price, dropped this run, price drop overall, target met, and price-change and target-crossing helpers.
+- `src/domain/source-settings.ts`: Zod schemas for the stored layers: `PlaceSchema`, `SourceLayerSchema`, `UserSourceLayerSchema` (`user_source_settings.settings_json`), `SearchParamsSchema` (`params_json`), and `overrideFor(params, source)`.
+- `src/db/repo/`: `searches`, `runs` (next seq, one running run per search, `failInterruptedRuns`), `listings` (upsert, observations, checks, `listingTrackers`), `marks`, `changes`, `settings`, `source-health`.
+- `src/services/runs.ts`: `executeRun(deps, {userId, searchId, trigger})`, design §12 steps 1–5, 8 and 9. Sources run side by side, each paging up to its limit. Each source's failure is isolated and recorded in its result and in `source_health`.
+- `src/services/availability.ts`: `checkWithSource`, where a throw becomes `unknown`, and `recordAvailabilityCheck`, which writes `gone` changes to followers. The pass after each run is milestone 6.
+- `src/services/search-results.ts`: a search's listings with their derived states, for one user.
+- `src/services/sources.ts`: `ownerLimits(config)` and `createSourceContexts(env)`, one HTTP client per source for the life of the process.
+- `config.toml`: `[sources.<name>] enabled` and `max_pages` (Craigslist: `max_regions`).
+- Startup marks runs left `running` as failed.
+
+### Decisions (all written into the design)
+- **Checks are ordered against observations by run id, not time.** New column `availability_checks.after_run_id` (the newest run id when the check was recorded), added to migration 0001, which is still editable.
+- **Gone uses the newest conclusive check.** An `unknown` result changes nothing either way, so a flaky check can't undo a confirmed gone.
+- **Unchecked, not missing:** if a source didn't complete in the latest run, its absent listings are "unchecked". Otherwise one Facebook outage would make every Facebook listing "missing".
+- **Change fan-out:** price changes, gone and back go to everyone following the listing: an unarchived search that observed it, or a mark other than "passed". "New" stays per search. Someone who wasn't following a listing gets only "new", with no price change.
+- **Run status:** `failed` when no source returned a page (nothing is written, and the previous run stays the latest); `partial` on any source error or block; a source turned off or not set up doesn't count.
+- The price range is also applied after fetching; a listing without a price is kept, as in the old code.
+- Source health: `blocked` after 3 consecutive failures when the latest is a block; `degraded` otherwise; `ok` resets the count. Not-configured sources don't touch health.
+- Fixed a test bug on the way: `sources-registry.test.ts` sorted the shared `SOURCE_NAMES` array in place, which reordered it for later test files. `SOURCE_NAMES` is now frozen.
+
+### Not built yet (later milestones)
+- Step 6 (classification, condition signals, want matches): milestone 4. Step 7 (the availability pass): milestone 6. Image pre-warm: milestone 6.
+- Nothing calls `executeRun` from the app yet. The operation registry wires it up in milestone 7, and the scheduler queue in milestone 10.
+- The per-source summary line ("Facebook: Austin 25 mi, local only · …") is UI work: `source_results_json` records the effective settings it needs.
+- Caching the Craigslist region list in `source_reference`.
+- Deleting a search and its orphaned data (design §5.1).
+
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

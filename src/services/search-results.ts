@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// A search's listings with their derived states (design §5.2), for one user.
+import type { Database } from "bun:sqlite";
+import {
+  getListings,
+  listingChecks,
+  listingObservations,
+  searchObservations,
+} from "../db/repo/listings.ts";
+import { getTargetPrice } from "../db/repo/marks.ts";
+import { listRuns } from "../db/repo/runs.ts";
+import { getSearch } from "../db/repo/searches.ts";
+import { isGone, latestRun, priceState, searchListingStates, targetMet } from "../domain/derive.ts";
+import { SearchNotFoundError } from "./runs.ts";
+
+export interface SearchResultListing {
+  listingId: number;
+  source: string;
+  sourceListingId: string;
+  title: string;
+  url: string;
+  imageUrl: string | null;
+  location: string | null;
+  new: boolean;
+  seen: boolean;
+  missing: boolean;
+  gone: boolean;
+  unchecked: boolean;
+  firstSeq: number;
+  lastSeq: number;
+  currentPrice: number | null;
+  firstPrice: number | null;
+  droppedThisRun: boolean;
+  priceDropOverall: boolean;
+  targetPrice: number | null;
+  targetMet: boolean;
+}
+
+export interface SearchResults {
+  latestRun: { id: number; seq: number; status: string } | null;
+  listings: SearchResultListing[];
+}
+
+export function searchResults(db: Database, userId: number, searchId: number): SearchResults {
+  const search = getSearch(db, userId, searchId);
+  if (!search) throw new SearchNotFoundError(`no search ${searchId} for this user`);
+  const runs = listRuns(db, search.id);
+  const latest = latestRun(runs);
+  const observations = searchObservations(db, search.id);
+  const listings = getListings(db, [...new Set(observations.map((o) => o.listingId))]);
+
+  const global = new Map(
+    [...listings.keys()].map((id) => [id, listingObservations(db, id)] as const),
+  );
+  const states = searchListingStates({
+    runs,
+    observations,
+    sourceOf: (id) => listings.get(id)?.source ?? "",
+    isGone: (id) => isGone(listingChecks(db, id), global.get(id) ?? []),
+  });
+
+  return {
+    latestRun: latest ? { id: latest.id, seq: latest.seq, status: latest.status } : null,
+    listings: states.map((s) => {
+      const l = listings.get(s.listingId);
+      if (!l) throw new Error(`listing ${s.listingId} vanished`);
+      const p = priceState(global.get(s.listingId) ?? [], latest?.id);
+      const target = getTargetPrice(db, userId, s.listingId);
+      return {
+        ...s,
+        source: l.source,
+        sourceListingId: l.source_listing_id,
+        title: l.title,
+        url: l.url,
+        imageUrl: l.image_url,
+        location: l.location,
+        currentPrice: p.current,
+        firstPrice: p.first,
+        droppedThisRun: p.droppedThisRun,
+        priceDropOverall: p.dropOverall,
+        targetPrice: target,
+        targetMet: targetMet(target, p.current),
+      };
+    }),
+  };
+}

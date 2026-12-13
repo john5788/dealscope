@@ -8,7 +8,7 @@ import { openDatabase } from "./db/connection.ts";
 import { MigrationError, migrate } from "./db/migrate.ts";
 import { Home, resolveHomeLocation } from "./home.ts";
 import { createLogger, rotateLogs } from "./log.ts";
-import { ensureOwner } from "./services/setup.ts";
+import { ensureOwner, recoverInterruptedRuns } from "./services/setup.ts";
 import { COMMIT, COMPILED, SOURCE_URL, VERSION } from "./version.ts";
 
 const USAGE = `Usage: dealscope [--home <folder>]
@@ -66,6 +66,8 @@ function main(argv: string[]): number | undefined {
     }
     const { created } = ensureOwner(db);
     if (created) log.info("created the owner account");
+    const interrupted = recoverInterruptedRuns(db);
+    if (interrupted) log.warn("marked interrupted runs as failed", { runs: interrupted });
 
     const app = createApp({
       version: VERSION,

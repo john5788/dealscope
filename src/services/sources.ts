@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // What sources get from the instance config: they can't read config.ts themselves (design §4).
-import type { SourceEnv } from "../sources/types.ts";
+
+import { type CraigslistSettings, limitRegions } from "../sources/craigslist.ts";
+import { createHttpClient } from "../sources/http.ts";
+import type { SourceContext, SourceEnv, SourceName } from "../sources/types.ts";
 
 /** The parts of the loaded config this needs (structural, so services don't import config.ts). */
 export interface SourceConfigInput {
-  instance: { sources: { facebook: { doc_id: string }; ebay: { marketplace_id: string } } };
+  instance: {
+    sources: {
+      facebook: { enabled: boolean; max_pages: number; doc_id: string };
+      craigslist: { enabled: boolean; max_regions: number };
+      offerup: { enabled: boolean; max_pages: number };
+      ebay: { enabled: boolean; max_pages: number; marketplace_id: string };
+    };
+  };
   secrets: { ebayClientId?: string; ebayClientSecret?: string };
 }
 
@@ -20,5 +30,43 @@ export function sourceEnv(config: SourceConfigInput): SourceEnv {
             marketplaceId: config.instance.sources.ebay.marketplace_id,
           }
         : undefined,
+  };
+}
+
+/** The owner's layer for one source (design §6.3). */
+export interface OwnerSourceLimits {
+  enabled: boolean;
+  /** Requests per run. For Craigslist a page is a region. */
+  maxPages: number;
+  /** Caps options the owner limits, e.g. Craigslist's region count. */
+  limitOptions?: (options: unknown) => { options: unknown; notes: string[] };
+}
+
+export type OwnerLimits = Record<SourceName, OwnerSourceLimits>;
+
+export function ownerLimits(config: SourceConfigInput): OwnerLimits {
+  const s = config.instance.sources;
+  return {
+    facebook: { enabled: s.facebook.enabled, maxPages: s.facebook.max_pages },
+    craigslist: {
+      enabled: s.craigslist.enabled,
+      maxPages: s.craigslist.max_regions,
+      limitOptions: (o) => limitRegions(s.craigslist.max_regions)(o as CraigslistSettings),
+    },
+    offerup: { enabled: s.offerup.enabled, maxPages: s.offerup.max_pages },
+    ebay: { enabled: s.ebay.enabled, maxPages: s.ebay.max_pages },
+  };
+}
+
+/** One HTTP client per source, kept for the life of the process so its pacing holds across runs. */
+export function createSourceContexts(env: SourceEnv): (name: SourceName) => SourceContext {
+  const contexts = new Map<SourceName, SourceContext>();
+  return (name) => {
+    let ctx = contexts.get(name);
+    if (!ctx) {
+      ctx = { http: createHttpClient({ source: name }), env };
+      contexts.set(name, ctx);
+    }
+    return ctx;
   };
 }

@@ -13,7 +13,9 @@ export const SOURCES: Readonly<Record<SourceName, Source<unknown>>> = {
   ebay: ebay as Source<unknown>,
 };
 
-export const SOURCE_NAMES = Object.keys(SOURCES) as SourceName[];
+export const SOURCE_NAMES: readonly SourceName[] = Object.freeze(
+  Object.keys(SOURCES) as SourceName[],
+);
 
 export function isSourceName(name: string): name is SourceName {
   return Object.hasOwn(SOURCES, name);

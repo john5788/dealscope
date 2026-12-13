@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Personal marks on listings (design §5): verdicts and target prices, per user.
+import type { Database } from "bun:sqlite";
+import type { Actor } from "./searches.ts";
+
+export type Verdict = "saved" | "passed" | "bought";
+
+export function setMark(
+  db: Database,
+  userId: number,
+  listingId: number,
+  mark: { verdict?: Verdict | null; targetPrice?: number | null; by: Actor; at: string },
+): void {
+  db.run(
+    `INSERT INTO listing_marks (user_id, listing_id, verdict, target_price, updated_by, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (user_id, listing_id) DO UPDATE SET
+       verdict = CASE WHEN ?7 THEN excluded.verdict ELSE verdict END,
+       target_price = CASE WHEN ?8 THEN excluded.target_price ELSE target_price END,
+       updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+    [
+      userId,
+      listingId,
+      mark.verdict ?? null,
+      mark.targetPrice ?? null,
+      mark.by,
+      mark.at,
+      mark.verdict !== undefined ? 1 : 0,
+      mark.targetPrice !== undefined ? 1 : 0,
+    ],
+  );
+}
+
+export function getTargetPrice(db: Database, userId: number, listingId: number): number | null {
+  return (
+    db
+      .query<{ t: number | null }, [number, number]>(
+        "SELECT target_price AS t FROM listing_marks WHERE user_id = ? AND listing_id = ?",
+      )
+      .get(userId, listingId)?.t ?? null
+  );
+}
+
+/**
+ * SYSTEM QUERY (crosses users on purpose): every user's target price on one listing, for the
+ * change log's target_met rows. Returns user ids and targets only.
+ */
+export function listingTargets(
+  db: Database,
+  listingId: number,
+): { userId: number; targetPrice: number }[] {
+  return db
+    .query<{ userId: number; targetPrice: number }, [number]>(
+      `SELECT user_id AS userId, target_price AS targetPrice FROM listing_marks
+       WHERE listing_id = ? AND target_price IS NOT NULL ORDER BY user_id`,
+    )
+    .all(listingId);
+}

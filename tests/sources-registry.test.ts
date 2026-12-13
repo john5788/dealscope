@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { isSourceName, SOURCE_NAMES, SOURCES } from "../src/sources/registry.ts";
 
 test("every source is registered under its own name", () => {
-  expect(SOURCE_NAMES.sort()).toEqual(["craigslist", "ebay", "facebook", "offerup"]);
+  expect([...SOURCE_NAMES].sort()).toEqual(["craigslist", "ebay", "facebook", "offerup"]);
   for (const name of SOURCE_NAMES) expect(SOURCES[name].name).toBe(name);
   expect(isSourceName("craigslist")).toBe(true);
   expect(isSourceName("amazon")).toBe(false);

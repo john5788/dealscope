@@ -18,8 +18,10 @@ describe("buildConfig", () => {
   test("defaults: loopback on 8780", () => {
     const { instance, secrets } = buildConfig(undefined, {});
     expect(instance.sources).toEqual({
-      facebook: { doc_id: "7111939778879383" },
-      ebay: { marketplace_id: "EBAY_US" },
+      facebook: { enabled: true, max_pages: 4, doc_id: "7111939778879383" },
+      craigslist: { enabled: true, max_regions: 5 },
+      offerup: { enabled: true, max_pages: 1 },
+      ebay: { enabled: true, max_pages: 2, marketplace_id: "EBAY_US" },
     });
     expect(instance.server).toEqual({
       host: "127.0.0.1",
@@ -27,6 +29,12 @@ describe("buildConfig", () => {
       trusted_hosts: ["localhost", "127.0.0.1", "[::1]"],
     });
     expect(secrets).toEqual({});
+  });
+  test("owner source limits are validated", () => {
+    const { instance } = buildConfig("[sources.offerup]\nenabled = false\n", {});
+    expect(instance.sources.offerup.enabled).toBe(false);
+    expect(() => buildConfig("[sources.facebook]\nmax_pages = 0\n", {})).toThrow(ConfigError);
+    expect(() => buildConfig("[sources.craigslist]\nregions = 3\n", {})).toThrow(ConfigError);
   });
   test("the embedded template parses to the defaults", () => {
     expect(buildConfig(CONFIG_TEMPLATE, {})).toEqual(buildConfig(undefined, {}));

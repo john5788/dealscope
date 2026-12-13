@@ -2,7 +2,15 @@
 // The three settings layers (design §6.3): owner limits, user defaults, per-search overrides.
 import { describe, expect, test } from "bun:test";
 import { findPlaces, type Place } from "../src/domain/places.ts";
-import { DEFAULT_RADIUS_MILES, mergeSourceSettings } from "../src/domain/source-settings.ts";
+import {
+  DEFAULT_RADIUS_MILES,
+  mergeSourceSettings,
+  overrideFor,
+  PlaceSchema,
+  SearchParamsSchema,
+  SourceLayerSchema,
+  UserSourceLayerSchema,
+} from "../src/domain/source-settings.ts";
 import { craigslist, limitRegions } from "../src/sources/craigslist.ts";
 import { facebook } from "../src/sources/facebook.ts";
 
@@ -103,5 +111,34 @@ describe("mergeSourceSettings", () => {
     });
     expect(e.options.regions).toEqual(["austin", "sanantonio"]);
     expect(e.notes).toContain("Craigslist regions limited to 2 by the owner");
+  });
+});
+
+describe("stored layers (design §6.3)", () => {
+  test("a search's price range and condition apply to every source; its per-source layer wins", () => {
+    const params = SearchParamsSchema.parse({
+      priceMin: 100,
+      condition: "used",
+      sources: { facebook: { priceMin: 150, options: { localOnly: false } } },
+    });
+    expect(overrideFor(params, "facebook")).toEqual({
+      priceMin: 150,
+      condition: "used",
+      options: { localOnly: false },
+    });
+    expect(overrideFor(params, "ebay")).toEqual({ priceMin: 100, condition: "used" });
+    expect(overrideFor(SearchParamsSchema.parse({}), "ebay")).toEqual({});
+  });
+
+  test("unknown keys and bad values are refused", () => {
+    expect(() => SearchParamsSchema.parse({ radius: 5 })).toThrow();
+    expect(() => SearchParamsSchema.parse({ priceMin: -1 })).toThrow();
+    expect(() => SourceLayerSchema.parse({ condition: "mint" })).toThrow();
+    expect(() => UserSourceLayerSchema.parse({ enabled: true })).toThrow();
+  });
+
+  test("a stored place must be a resolved place, never bare coordinates", () => {
+    expect(PlaceSchema.parse(AUSTIN)).toEqual(AUSTIN);
+    expect(() => PlaceSchema.parse({ lat: 30, lon: -97 })).toThrow();
   });
 });

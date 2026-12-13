@@ -360,7 +360,8 @@ observations(run_id FK, listing_id FK, price REAL NULL, shipping REAL NULL,
 
 -- Fact: availability check result
 availability_checks(id PK, listing_id FK, checked_at, result TEXT,   -- live | gone | unknown
-                    method TEXT, detail TEXT)
+                    method TEXT, detail TEXT,
+                    after_run_id NULL)                -- newest run id when checked: orders checks against observations (§5.2)
 
 -- Product catalog (shared, mined; §7.2)
 catalog_models(id PK, canonical_key TEXT UNIQUE,      -- e.g. garmin|fenix|8
@@ -442,13 +443,14 @@ changes(id INTEGER PK AUTOINCREMENT,      -- id doubles as the "since" cursor
 ```
 
 ### 5.1 Notes on the model
-- Price history is just the observations ordered by run, with no separate history table. A price "change" is when one observation's price differs from the previous one for that listing, across all searches.
+- Price history is just the observations ordered by run, with no separate history table. Across searches, observations are ordered by run id (runs get increasing ids), never by time. A price "change" is when one observation's price differs from the previous one for that listing, across all searches.
 - Store marks per user and per listing, except hiding, which is per search.
 - Observations are shared facts. A listing's **current price** uses the newest observation from anyone's search, so friends keep each other's prices fresh. "New in a search" still only looks at that search's own runs.
 - Repositories take the user explicitly. No query on a personal table may run without a `user_id` filter; a repository-layer guard enforces it.
 - A want owns its generated searches (`kind = want`). Its matches come from **the whole shared listing pool**: every listing classified to its model, whoever's search found it. "New for you" is tracked per user.
 - Factual feedback reasons also write `claims` or `condition_signals` rows, so there's one source of truth for each kind of fact.
 - When a search is deleted, delete its runs, observations, hides and changes. Then remove listings that are no longer observed anywhere and carry no marks, notes, feedback, claims, comparisons or want matches for any user.
+- **Who hears about a change.** "New" is per search: it goes to the search's owner only. Price changes, gone and back are facts about the listing, so they go to **everyone following it**: users with an unarchived search that has observed it (the row names their search that saw it most recently), and users with a mark on it other than "passed". A user who wasn't following a listing before this run gets only its "new" row, not a price change they never saw the other side of. Target met goes to each user whose target the price just crossed, once per crossing.
 - `activity` stores enough of the before state to undo each write. Undo writes a new activity row; it never deletes history.
 
 ### 5.2 Derived states
@@ -460,8 +462,9 @@ Each state should be one SQL query, view or pure function, with tests.
 | **latest run** of a search | the run with the highest `seq` and status `ok` or `partial` |
 | **new** in a search | the listing's first observation in this search is in the latest run |
 | **seen** | the listing has an observation in the latest run |
-| **missing** | observed in an earlier run of this search, not in the latest one, and not confirmed gone |
-| **gone** | the newest availability check is `gone`, and no observation came after that check |
+| **missing** | observed in an earlier run of this search, not in the latest one, its source completed in the latest run, and not confirmed gone |
+| **unchecked** | observed earlier, not in the latest run, because its source didn't complete there (an error, a block, turned off or not set up). Absence proves nothing, so it isn't missing. |
+| **gone** | the newest conclusive check (`live` or `gone`) is `gone`, and no observation came after that check. "After" means from a run with a higher id than the check's `after_run_id`. An `unknown` result changes nothing either way. |
 | **current price** | the price in the listing's newest observation, across all searches |
 | **dropped this run** | its price in the latest run is below its price in the previous observation |
 | **price drop overall** | the current price is below the first price observed |
@@ -478,6 +481,8 @@ Pitfalls to avoid:
 - **Use run `seq` counters, never timestamps,** for "new" and "latest". Two runs in the same second make timestamps unreliable.
 - **Missing does not mean gone.** A listing is gone only when its page confirms it, through a source availability check. Facebook returns a different set of about 15 results per page on each request, so absence proves nothing.
 - A `live` check result on a missing listing should keep it out of the gone state. It stays missing, with "still up" shown in the UI.
+- **A failed check is `unknown`, never `gone`.** A check that throws or times out is recorded as `unknown`.
+- **A source that failed in a run says nothing about its listings.** The run records which sources completed every page (`complete` in `source_results_json`), and only those sources' absent listings count as missing.
 
 ## 6. Sources
 
@@ -540,7 +545,7 @@ Hard-won details about each marketplace. They explain code that might otherwise 
 - Sources are US-only for now, so there's no unit preference.
 
 **Settings in three layers**, merged by one pure function in `domain/`:
-1. **Owner** (instance): which sources are enabled, and limits such as pages per run, Craigslist regions per user (default 5) and request budgets.
+1. **Owner** (instance, in `config.toml` under `[sources.<name>]`): which sources are enabled, and limits such as pages per run (Facebook 4, OfferUp 1, eBay 2 by default), Craigslist regions per user (`max_regions`, default 5: for Craigslist a page is a region) and request budgets.
 2. **User defaults** (Settings → Sources): per source, on or off, an optional location and radius different from home, and the source's own options.
 3. **Per search or want** (`params_json`): override any of the above for that search, or for a want's generated searches.
 
@@ -1005,12 +1010,14 @@ Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since firs
   1. Create the run, with the next `seq`.
   2. Parse the query. Send only the positive terms to sources.
   3. Fetch from each enabled source, with paging, in isolation from the others.
-  4. Normalize and dedupe within the run. Filter titles with the operators. Count how many were filtered out.
+  4. Normalize and dedupe within the run, by (source, listing id) only. Filter titles with the operators, and prices with the search's range (also sent to sources that take it; a listing with no price is kept). Count what each filter dropped.
   5. Upsert listings and insert observations.
   6. Classify new or changed listings against the catalog, extract condition signals, queue a catalog lookup if many listings are unclassified, and recalculate want matches for the affected users.
   7. **Availability pass:** take up to 10 of this search's *missing* listings, oldest-seen first, and check them with sources that can. Listings confirmed gone feed `local_sold` comparables and the calibration factor.
   8. Write `changes` rows: new, price drop or rise, target met, want match, gone, back.
-  9. Finish the run with its status and per-source results.
+  9. Finish the run with its status and per-source results. Steps 5, 8 and 9 are one transaction, so a run's observations appear only with its final status.
+- **Run status:** `failed` if no source returned a page (the run then writes nothing, and the previous good run stays the latest); `partial` if any source hit an error or a block; otherwise `ok`. A source that is turned off or not set up (no location, no regions, no eBay keys) is reported in the run's results but doesn't make the run partial, and doesn't touch source health.
+- Runs left `running` when the process stops are marked `failed` at the next startup.
 - Manual runs (UI, agent) go through the same queue and return when the run finishes, or return the run id if they're async.
 - **Scratch cleanup:** daily, delete expired scratch searches and their orphaned data.
 - **Image pre-warm:** after a run, fetch thumbnails for new listings in the background, to beat Facebook's link expiry.

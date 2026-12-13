@@ -24,14 +24,33 @@ const ServerSchema = z
 /** The doc_id Facebook's Marketplace search used as of 2026-12-12; it changes now and then. */
 export const DEFAULT_FACEBOOK_DOC_ID = "7111939778879383";
 
+// Owner limits per source (design §6.3): whether it's on for this instance, and how many requests
+// one run may make. For Craigslist a "page" is a region, so its limit is the region cap.
+const enabled = z.boolean().default(true);
+const maxPages = (def: number, max: number) => z.number().int().min(1).max(max).default(def);
+
 const SourcesSchema = z
   .object({
     facebook: z
-      .object({ doc_id: z.string().regex(/^\d+$/).default(DEFAULT_FACEBOOK_DOC_ID) })
+      .object({
+        enabled,
+        max_pages: maxPages(4, 10),
+        doc_id: z.string().regex(/^\d+$/).default(DEFAULT_FACEBOOK_DOC_ID),
+      })
+      .strict()
+      .prefault({}),
+    craigslist: z
+      .object({ enabled, max_regions: maxPages(5, 20) })
+      .strict()
+      .prefault({}),
+    offerup: z
+      .object({ enabled, max_pages: maxPages(1, 1) })
       .strict()
       .prefault({}),
     ebay: z
       .object({
+        enabled,
+        max_pages: maxPages(2, 10),
         marketplace_id: z
           .string()
           .regex(/^[A-Z_]+$/)

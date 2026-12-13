@@ -12,11 +12,30 @@ port = 8780
 # are refused, which also protects against DNS rebinding. Add your domain when running on a server.
 trusted_hosts = ["localhost", "127.0.0.1", "[::1]"]
 
+# Sources. Each can be turned off for everyone with enabled = false. The page limits cap how many
+# requests one search run makes to a site; users can ask for fewer, never more.
+
 [sources.facebook]
+enabled = true
+# Pages per run, about 15 to 24 results each.
+max_pages = 4
 # Facebook's Marketplace search query id. It changes now and then; if Facebook searches start
 # failing, a newer Dealscope release (or a value from its release notes) goes here.
 doc_id = "7111939778879383"
 
+[sources.craigslist]
+enabled = true
+# Regions each user may pick. Each region is one request per run.
+max_regions = 5
+
+[sources.offerup]
+enabled = true
+# OfferUp returns a single page of up to 50 results.
+max_pages = 1
+
 [sources.ebay]
+enabled = true
+# Pages per run, 50 results each.
+max_pages = 2
 # eBay marketplace for the Browse API. The keys themselves go in .env, never here.
 marketplace_id = "EBAY_US"

@@ -192,7 +192,10 @@ CREATE TABLE availability_checks (
   checked_at TEXT    NOT NULL,
   result     TEXT    NOT NULL CHECK (result IN ('live', 'gone', 'unknown')),
   method     TEXT    NOT NULL,
-  detail     TEXT
+  detail     TEXT,
+  -- The newest run id when the check was recorded. Orders checks against observations without
+  -- timestamps (design §5.2): observations from later runs come after the check.
+  after_run_id INTEGER
 ) STRICT;
 CREATE INDEX availability_checks_listing ON availability_checks (listing_id, id);
 

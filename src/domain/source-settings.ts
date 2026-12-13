@@ -5,26 +5,72 @@
 //   3. per search or want overrides (params_json)
 // One pure function; each source supplies its own options parser (its Zod schema), and may
 // supply a limiter for options the owner caps (e.g. Craigslist regions).
+import { z } from "zod";
 import type { SearchLocation } from "./location.ts";
 import type { Place } from "./places.ts";
 
-export type ConditionFilter = "any" | "new" | "used";
+export const CONDITION_FILTERS = ["any", "new", "used"] as const;
+export type ConditionFilter = (typeof CONDITION_FILTERS)[number];
 
 export const DEFAULT_RADIUS_MILES = 25;
 const MIN_RADIUS = 1;
 const MAX_RADIUS = 500;
 
-export interface SourceLayer {
-  enabled?: boolean;
-  /** A different location from home; null clears it. */
-  place?: Place | null;
-  radiusMiles?: number;
-  priceMin?: number;
-  priceMax?: number;
-  condition?: ConditionFilter;
-  maxPages?: number;
-  /** The source's own options, merged key by key. */
-  options?: Record<string, unknown>;
+/** A resolved place as stored (design §6.3): never typed in by users as coordinates. */
+export const PlaceSchema: z.ZodType<Place> = z
+  .object({
+    label: z.string().min(1),
+    city: z.string(),
+    state: z.string(),
+    zip: z.string().nullable(),
+    lat: z.number().min(-90).max(90),
+    lon: z.number().min(-180).max(180),
+  })
+  .strict();
+
+const price = z.number().min(0);
+
+/** One settings layer for one source: user defaults, or a search's or want's override. */
+export const SourceLayerSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    /** A different location from home; null clears it. */
+    place: PlaceSchema.nullable().optional(),
+    radiusMiles: z.number().positive().optional(),
+    priceMin: price.optional(),
+    priceMax: price.optional(),
+    condition: z.enum(CONDITION_FILTERS).optional(),
+    maxPages: z.number().int().min(1).optional(),
+    /** The source's own options, merged key by key; the source's schema validates them. */
+    options: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+export type SourceLayer = z.infer<typeof SourceLayerSchema>;
+
+/** user_source_settings.settings_json: a layer whose on/off lives in its own column. */
+export const UserSourceLayerSchema = SourceLayerSchema.omit({ enabled: true });
+
+/**
+ * searches.params_json and wants.params_json: a price range and condition for every source, plus
+ * per-source overrides, which win over the shared values.
+ */
+export const SearchParamsSchema = z
+  .object({
+    priceMin: price.optional(),
+    priceMax: price.optional(),
+    condition: z.enum(CONDITION_FILTERS).optional(),
+    sources: z.record(z.string(), SourceLayerSchema).optional(),
+  })
+  .strict();
+export type SearchParams = z.infer<typeof SearchParamsSchema>;
+
+/** The override layer one source gets from a search's params. */
+export function overrideFor(params: SearchParams, source: string): SourceLayer {
+  const shared: SourceLayer = {};
+  if (params.priceMin !== undefined) shared.priceMin = params.priceMin;
+  if (params.priceMax !== undefined) shared.priceMax = params.priceMax;
+  if (params.condition !== undefined) shared.condition = params.condition;
+  return { ...shared, ...(params.sources?.[source] ?? {}) };
 }
 
 export interface MergeInput<S> {
