@@ -8,8 +8,25 @@ export const REPO_ROOT = resolve(import.meta.dir, "..", "..");
 export const TEST_TMP = join(REPO_ROOT, ".test-tmp");
 
 const made: string[] = [];
+const closers: Array<() => void> = [];
+
+/** Register something to close (e.g. a SQLite handle) before the temp folders are deleted. */
+export function onTempCleanup(close: () => void): void {
+  closers.push(close);
+}
+
 afterAll(() => {
-  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+  // Windows refuses to delete files that are still open, so close handles first.
+  for (const close of closers.splice(0)) {
+    try {
+      close();
+    } catch {
+      // already closed
+    }
+  }
+  for (const dir of made.splice(0)) {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 });
 
 export function makeTempDir(label = "t"): string {

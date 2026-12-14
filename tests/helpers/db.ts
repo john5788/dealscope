@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { openDatabase } from "../../src/db/connection.ts";
 import { migrate } from "../../src/db/migrate.ts";
 import { insertUser, insertUserSettings } from "../../src/db/repo/users.ts";
-import { makeTempDir } from "./tmp.ts";
+import { makeTempDir, onTempCleanup } from "./tmp.ts";
 
 export const T0 = "2026-12-13T10:00:00.000Z";
 
 export function testDb(): { db: Database; owner: number; friend: number } {
   const dir = makeTempDir("db");
   const db = openDatabase(join(dir, "dealscope.db"));
+  onTempCleanup(() => db.close());
   migrate(db, { backupsDir: dir });
   const owner = insertUser(db, {
     username: "owner",

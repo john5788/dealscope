@@ -5,11 +5,12 @@ import { openDatabase } from "../src/db/connection.ts";
 import { migrate } from "../src/db/migrate.ts";
 import { countUsers } from "../src/db/repo/users.ts";
 import { ensureOwner } from "../src/services/setup.ts";
-import { makeTempDir } from "./helpers/tmp.ts";
+import { makeTempDir, onTempCleanup } from "./helpers/tmp.ts";
 
 test("the owner is created on first run, once", () => {
   const dir = makeTempDir("setup");
   const db = openDatabase(join(dir, "dealscope.db"));
+  onTempCleanup(() => db.close());
   migrate(db, { backupsDir: dir });
   const now = () => new Date("2026-12-12T12:00:00Z");
 
