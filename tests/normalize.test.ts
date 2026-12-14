@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Generic normalization (design §7.2 step 1, §16): accents, units, generation markers, MPNs.
+import { describe, expect, test } from "bun:test";
+import {
+  findPhrase,
+  normalizeMpns,
+  normalizeTitle,
+  titleTokens,
+  unitOf,
+} from "../src/domain/normalize.ts";
+
+describe("titles", () => {
+  test("case and accents", () => {
+    expect(normalizeTitle("Garmin fēnix 8")).toBe("garmin fenix 8");
+    expect(normalizeTitle("GARMIN FENIX 8")).toBe("garmin fenix 8");
+  });
+
+  test("units join their number", () => {
+    expect(normalizeTitle("Fenix 8 51 mm")).toBe("fenix 8 51mm");
+    expect(normalizeTitle("Fenix 8 51MM")).toBe("fenix 8 51mm");
+    expect(normalizeTitle("Fenix 8 (51mm)")).toBe("fenix 8 51mm");
+    expect(normalizeTitle('MacBook 13" 256 GB')).toBe("macbook 13in 256gb");
+    expect(normalizeTitle("13.3 inch screen")).toBe("13.3in screen");
+    expect(normalizeTitle("3.0 inch, 24.30 MP")).toBe("3in 24.3mp");
+  });
+
+  test("a bare 'in' after a number is not a unit", () => {
+    expect(normalizeTitle("Fenix 8 in box")).toBe("fenix 8 in box");
+  });
+
+  test("generation markers all become the same digit", () => {
+    const two = [
+      "Sony a7 II",
+      "Sony A7II",
+      "Sony a7 Mark II",
+      "Sony a7 Mark Ⅱ",
+      "Sony a7 mk2",
+      "Sony a7 MKII",
+      "Sony A7M2",
+      "Sony a7 Mark 2",
+    ];
+    for (const t of two) expect(normalizeTitle(t)).toBe("sony a7 2");
+    expect(normalizeTitle("ILCE-7M2")).toBe("ilce 7 2");
+    expect(normalizeTitle("Canon R6 Mark III")).toBe("canon r6 3");
+    expect(normalizeTitle("Sony A7RIV")).toBe("sony a7r 4");
+    expect(normalizeTitle("Sony a7R V")).toBe("sony a7r 5");
+    expect(normalizeTitle("Sony A7SIII")).toBe("sony a7s 3");
+    expect(normalizeTitle("Fujifilm X100V")).toBe("fujifilm x100 5");
+  });
+
+  test("things that only look like generation markers are left alone", () => {
+    // X is too ambiguous (Fenix 6X is not the tenth generation).
+    expect(normalizeTitle("Garmin Fenix 6X Pro")).toBe("garmin fenix 6x pro");
+    // A roman numeral needs a model token before it.
+    expect(normalizeTitle("Canon EOS R II")).toBe("canon eos r ii");
+    expect(normalizeTitle("12V charger")).toBe("12v charger");
+    expect(normalizeTitle("Fenix 6 X Pro")).toBe("fenix 6 x pro");
+  });
+
+  test("tokens", () => {
+    expect(titleTokens("Garmin Fēnix 8 - 51 mm!")).toEqual(["garmin", "fenix", "8", "51mm"]);
+    expect(titleTokens("")).toEqual([]);
+  });
+
+  test("unit tokens", () => {
+    expect(unitOf("51mm")).toEqual({ number: 51, unit: "mm" });
+    expect(unitOf("13.3in")).toEqual({ number: 13.3, unit: "in" });
+    expect(unitOf("fenix")).toBeNull();
+    expect(unitOf("a7")).toBeNull();
+  });
+});
+
+describe("finding a phrase in a title", () => {
+  const find = (title: string, phrase: string) =>
+    findPhrase(titleTokens(title), titleTokens(phrase));
+  test("token runs, ignoring spacing", () => {
+    expect(find("garmin fenix 8 51mm", "fenix 8")).toEqual({ start: 1, end: 3 });
+    expect(find("garmin fenix8 51mm", "fenix 8")).toEqual({ start: 1, end: 2 });
+    expect(find("garmin fenix 8pro", "fenix 8 pro")).toEqual({ start: 1, end: 3 });
+  });
+  test("never part of a token", () => {
+    expect(find("garmin fenix 85", "fenix 8")).toBeNull();
+    expect(find("sony a7r 2", "a7 2")).toBeNull();
+    expect(find("garmin fenix", "fenix 8")).toBeNull();
+  });
+});
+
+describe("MPNs", () => {
+  test("punctuation and color suffixes are stripped", () => {
+    expect(normalizeMpns("ILCE-7RM2/B")).toEqual(["ILCE7RM2"]);
+    expect(normalizeMpns("010-02905-10")).toEqual(["0100290510"]);
+    expect(normalizeMpns(" ilce 7m2 ")).toEqual(["ILCE7M2"]);
+  });
+  test("fields holding two MPNs are split", () => {
+    expect(normalizeMpns("ILCE-7M2/B, ILCE7M2K")).toEqual(["ILCE7M2", "ILCE7M2K"]);
+    expect(normalizeMpns("010-02905-10 / 010-02905-11")).toEqual(["0100290510", "0100290511"]);
+    expect(normalizeMpns("ILCE7M2; ILCE-7M2")).toEqual(["ILCE7M2"]);
+  });
+  test("placeholders, words and barcodes are not MPNs", () => {
+    for (const junk of [
+      "Varies by configuration",
+      "Does Not Apply",
+      "N/A",
+      "NA",
+      "none",
+      "Unbranded",
+      "See description",
+      "012345678905", // a UPC
+      "4548736001234", // an EAN
+      "AB",
+      null,
+      "",
+    ]) {
+      expect(normalizeMpns(junk)).toEqual([]);
+    }
+  });
+});

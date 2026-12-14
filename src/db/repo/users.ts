@@ -41,3 +41,11 @@ export function insertUser(
 export function insertUserSettings(db: Database, userId: number, updatedAt: string): void {
   db.run("INSERT INTO user_settings (user_id, updated_at) VALUES (?, ?)", [userId, updatedAt]);
 }
+
+export function getUser(db: Database, id: number): UserRow | null {
+  return db
+    .query<UserRow, [number]>(
+      "SELECT id, username, display_name, role, status, created_at, last_login_at FROM users WHERE id = ?",
+    )
+    .get(id);
+}

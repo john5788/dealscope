@@ -4,7 +4,6 @@
 
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { z } from "zod";
 import { listChanges } from "../src/db/repo/changes.ts";
 import { setMark } from "../src/db/repo/marks.ts";
 import { failInterruptedRuns, getRun, RunInProgressError, startRun } from "../src/db/repo/runs.ts";
@@ -15,78 +14,16 @@ import { findPlaces, type Place } from "../src/domain/places.ts";
 import { checkWithSource, recordAvailabilityCheck } from "../src/services/availability.ts";
 import { executeRun, type RunDeps, SearchNotFoundError } from "../src/services/runs.ts";
 import { searchResults } from "../src/services/search-results.ts";
-import type { OwnerLimits } from "../src/services/sources.ts";
 import {
-  type RawListing,
   type Source,
   SourceBlocked,
   SourceError,
-  type SourceName,
   SourceNotConfigured,
   type SourcePage,
-  type SourceQuery,
 } from "../src/sources/types.ts";
 import { frozenClock, T0, testDb } from "./helpers/db.ts";
 import { TEST_ENV } from "./helpers/fake-http.ts";
-
-const fakeSettings = z
-  .object({ flavor: z.string().default("plain"), tags: z.array(z.string()).default([]) })
-  .strict();
-type FakeSettings = z.infer<typeof fakeSettings>;
-
-type Step = SourcePage | Error | (() => Promise<SourcePage>);
-
-interface FakeSource extends Source<FakeSettings> {
-  /** Pages (or errors) to return, one per call, consumed in order. */
-  script: Step[];
-  queries: SourceQuery<FakeSettings>[];
-}
-
-function fakeSource(name: SourceName): FakeSource {
-  const src: FakeSource = {
-    name,
-    displayName: name,
-    capabilities: new Set(["search", "paging"]),
-    settings: fakeSettings,
-    configured: () => ({ ok: true }),
-    script: [],
-    queries: [],
-    async search(q) {
-      src.queries.push(q);
-      const step = src.script.shift() ?? { listings: [] };
-      if (step instanceof Error) throw step;
-      if (typeof step === "function") return step();
-      return step;
-    },
-  };
-  return src;
-}
-
-function item(id: string, price: number | null, title = `Garmin Fenix ${id}`): RawListing {
-  return {
-    sourceListingId: id,
-    url: `https://example.test/item/${id}`,
-    title,
-    price,
-    shipping: null,
-    currency: "USD",
-    imageUrl: null,
-    location: "Austin, TX",
-    condition: "used",
-    seller: null,
-    raw: { id },
-  };
-}
-
-const page = (...listings: RawListing[]): SourcePage => ({ listings });
-
-const owner = (over: Partial<Record<SourceName, Partial<OwnerLimits[SourceName]>>> = {}) =>
-  Object.fromEntries(
-    (["facebook", "craigslist", "offerup", "ebay"] as const).map((n) => [
-      n,
-      { enabled: true, maxPages: 3, ...over[n] },
-    ]),
-  ) as OwnerLimits;
+import { type FakeSource, fakeSource, item, owner, page } from "./helpers/fake-source.ts";
 
 const AUSTIN = findPlaces("Austin, TX")[0] as Place;
 

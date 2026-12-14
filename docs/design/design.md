@@ -374,13 +374,15 @@ catalog_axes(model_id FK, axis TEXT, value TEXT,
              PRIMARY KEY(model_id, axis, value))
 catalog_mpns(mpn_norm TEXT PK, model_id FK, axes_json TEXT)
 catalog_samples(id PK, query TEXT, fetched_at, items INT, details INT)   -- what was mined, and when
+catalog_state(id = 1, version INT, updated_at)        -- bumped on every catalog change; older classifications get re-run
 
 -- Classification and claims (shared, with per-user overrides; §7.3–7.4)
 classifications(listing_id PK FK, model_id NULL FK, family TEXT NULL, axes_json TEXT,
-                confidence REAL, flags_json TEXT,      -- leftover words, uncertain, provisional model
+                confidence REAL, flags_json TEXT,      -- {flags: [uncertain, provisional, ambiguous, accessory, …],
+                                                       --  leftover: model-like words after the alias, matched: the alias}
                 catalog_version INT, classified_at)
 claims(id PK, listing_id FK, attr TEXT,                -- model | an axis name
-       value TEXT, source TEXT,                        -- rules | agent | user
+       value TEXT, source TEXT,                        -- rules | agent | user | owner (a resolution)
        user_id NULL FK, evidence TEXT NULL, confidence REAL,
        withdrawn_at NULL, created_at)
 condition_signals(listing_id FK, signal TEXT,          -- for_parts | damaged | bad_condition | shutter_count | battery | bundle | scam
@@ -584,7 +586,8 @@ The effective settings are the merge, clamped to the owner's limits. Each run re
 | Target price | per listing ("too much") | on the want, applying to every matching listing |
 
 - **"New for you" is per user.** A listing is new in your want the first time it matches *for you*, even if a friend's search found it last week. A friend's search query is never shown to you; only the public listing enters the pool.
-- **Scratch searches** are searches with `kind = scratch` and an expiry date (default 7 days). The agent uses them to explore wording without cluttering your sidebar. You or the agent can promote one to a saved search, or turn it into a want.
+- **Scratch searches** are searches with `kind = scratch` and an expiry date (default 7 days). The agent uses them to explore wording without cluttering your sidebar. You or the agent can promote one to a saved search, or turn it into a want (from its words; the scratch search is archived).
+- **Temporary wants** (no catalog model) match on their text filter alone: every plain word must be in the title, and the search operators apply. They're **likely** at best, never a match.
 - **"Want this kind":** from any listing, create a want pre-filled from that listing's model and known axis values, then adjust it.
 
 ### 7.2 The product catalog: mined from eBay, never hand-written
@@ -599,20 +602,24 @@ There are **no hand-curated product lists**. The catalog is learned from eBay's 
 - **Status:** `provisional` or `established`. Also `merged_into` for merges, and `rejected`.
 
 **How it's built.** It runs on demand. When a search or want touches an area the catalog doesn't cover, or covers only provisionally, Dealscope samples about 200 eBay listings through the Browse API, with full item details for about 100 of them. It then:
-1. **Normalizes text:** case, accents, units ("51 mm" becomes 51), and **generation markers** ("II" = "2" = "M2" = "Mark II" = "Mark Ⅱ"). Generation markers were the main source of errors in the camera spike. These are generic rules, not product lists, and they apply to every category.
-2. **Votes on the model.** Each listing votes with its eBay Model field and its title, after normalization. **When the title is more specific than the Model field, the title wins**: sellers often drop the generation, writing "a7" for an a7 II.
+1. **Normalizes text:** case, accents, units ("51 mm", "51MM" and "(51mm)" all become `51mm`; `3.0in` is `3in`), and **generation markers** ("II" = "2" = "M2" = "Mark II" = "Mark Ⅱ"; a roman numeral counts only after a model token, and "X" never does: the Fenix 6X isn't the tenth generation). Generation markers were the main source of errors in the camera spike. These are generic rules, not product lists, and they apply to every category.
+2. **Votes on the model.** Each listing votes with its eBay Model field and its title, after normalization. **When the title is more specific than the Model field, the title wins**: sellers often drop the generation, writing "a7" for an a7 II. A model code with a digit beats a plain word in the same title ("Sony Alpha a7 II" is the a7 II, not "Alpha"). A Model-field spelling whose listings nearly all vote for one other model becomes that model's alias ("ILCE-7M2" → a7 II); a plain word that longer names start with ("Fenix", "Alpha") is a family name, not a model or an alias.
+   - **A word after a model is part of its name** ("Fenix 8 **Pro**") only if titles put it right after the model at least 90% of the time and the price moves with it. A word that wanders around titles ("Fenix 7 Solar **Sapphire**", "Fenix 8 47mm **AMOLED**") is a variant, even when sellers put it in the Model field.
 3. **Uses the MPN as a confirming anchor.** The manufacturer part number is normalized (punctuation and color suffixes like `/B` stripped, fields holding two MPNs split) and treated as an opaque code. An MPN is accepted for a model only when its listings' titles agree. That filters out junk like `ALPHAA7II` or stray UPCs. Accepted MPNs strongly tie listings to a model and axis combination. Coverage is about 37–53%, so the MPN confirms; it isn't required.
-4. **Learns axes and values.** Candidate axes come from eBay fields and from title words. An axis is kept when its values recur and the price moves with it (checked in memory, not stored; §7.7). Values seen in fewer than 3 listings are noise.
-5. **Discovers hidden axes from prices.** When listings of one model split into two price clusters, and certain title words predict which cluster ("body", "kit", "28-70mm"), that becomes an axis. This is how **configuration** (body only vs kit) is found for cameras, even though eBay's own lens field is filled on about 1% of listings.
+4. **Learns axes and values.** An axis is kept when its values recur and the price moves with it (checked in memory, not stored; §7.7). Values seen in fewer than 3 listings are noise. Live samples (December 2026) showed item specifics are sparse: only the first ~100 items have them, size is split across "Size" and "Case Size", and display and lens appear only in titles. So, in order:
+   - **Item specifics.** Values are reduced to the words titles use ("Sapphire Crystal" → `sapphire`) and counted from titles too, for items without specifics. Fields holding one unit merge into one axis (`Size` + `Case Size`). Never axes: color fields, package dimensions ("51 x 51 x 15 mm"), list-valued fields ("Features"), and eBay's generic fields (Type, Department, Charger Included, Country and so on).
+   - **Sizes in titles** (`47mm`, `51mm`) for units no field covered, named by what the unit measures (size, storage, resolution).
+   - **Words in titles** that recur (at least 4 listings and 10% of the model's) and move the price **consistently** (in 75% of price pairs, not just a different median, so small samples can't pass by luck). A word is named by the item-specific field it appears in elsewhere in the sample, so words from the same field share an axis ("Display Type": amoled, solar); a word no field names is its own one-value axis (`sapphire`). Never variants: model-name words, brand, category names ("Smart Watches") and "Type" values ("Mirrorless"), colors, condition and packaging words (box, charger, extra), and words that only travel with a value already found ("mirrorless" with "body").
+5. **Discovers hidden axes from prices.** When listings of one model split into two price clusters, and certain title words predict which cluster ("body", "kit", "28-70mm"), that becomes an axis, named `configuration`. This runs before the title-word step, so "body" and "kit" become one axis instead of two. This is how **configuration** (body only vs kit) is found for cameras, even though eBay's own lens field is filled on about 1% of listings.
 6. **Separates condition from identity.** Shutter count, "for parts", battery health and bundled extras affect price but don't change which product it is. They become **condition signals** on the listing (§7.6), not catalog axes.
 7. **Excludes accessories** using eBay's category (bands, batteries and cases sit in their own categories) and accessory words learned from those categories' titles.
-8. **Sets maturity.** A model is `provisional` until it has enough supporting listings over time (default: 15 listings across at least 2 samples), then `established`. Provisional models work, but they're labeled, and wants on them treat matches more cautiously.
+8. **Sets maturity.** A model is `provisional` until it has enough supporting listings over time (default: 15 listings across at least 2 samples), then `established`. Provisional models work, but they're labeled, and wants on them treat matches more cautiously (likely, never match). Since no per-model counts are stored (§7.7), "across 2 samples" is checked as: the model already existed before this sample, and this sample's support plus the local listings classified to it reach 15. A want on a provisional model asks for another sample.
 
-**New models are found automatically.** Both spikes surfaced models nobody had added: Fenix 9 Pro, a7 V, a7R VI, R6 Mark III. When eBay barely knows a model yet, recurring unmatched phrases in FB, Craigslist and OfferUp titles ("fenix 8 pro 2" in 14 listings) create a **low-confidence provisional model**. eBay sampling for that phrase is retried later, and the model firms up as evidence arrives.
+**New models are found automatically.** Both spikes surfaced models nobody had added: Fenix 9 Pro, a7 V, a7R VI, R6 Mark III. When eBay barely knows a model yet, recurring unmatched phrases in FB, Craigslist and OfferUp titles ("fenix 8 pro 2" in 14 listings) create a **low-confidence provisional model**: the same model-like words after the same known model in at least 5 marketplace listings. eBay sampling for that phrase is retried later, and the model firms up as evidence arrives.
 
 **What never creates a model:** a user's search text, a want spec, or an agent's guess. Those can only point at existing models or **request mining** for a phrase (`request_catalog_lookup`), which runs the pipeline above. If the evidence isn't there, nothing is created, and the user gets a temporary family-level want with a text filter (`+"pro 2"`) so the hunt can start anyway.
 
-**Without eBay keys,** mining falls back to title phrases alone. That's noticeably weaker, and the README says so up front.
+**Without eBay keys,** mining falls back to title phrases alone: a looked-up phrase becomes a provisional model (no axes, no MPNs) when at least 5 marketplace titles use it. That's noticeably weaker, and the README says so up front.
 
 **Owner tools,** for the rare ambiguous case:
 - **New models list:** recent provisional models, with example listings and Reject or Merge buttons.
@@ -620,7 +627,7 @@ There are **no hand-curated product lists**. The catalog is learned from eBay's 
 - **Split** a model whose listings turn out to be two products; affected listings are reclassified.
 - **Catalog check report:** models whose aliases overlap, or titles that match two models equally well.
 
-**Reclassification.** Classification is deterministic over stored titles and descriptions, so catalog changes (merges, splits, a model becoming established, new aliases) trigger a background job that re-runs extraction. Claims made by people and agents are kept.
+**Reclassification.** Classification is deterministic over stored titles and descriptions, so catalog changes (merges, splits, a model becoming established, new aliases) bump the catalog version, and every listing classified against an older version is re-run. Claims made by people and agents are kept. (It runs in-process for now; it moves to a Bun Worker if it ever gets slow.)
 
 ### 7.3 Classifying listings, and matching wants
 
@@ -632,7 +639,9 @@ Every listing, whichever search found it, is classified **once, for everyone**:
 
 Two extraction rules keep near-identical models apart:
 - **Longest alias match wins.** "fenix 8 pro" is tried before "fenix 8".
-- **Leftover model-like words lower confidence.** If "fenix 8 pro" matches but "2" follows it, the listing is marked uncertain, not confidently a Fenix 8 Pro.
+- **Leftover model-like words lower confidence.** If "fenix 8 pro" matches but "2" follows it, the listing is marked uncertain, not confidently a Fenix 8 Pro. Model-like means a one- or two-digit number, a short letter-and-digit code, or a generic variant word (pro, plus, max, ultra, mini…); sizes, years and part numbers aren't.
+- **Accessories** are flagged when an accessory word comes before the model ("band for Fenix 8"), "for" or "compatible" does, or a clear accessory word follows it ("Fenix 8 replacement strap"). Words after the model that are often part of the product ("titanium case", "sapphire glass") don't count there, nor do extras ("with extra band"), nor "for parts".
+- An MPN alone identifies the model and fills its axes; an MPN that disagrees with the title is flagged.
 
 **Partial specs are not products.** "Fenix 8 51mm" is the Fenix 8 model with `size = 51` and the other axes open. "Fenix 8 51mm AMOLED" is the same model with a narrower constraint, so everything it matches also matches the broader want. "Fenix 8 Pro 51mm" is a different model. A want can widen to a **series** (all Fenix 8 models) or a whole family.
 
@@ -641,9 +650,9 @@ Two extraction rules keep near-identical models apart:
 - **likely:** nothing conflicts, but a constrained axis is unknown or **disputed**, or the model is provisional or uncertain. The agent can resolve these from details and photos.
 - **mismatch:** a different model, a constrained axis that differs, or an accessory. Kept for transparency, never shown as a match.
 
-A new match or likely writes a `want_match` row to that user's change log.
+A new match or likely writes a `want_match` row to that user's change log, once per want and listing. Match levels themselves are derived, never stored: that row is the record that the user has been told. Mismatches are listed only when the want's own searches found them.
 
-**Query generation for wants:** the model's top aliases, plus each constrained axis value on its own, plus spacing variants. Cap it at about 4 to 6 queries per want, to stay polite. You or the agent can edit the list.
+**Query generation for wants:** the model's name as sellers write it ("a7 ii", from the display name, not the normalized alias), the name with each constrained value, and the name without spaces ("fenix8"). At most 5 per want, to stay polite. You or the agent can edit the list; replaced queries' searches are archived.
 
 ### 7.4 Claims and disputes: when people disagree about a listing
 
@@ -655,7 +664,8 @@ Classification facts are stored as **claims**, never overwritten. Each claim has
   - Want matching for others: at most **likely**, never match, with a note.
   - Comparables: disputed listings are left out of shared comparables.
   - Drawer: shows every claim with who made it and its evidence, plus a "disputed" badge.
-- **How a dispute ends:** the claims come to agree, someone adds stronger evidence and the other withdraws (`withdraw_claim`), or the owner resolves it (`resolve_attribute`, logged and undoable).
+- **How a dispute ends:** the claims come to agree, someone adds stronger evidence and the other withdraws (`withdraw_claim`), or the owner resolves it (`resolve_attribute`, logged and undoable). A resolution is a claim with source `owner`: it settles the shared value for everyone without their own claim.
+- **One claim per author per attribute:** a new claim withdraws the author's earlier one. Claims are checked: an axis claim needs the listing's model to be known and a value the catalog knows for that axis, and Claude's claims need evidence.
 - When asked about a disputed listing, Claude can fetch the photos and add an evidence-backed claim.
 
 ### 7.5 Feedback: thumbs up or down, with reasons
@@ -1012,10 +1022,10 @@ Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since firs
   3. Fetch from each enabled source, with paging, in isolation from the others.
   4. Normalize and dedupe within the run, by (source, listing id) only. Filter titles with the operators, and prices with the search's range (also sent to sources that take it; a listing with no price is kept). Count what each filter dropped.
   5. Upsert listings and insert observations.
-  6. Classify new or changed listings against the catalog, extract condition signals, queue a catalog lookup if many listings are unclassified, and recalculate want matches for the affected users.
+  6. Classify the run's listings against the catalog and extract condition signals; create provisional models from recurring leftovers (§7.2); suggest a catalog lookup for the query's words when at least 10 listings came back and half match no model. Want matches are recalculated for every active want that could include those listings, and new ones are written last in step 8.
   7. **Availability pass:** take up to 10 of this search's *missing* listings, oldest-seen first, and check them with sources that can. Listings confirmed gone feed `local_sold` comparables and the calibration factor.
   8. Write `changes` rows: new, price drop or rise, target met, want match, gone, back.
-  9. Finish the run with its status and per-source results. Steps 5, 8 and 9 are one transaction, so a run's observations appear only with its final status.
+  9. Finish the run with its status and per-source results. Steps 5, 6, 8 and 9 are one transaction, so a run's observations appear only with its final status.
 - **Run status:** `failed` if no source returned a page (the run then writes nothing, and the previous good run stays the latest); `partial` if any source hit an error or a block; otherwise `ok`. A source that is turned off or not set up (no location, no regions, no eBay keys) is reported in the run's results but doesn't make the run partial, and doesn't touch source health.
 - Runs left `running` when the process stops are marked `failed` at the next startup.
 - Manual runs (UI, agent) go through the same queue and return when the run finishes, or return the run id if they're async.

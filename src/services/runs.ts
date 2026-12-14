@@ -4,12 +4,14 @@
 //   3. fetch each enabled source, paging, isolated from the others
 //   4. dedupe by (source, id), filter titles with the operators and prices with the range
 //   5. upsert listings and insert observations
-//   8. write the change log                    9. finish with the status and per-source results
-// Steps 6 (classification, want matches) and 7 (the availability pass) arrive with milestones 4
-// and 6. Steps 5, 8 and 9 happen in one transaction, so a run's observations only ever appear
-// together with its final status.
+//   6. classify against the catalog, find recurring new models, suggest a catalog lookup
+//   8. write the change log, want matches last  9. finish with the status and per-source results
+// Step 7 (the availability pass) arrives with milestone 6. Steps 5, 6, 8 and 9 happen in one
+// transaction, so a run's observations only ever appear together with its final status.
 import type { Database } from "bun:sqlite";
+import { loadCatalog } from "../db/repo/catalog.ts";
 import { type ChangeInput, insertChange } from "../db/repo/changes.ts";
+import { getClassifications } from "../db/repo/classifications.ts";
 import {
   insertObservation,
   listingChecks,
@@ -41,7 +43,9 @@ import {
   type SourceName,
   SourceNotConfigured,
 } from "../sources/types.ts";
+import { classifyListings, discoverFromLeftovers, reclassifyStale } from "./classification.ts";
 import type { OwnerLimits } from "./sources.ts";
+import { noteWantMatches } from "./wants.ts";
 
 /** Results asked of a source per page; each source also applies its own maximum. */
 export const PAGE_SIZE = 50;
@@ -55,7 +59,13 @@ export interface RunDeps {
   contextFor: (name: SourceName) => SourceContext;
   owner: OwnerLimits;
   now?: () => Date;
+  /** Called after the run when most of its listings matched no catalog model (design §12 step 6). */
+  requestCatalogLookup?: (phrase: string) => void;
 }
+
+/** A run of at least this many listings, mostly unclassified, suggests a catalog lookup. */
+export const LOOKUP_MIN_LISTINGS = 10;
+export const LOOKUP_UNCLASSIFIED_SHARE = 0.5;
 
 export interface SourceRunResult {
   source: SourceName;
@@ -94,6 +104,12 @@ export interface RunResult {
   sources: SourceRunResult[];
   observed: number;
   changes: number;
+  /** Of the changes, want_match rows. */
+  wantMatches: number;
+  /** Provisional models found from recurring words after known ones. */
+  discovered: string[];
+  /** The phrase passed to requestCatalogLookup, if the run suggested one. */
+  catalogLookup: string | null;
 }
 
 function message(err: unknown): string {
@@ -330,7 +346,18 @@ export async function executeRun(
   const { id: runId, seq } = startRun(db, search.id, req.trigger, iso());
   const fail = (error: string, sources: SourceRunResult[] = []): RunResult => {
     finishRun(db, runId, "failed", sources, iso());
-    return { runId, seq, status: "failed", error, sources, observed: 0, changes: 0 };
+    return {
+      runId,
+      seq,
+      status: "failed",
+      error,
+      sources,
+      observed: 0,
+      changes: 0,
+      wantMatches: 0,
+      discovered: [],
+      catalogLookup: null,
+    };
   };
 
   try {
@@ -358,7 +385,7 @@ export async function executeRun(
       return fail(failureSummary(results), results);
     }
 
-    return db.transaction((): RunResult => {
+    const result = db.transaction((): RunResult => {
       const at = iso();
       const seenBefore = new Set(searchObservations(db, search.id).map((o) => o.listingId));
       const observed: Observed[] = [];
@@ -391,16 +418,49 @@ export async function executeRun(
           observed.push({ listingId, price: l.price });
         });
       }
+
+      // Step 6: classification, condition signals, and models found in recurring leftovers.
+      const ids = [...new Set(observed.map((o) => o.listingId))];
+      classifyListings(db, ids, at, loadCatalog(db));
+      const discovered = discoverFromLeftovers(db, at);
+      const touched = new Set(ids);
+      if (discovered.length) for (const id of reclassifyStale(db, at)) touched.add(id);
+      const classes = getClassifications(db, ids);
+      const unclassified = ids.filter((id) => classes.get(id)?.modelId == null).length;
+      const catalogLookup =
+        ids.length >= LOOKUP_MIN_LISTINGS && unclassified / ids.length >= LOOKUP_UNCLASSIFIED_SHARE
+          ? query.text
+          : null;
+
+      // Step 8: the change log; want matches come last.
       const changes = writeChanges(
         db,
         { id: runId, userId: req.userId, searchId: search.id, at },
         observed,
         seenBefore,
       );
+      const wantMatches = noteWantMatches(db, {
+        listingIds: [...touched],
+        runId,
+        at,
+        prices: new Map(observed.map((o) => [o.listingId, o.price])),
+      });
       recordHealth(db, results, at);
       finishRun(db, runId, status, results, at);
-      return { runId, seq, status, sources: results, observed: observed.length, changes };
+      return {
+        runId,
+        seq,
+        status,
+        sources: results,
+        observed: observed.length,
+        changes: changes + wantMatches,
+        wantMatches,
+        discovered: discovered.map((d) => d.key),
+        catalogLookup,
+      };
     })();
+    if (result.catalogLookup) deps.requestCatalogLookup?.(result.catalogLookup);
+    return result;
   } catch (err) {
     // A bug, not a source failure: record the run as failed, then let the caller see the error.
     fail(`internal error: ${message(err)}`);

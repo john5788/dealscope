@@ -103,7 +103,7 @@ Milestone 2 work this adds: build the places list (a script that turns the Censu
 
 ## Milestone 3: Core (2026-12-13)
 
-**State:** built and tested; waiting for the user's review (build plan §3 stops here). The acceptance test, `tests/run-garmin-fenix.test.ts`, runs a "garmin fenix" search twice through the real Craigslist and Facebook parsers against synthetic fixtures (`tests/fixtures/runs/`) and checks new, missing, seen, the price drop and rise, and the change log rows.
+**State:** accepted by the user on 2026-12-14. The acceptance test, `tests/run-garmin-fenix.test.ts`, runs a "garmin fenix" search twice through the real Craigslist and Facebook parsers against synthetic fixtures (`tests/fixtures/runs/`) and checks new, missing, seen, the price drop and rise, and the change log rows.
 
 ### What exists
 - `src/domain/derive.ts`: the derived states as pure functions: latest run, new, seen, missing, unchecked, gone, current and first price, dropped this run, price drop overall, target met, and price-change and target-crossing helpers.
@@ -132,6 +132,63 @@ Milestone 2 work this adds: build the places list (a script that turns the Censu
 - The per-source summary line ("Facebook: Austin 25 mi, local only · …") is UI work: `source_results_json` records the effective settings it needs.
 - Caching the Craigslist region list in `source_reference`.
 - Deleting a search and its orphaned data (design §5.1).
+
+## Milestone 4: Catalog, classification and wants (2026-12-14)
+
+**State:** built and tested; waiting for the user's review (build plan §3 stops here). The acceptance test, `tests/catalog-acceptance.test.ts`, goes through the real eBay source (synthetic Browse API responses) and the real run executor:
+1. mining the Garmin, Sony and Canon samples gives the expected models and axes
+2. the four design-review cases classify correctly
+3. a "Fenix 8 51mm sapphire" want matches a listing found by a friend's broad "garmin" search, and the run writes the want_match row to the want owner's change log only
+
+The opt-in live run (`DEALSCOPE_LIVE=1 bun test tests/live/catalog.live.test.ts`, query in `DEALSCOPE_LIVE_CATALOG_QUERY`) was run against eBay for "garmin fenix" and "sony a7":
+- **"garmin fenix":** Fenix 6, 6 Pro, 6X, 6X Pro, 7, 7X, 8, 8 Pro, 9, 9 Pro. The Fenix 8 got sizes 43/47/51mm and `solar`; the 9 Pro got 47/51mm.
+- **"sony a7":** a7, a7 II, a7 III, a7 IV, a7C, a7C II, a7R, a7R II, a7S, a7S II. The a7 and a7 III got `body`.
+
+### What exists
+- `src/domain/normalize.ts`: title tokens (accents, units joined as `51mm`, generation markers to digits), `findPhrase` (spacing-insensitive, whole tokens only), MPN cleanup.
+- `src/domain/conditions.ts`: condition signals from titles and descriptions, with negations ("no cracks").
+- `src/domain/classify.ts`: the catalog types and `classify()`: longest alias, leftovers, MPN, axes (title, then MPN, then description), accessory and family rules.
+- `src/domain/claims.ts`: `resolveAttribute`: you > owner resolution > people > evidence-backed agents > rules; disagreement at the deciding level is disputed.
+- `src/domain/matching.ts`: the per-user `viewFor`, `scopeModels`, `matchLevel`, `generateQueries`.
+- `src/catalog/mining.ts`, `clusters.ts`: pure mining over a sample.
+- `src/db/repo/`: `catalog`, `classifications`, `claims`, `conditions`, `wants`, plus search list/update and `getUser`.
+- `src/services/`:
+  - `catalog.ts`: `applyMining`, `lookupCatalog` (eBay, or the title fallback)
+  - `catalog-admin.ts`: search, details, new models, reject/restore, merge/undo, split, report
+  - `classification.ts`: classify, reclassify stale, leftover discovery
+  - `listing-facts.ts`: facts and per-user views
+  - `wants.ts`: create from words, a model or a listing; edit; set queries; matches; `noteWantMatches`
+  - `claims.ts`: add, withdraw, owner resolve
+  - `searches.ts`: saved and scratch searches, promote, scratch to want
+- The run executor does step 6 inside the run's transaction and returns `wantMatches`, `discovered` and `catalogLookup`. It calls `deps.requestCatalogLookup` when a run is mostly unclassified.
+- Tests:
+  - fixtures: `tests/fixtures/catalog/samples.ts` (synthetic samples)
+  - helpers: `tests/helpers/ebay-catalog.ts` (serves samples as Browse API responses), `fake-source.ts` (shared with the run tests), `live-env.ts` (shared by live tests)
+
+### Decisions (written into the design; flagged for review)
+- **The live probe changed the axis rules.** Real item specifics are sparse: only about half the sample has them, size is split across "Size" and "Case Size", and display and lens appear only in titles. Mining now:
+  - counts field values from titles too, for items without specifics
+  - finds sizes and price-moving words in titles
+  - names a title word by the field it appears in elsewhere in the sample (else the word itself: `sapphire`)
+  - ignores colors, package dimensions, list fields and eBay's generic fields
+
+  The synthetic Garmin sample was reshaped to match. Design §7.2 step 4 has the rules.
+- **Model-name words:** "Pro" is part of a name only when titles put it right after the model at least 90% of the time (live data: "Pro" 100%, "Sapphire" 67%, "AMOLED" 40%) and the price moves. A model code with a digit beats a plain word in the same title, so "Sony Alpha" is no longer a model.
+- **Axis values keep their unit:** `51mm`, not `51` (design §7.2 said "becomes 51").
+- **Maturity without stored counts:** established when the model existed before this sample and this sample's support plus local classified listings reach 15. One sample therefore leaves everything provisional, and provisional models only ever give "likely". A want on a provisional model returns a `lookup` phrase to sample again (design §7.2 already said wants trigger mining).
+- **Want matches are derived, never stored;** the first `want_match` change row is the record that the user has been told.
+- **Temporary wants** match on text only (every plain word required), as likely.
+- **Owner resolution** is a claim with source `owner` (migration 0001 edited). `catalog_state` holds the catalog version. `classifications.flags_json` is `{flags, leftover, matched}`.
+- **Reclassification runs in-process,** not in a Bun Worker yet. It's fast at this scale; move it when it isn't.
+
+### Not built yet (later milestones)
+- Nothing drains the lookup suggestions yet (from runs and provisional wants): the scheduler queue is milestone 10. Until then a caller runs `lookupCatalog` directly. The operation registry wires the services in milestone 7.
+- `valid_combo` notes flagging impossible classifications, disputed listings left out of comps, and factual feedback writing claims and signals: milestone 5.
+- Scratch cleanup: milestone 10. Activity logging for merge, split and reject (the services return what undo needs): milestone 7.
+- **Mining needs tuning on more real samples** (build plan open question 8). Known oddities from the live runs:
+  - "premium" was briefly a Fenix 8 Pro axis
+  - the 7X Pro is too thin to be a model, and showed up as a "configuration" of the 7X
+  - A7R listings that don't say their generation mix 36, 42 and 61 MP bodies
 
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

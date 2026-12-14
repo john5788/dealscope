@@ -61,3 +61,66 @@ export function getSearch(db: Database, userId: number, searchId: number): Searc
     .query<SearchRow, [number, number]>("SELECT * FROM searches WHERE id = ? AND user_id = ?")
     .get(searchId, userId);
 }
+
+export function listSearches(
+  db: Database,
+  userId: number,
+  opts: { kind?: SearchKind; wantId?: number; includeArchived?: boolean } = {},
+): SearchRow[] {
+  const where = ["user_id = ?"];
+  const params: (string | number)[] = [userId];
+  if (opts.kind) {
+    where.push("kind = ?");
+    params.push(opts.kind);
+  }
+  if (opts.wantId !== undefined) {
+    where.push("want_id = ?");
+    params.push(opts.wantId);
+  }
+  if (!opts.includeArchived) where.push("archived_at IS NULL");
+  return db
+    .query<SearchRow, (string | number)[]>(
+      `SELECT * FROM searches WHERE ${where.join(" AND ")} ORDER BY id`,
+    )
+    .all(...params);
+}
+
+export interface SearchPatch {
+  kind?: SearchKind;
+  name?: string;
+  query?: string;
+  paramsJson?: string;
+  scheduleMinutes?: number | null;
+  expiresAt?: string | null;
+  archivedAt?: string | null;
+}
+
+export function updateSearch(
+  db: Database,
+  userId: number,
+  searchId: number,
+  patch: SearchPatch,
+): boolean {
+  const cols: Record<keyof SearchPatch, string> = {
+    kind: "kind",
+    name: "name",
+    query: "query",
+    paramsJson: "params_json",
+    scheduleMinutes: "schedule_minutes",
+    expiresAt: "expires_at",
+    archivedAt: "archived_at",
+  };
+  const sets: string[] = [];
+  const params: (string | number | null)[] = [];
+  for (const [k, v] of Object.entries(patch) as [keyof SearchPatch, string | number | null][]) {
+    if (v === undefined) continue;
+    sets.push(`${cols[k]} = ?`);
+    params.push(v);
+  }
+  if (sets.length === 0) return false;
+  params.push(searchId, userId);
+  return (
+    db.run(`UPDATE searches SET ${sets.join(", ")} WHERE id = ? AND user_id = ?`, params).changes >
+    0
+  );
+}

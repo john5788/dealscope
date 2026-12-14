@@ -236,6 +236,15 @@ CREATE TABLE catalog_mpns (
   axes_json TEXT    NOT NULL DEFAULT '{}'
 ) STRICT;
 
+-- One row: the catalog's version, bumped on every catalog change so classifications made against
+-- an older catalog get re-run (design §7.2 "Reclassification").
+CREATE TABLE catalog_state (
+  id         INTEGER PRIMARY KEY CHECK (id = 1),
+  version    INTEGER NOT NULL,
+  updated_at TEXT    NOT NULL
+) STRICT;
+INSERT INTO catalog_state (id, version, updated_at) VALUES (1, 1, '1970-01-01T00:00:00.000Z');
+
 CREATE TABLE catalog_samples (
   id         INTEGER PRIMARY KEY,
   query      TEXT    NOT NULL,
@@ -252,7 +261,9 @@ CREATE TABLE classifications (
   family          TEXT,
   axes_json       TEXT    NOT NULL DEFAULT '{}',
   confidence      REAL    NOT NULL,
-  flags_json      TEXT    NOT NULL DEFAULT '[]',
+  -- {"flags": [...], "leftover": [...], "matched": "..."}: doubts, plus the model-like words
+  -- after the matched alias, from which recurring unknown models are found (design §7.2).
+  flags_json      TEXT    NOT NULL DEFAULT '{}',
   catalog_version INTEGER NOT NULL,
   classified_at   TEXT    NOT NULL
 ) STRICT;
@@ -263,7 +274,9 @@ CREATE TABLE claims (
   listing_id   INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
   attr         TEXT    NOT NULL,
   value        TEXT    NOT NULL,
-  source       TEXT    NOT NULL CHECK (source IN ('rules', 'agent', 'user')),
+  -- owner: a resolution by the owner (resolve_attribute), which settles a dispute for everyone
+  -- who hasn't made their own claim.
+  source       TEXT    NOT NULL CHECK (source IN ('rules', 'agent', 'user', 'owner')),
   user_id      INTEGER REFERENCES users (id) ON DELETE SET NULL,
   evidence     TEXT,
   confidence   REAL    NOT NULL,

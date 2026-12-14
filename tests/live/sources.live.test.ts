@@ -6,48 +6,20 @@
 // not anyone's home). eBay runs only when DEALSCOPE_EBAY_CLIENT_ID and _SECRET are set, in the
 // environment or in dev-home/.env.
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { parseDotenv } from "../../src/config.ts";
 import { nearest, type SearchLocation } from "../../src/domain/location.ts";
 import { findPlaces } from "../../src/domain/places.ts";
 import { craigslist, fetchRegions } from "../../src/sources/craigslist.ts";
 import { ebay } from "../../src/sources/ebay.ts";
 import { facebook } from "../../src/sources/facebook.ts";
-import { createHttpClient } from "../../src/sources/http.ts";
 import { offerup } from "../../src/sources/offerup.ts";
 import { testSource } from "../../src/sources/test-source.ts";
-import type { SourceContext, SourceEnv } from "../../src/sources/types.ts";
-import { REPO_ROOT } from "../helpers/tmp.ts";
+import { ebayKeys, LIVE, liveCtx } from "../helpers/live-env.ts";
 
-const LIVE = process.env.DEALSCOPE_LIVE === "1";
 const QUERY = process.env.DEALSCOPE_LIVE_QUERY ?? "garmin";
 const place = findPlaces(process.env.DEALSCOPE_LIVE_LOCATION ?? "Austin, TX")[0];
 const location: SearchLocation | null = place ? { ...place, radiusMiles: 25 } : null;
 
-// eBay keys: the environment first, then dev-home/.env (live tests only; the unit tests never
-// read the developer's .env).
-function devHomeSecrets(): Record<string, string> {
-  const file = join(REPO_ROOT, "dev-home", ".env");
-  return existsSync(file) ? parseDotenv(readFileSync(file, "utf8")) : {};
-}
-const secrets = { ...devHomeSecrets(), ...process.env };
-const ebayKeys =
-  secrets.DEALSCOPE_EBAY_CLIENT_ID && secrets.DEALSCOPE_EBAY_CLIENT_SECRET
-    ? {
-        clientId: secrets.DEALSCOPE_EBAY_CLIENT_ID,
-        clientSecret: secrets.DEALSCOPE_EBAY_CLIENT_SECRET,
-        marketplaceId: "EBAY_US",
-      }
-    : undefined;
-const env: SourceEnv = {
-  facebook: { docId: process.env.DEALSCOPE_FACEBOOK_DOC_ID ?? "7111939778879383" },
-  ebay: ebayKeys,
-};
-const ctxFor = (source: string, minIntervalMs = 2000): SourceContext => ({
-  http: createHttpClient({ source, minIntervalMs }),
-  env,
-});
+const ctxFor = liveCtx;
 
 const T = 90_000;
 
