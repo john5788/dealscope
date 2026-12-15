@@ -11,6 +11,8 @@ import { getTargetPrice } from "../db/repo/marks.ts";
 import { listRuns } from "../db/repo/runs.ts";
 import { getSearch } from "../db/repo/searches.ts";
 import { isGone, latestRun, priceState, searchListingStates, targetMet } from "../domain/derive.ts";
+import { scoringText } from "../domain/query-syntax.ts";
+import { scoreListings } from "./ranking.ts";
 import { SearchNotFoundError } from "./runs.ts";
 
 export interface SearchResultListing {
@@ -34,6 +36,11 @@ export interface SearchResultListing {
   priceDropOverall: boolean;
   targetPrice: number | null;
   targetMet: boolean;
+  /** The ranking (design §11): the score, its base, and why. */
+  score: number;
+  baseScore: number;
+  reasons: string[];
+  warnings: string[];
 }
 
 export interface SearchResults {
@@ -41,7 +48,12 @@ export interface SearchResults {
   listings: SearchResultListing[];
 }
 
-export function searchResults(db: Database, userId: number, searchId: number): SearchResults {
+export function searchResults(
+  db: Database,
+  userId: number,
+  searchId: number,
+  opts: { now?: string; sort?: "score" } = {},
+): SearchResults {
   const search = getSearch(db, userId, searchId);
   if (!search) throw new SearchNotFoundError(`no search ${searchId} for this user`);
   const runs = listRuns(db, search.id);
@@ -59,7 +71,11 @@ export function searchResults(db: Database, userId: number, searchId: number): S
     isGone: (id) => isGone(listingChecks(db, id), global.get(id) ?? []),
   });
 
-  return {
+  const scores = scoreListings(db, userId, [...listings.keys()], {
+    query: scoringText(search.query),
+    now: opts.now ?? new Date().toISOString(),
+  });
+  const out: SearchResults = {
     latestRun: latest ? { id: latest.id, seq: latest.seq, status: latest.status } : null,
     listings: states.map((s) => {
       const l = listings.get(s.listingId);
@@ -80,7 +96,14 @@ export function searchResults(db: Database, userId: number, searchId: number): S
         priceDropOverall: p.dropOverall,
         targetPrice: target,
         targetMet: targetMet(target, p.current),
+        score: scores.get(s.listingId)?.value ?? 0,
+        baseScore: scores.get(s.listingId)?.base ?? 0,
+        reasons: scores.get(s.listingId)?.reasons ?? [],
+        warnings: scores.get(s.listingId)?.warnings ?? [],
       };
     }),
   };
+  if (opts.sort === "score")
+    out.listings.sort((a, b) => b.score - a.score || a.listingId - b.listingId);
+  return out;
 }

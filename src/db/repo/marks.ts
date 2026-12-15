@@ -9,26 +9,63 @@ export function setMark(
   db: Database,
   userId: number,
   listingId: number,
-  mark: { verdict?: Verdict | null; targetPrice?: number | null; by: Actor; at: string },
+  mark: {
+    verdict?: Verdict | null;
+    targetPrice?: number | null;
+    /** "Too much": records when, and the price it was at then. */
+    tooMuch?: { price: number | null } | null;
+    by: Actor;
+    at: string;
+  },
 ): void {
   db.run(
-    `INSERT INTO listing_marks (user_id, listing_id, verdict, target_price, updated_by, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?)
+    `INSERT INTO listing_marks (user_id, listing_id, verdict, target_price, price_at_verdict,
+       too_much_at, updated_by, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
      ON CONFLICT (user_id, listing_id) DO UPDATE SET
-       verdict = CASE WHEN ?7 THEN excluded.verdict ELSE verdict END,
-       target_price = CASE WHEN ?8 THEN excluded.target_price ELSE target_price END,
+       verdict = CASE WHEN ?9 THEN excluded.verdict ELSE verdict END,
+       target_price = CASE WHEN ?10 THEN excluded.target_price ELSE target_price END,
+       price_at_verdict = CASE WHEN ?11 THEN excluded.price_at_verdict ELSE price_at_verdict END,
+       too_much_at = CASE WHEN ?11 THEN excluded.too_much_at ELSE too_much_at END,
        updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
     [
       userId,
       listingId,
       mark.verdict ?? null,
       mark.targetPrice ?? null,
+      mark.tooMuch?.price ?? null,
+      mark.tooMuch ? mark.at : null,
       mark.by,
       mark.at,
       mark.verdict !== undefined ? 1 : 0,
       mark.targetPrice !== undefined ? 1 : 0,
+      mark.tooMuch !== undefined ? 1 : 0,
     ],
   );
+}
+
+export interface MarkRow {
+  verdict: Verdict | null;
+  targetPrice: number | null;
+  priceAtVerdict: number | null;
+  tooMuchAt: string | null;
+}
+
+export function getMarks(
+  db: Database,
+  userId: number,
+  listingIds: readonly number[],
+): Map<number, MarkRow> {
+  const out = new Map<number, MarkRow>();
+  const stmt = db.query<MarkRow, [number, number]>(
+    `SELECT verdict, target_price AS targetPrice, price_at_verdict AS priceAtVerdict,
+       too_much_at AS tooMuchAt FROM listing_marks WHERE user_id = ? AND listing_id = ?`,
+  );
+  for (const id of listingIds) {
+    const r = stmt.get(userId, id);
+    if (r) out.set(id, r);
+  }
+  return out;
 }
 
 export function getTargetPrice(db: Database, userId: number, listingId: number): number | null {

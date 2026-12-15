@@ -177,6 +177,15 @@ describe("match levels", () => {
     expect(level(want(), f, ME).level).toBe("match");
   });
 
+  test('a wrong-product claim (model "none") is a mismatch, for whoever\'s view it decides', () => {
+    const f = facts({ claims: [claim("model", "none", ME)] });
+    expect(level(want(), f, ME)).toEqual({
+      level: "mismatch",
+      reasons: ["said to be the wrong product"],
+    });
+    expect(viewFor(f, ME, statusOf).modelId).toBeNull();
+  });
+
   test("a listing with no model: likely at best", () => {
     expect(level(want(), facts({ modelId: null })).level).toBe("likely");
   });

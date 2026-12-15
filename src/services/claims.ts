@@ -30,6 +30,8 @@ export interface ClaimInput {
 function checkValue(db: Database, userId: number, c: ClaimInput): { attr: string; value: string } {
   const catalog = loadCatalog(db);
   if (c.attr === "model") {
+    // "none": not any catalog model ("wrong product" feedback, design §7.5).
+    if (c.value.trim().toLowerCase() === "none") return { attr: "model", value: "none" };
     const byId = /^\d+$/.test(c.value) ? resolveModelId(db, Number(c.value)) : null;
     const byKey = byId === null ? getModelByKey(db, c.value.trim().toLowerCase()) : null;
     const id = byId ?? (byKey ? resolveModelId(db, byKey.id) : null);

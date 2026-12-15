@@ -6,7 +6,7 @@ For Claude Code. This is **how to build** Dealscope. **What** Dealscope is, and 
 - **Working notes** go in `docs/claude/`: progress, decisions made while coding, things the next session needs to know. Keep this file's progress list (§2) current.
 - **Changing the design:** if building shows the design is wrong or incomplete, propose the change to the user, then update `docs/design/design.md`. Don't let code and design drift apart.
 
-Status: milestones 1 to 3 done; milestone 4 built, waiting for review. Details in `docs/claude/progress.md`.
+Status: milestones 1 to 4 done; milestone 5 built (no review stop; milestone 6 is next). Details in `docs/claude/progress.md`.
 
 ## 1. Working rules
 
@@ -29,8 +29,8 @@ Status: milestones 1 to 3 done; milestone 4 built, waiting for review. Details i
 - [x] 1. Skeleton: done 2026-12-12 (CI green on Linux, Windows and macOS; release workflow run #1 smoke-tested all six executables)
 - [x] 2. Sources: accepted 2026-12-12 (live results from all four sources, eBay included)
 - [x] 3. Core: accepted 2026-12-14
-- [ ] 4. Catalog, classification and wants: built 2026-12-14; acceptance test and the live eBay run pass; waiting for the user's review
-- [ ] 5. Comparables, market knowledge, feedback and ranking
+- [x] 4. Catalog, classification and wants: accepted 2026-12-15
+- [x] 5. Comparables, market knowledge, feedback and ranking: built 2026-12-15; acceptance test passes
 - [ ] 6. Availability and images
 - [ ] 7. Operations and API
 - [ ] 8. UI

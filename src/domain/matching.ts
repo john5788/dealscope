@@ -74,7 +74,9 @@ export function viewFor(
     userId,
   });
   attributes.model = modelAttr;
-  const claimed = modelAttr.value === null ? null : Number(modelAttr.value);
+  // "none": someone said it's the wrong product, so no catalog model at all.
+  const wrongProduct = modelAttr.value === "none";
+  const claimed = modelAttr.value === null || wrongProduct ? null : Number(modelAttr.value);
   const modelId = claimed !== null && Number.isInteger(claimed) ? resolveModel(claimed) : null;
 
   const axes: Record<string, string> = {};
@@ -101,6 +103,7 @@ export function viewFor(
     ),
   );
   flags.delete("provisional");
+  if (wrongProduct) flags.add("wrong_product");
   if (modelId !== null && modelStatus(modelId) === "provisional") flags.add("provisional");
 
   return {
@@ -162,6 +165,8 @@ export function matchLevel(
       : { level: "mismatch", reasons: ["the text doesn't match"] };
   }
   if (view.flags.includes("accessory")) return { level: "mismatch", reasons: ["an accessory"] };
+  if (view.flags.includes("wrong_product"))
+    return { level: "mismatch", reasons: ["said to be the wrong product"] };
   if (view.modelId !== null && !scope.has(view.modelId))
     return { level: "mismatch", reasons: ["a different model"] };
   if (want.textFilter && !textFilterPasses(want.textFilter, view.title, false))
@@ -189,7 +194,7 @@ export function matchLevel(
 const MAX_QUERIES = 5;
 
 /** The name as sellers write it: the display name without the brand, lowercased. */
-function sellerName(m: CatalogModel): string {
+export function sellerName(m: CatalogModel): string {
   const shown = m.displayName.trim();
   const words = shown.split(/\s+/);
   const brandWords = m.brand.split(" ").length;

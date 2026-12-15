@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ranking (design §11, §16): one test per adjustment, the reasons text, and the scenarios worth
+// keeping from the old scorer (reference notes §7.8).
+import { describe, expect, test } from "bun:test";
+import { RANKING_WEIGHTS, type RankInput, rank } from "../src/domain/ranking.ts";
+
+const base = (over: Partial<RankInput> = {}): RankInput => ({
+  query: "garmin fenix 8",
+  title: "Garmin Fenix 8 51mm",
+  price: 520,
+  shipping: null,
+  condition: "used",
+  firstPrice: 520,
+  comparable: { median: 520, low: 480, high: 560, count: 18, label: "the estimated sale price" },
+  peerPrices: [],
+  outlier: false,
+  flags: [],
+  signals: [],
+  mark: null,
+  mine: null,
+  agent: null,
+  friends: {},
+  want: null,
+  rules: [],
+  scam: [],
+  retail: null,
+  pricedToGo: null,
+  impossible: [],
+  ...over,
+});
+
+const delta = (over: Partial<RankInput>) => rank(base(over)).value - rank(base()).value;
+const reasons = (over: Partial<RankInput>) => rank(base(over)).reasons;
+
+describe("adjustments", () => {
+  const cases: [string, Partial<RankInput>, number, string][] = [
+    [
+      "price drop since first seen (scaled, up to 12)",
+      { firstPrice: 650 },
+      12,
+      "↓ $130 (20%) since first seen",
+    ],
+    ["a smaller drop", { firstPrice: 547 }, 3, "↓ $27 (5%) since first seen"],
+    [
+      "too much, target not met",
+      { mark: { verdict: null, targetPrice: 450 } },
+      -35,
+      "above your $450 target",
+    ],
+    [
+      "too much, target met",
+      { mark: { verdict: null, targetPrice: 550 } },
+      15,
+      "at or under your $550 target",
+    ],
+    ["passed", { mark: { verdict: "passed", targetPrice: null } }, -50, "you passed on it"],
+    [
+      "not interested",
+      { mine: { vote: -1, reasons: ["not_interested"] } },
+      -50,
+      "you passed on it",
+    ],
+    ["your 👍", { mine: { vote: 1, reasons: [] } }, 10, "you liked it"],
+    ["your 👎 without a reason", { mine: { vote: -1, reasons: [] } }, -40, "you gave it 👎"],
+    ["damaged (your feedback)", { mine: { vote: -1, reasons: ["damaged"] } }, -30, "damaged"],
+    ["for parts (a condition signal)", { signals: ["for_parts"] }, -30, "for parts"],
+    ["your scam flag", { mine: { vote: -1, reasons: ["scam"] } }, -60, "you flagged it as a scam"],
+    ["one friend's factual reason", { friends: { damaged: 1 } }, -5, "flagged damaged by 1 person"],
+    [
+      "friends' reasons are capped",
+      { friends: { damaged: 3, scam: 2 } },
+      -15,
+      "flagged scam by 2 people",
+    ],
+    [
+      "Claude's 👍",
+      { agent: { vote: 1, reasons: [], note: "clean 51mm" } },
+      6,
+      "Claude: clean 51mm",
+    ],
+    ["Claude's 👎", { agent: { vote: -1, reasons: [] } }, -15, "Claude gave it 👎"],
+    [
+      "Claude's factual reason, at half weight",
+      { agent: { vote: null, reasons: ["damaged"] } },
+      -15,
+      "Claude: damaged",
+    ],
+    ["want match", { want: { level: "match", reasons: [] } }, 10, "matches your want"],
+    [
+      "want likely",
+      { want: { level: "likely", reasons: ["lens unknown"] } },
+      3,
+      "likely matches your want (lens unknown)",
+    ],
+    [
+      "want mismatch",
+      { want: { level: "mismatch", reasons: ["a different model"] } },
+      -30,
+      "doesn't match your want (a different model)",
+    ],
+    [
+      "an accepted preference rule",
+      {
+        signals: ["for_parts"],
+        rules: [
+          {
+            rule: { kind: "signal", signal: "for_parts", adjust: -25 },
+            text: "You usually skip listings for parts",
+          },
+        ],
+      },
+      -55,
+      "You usually skip listings for parts",
+    ],
+    [
+      "a scam-pattern note",
+      { scam: ["matches a reported scam pattern: stock photos"] },
+      -40,
+      "matches a reported scam pattern: stock photos",
+    ],
+    ["near the retail price", { retail: 530 }, -20, "near the retail price (new is $530)"],
+    [
+      "priced to go",
+      { pricedToGo: "priced to go (under $550 these go within a day)" },
+      5,
+      "priced to go (under $550 these go within a day)",
+    ],
+    ["saved: no change", { mark: { verdict: "saved", targetPrice: null } }, 0, ""],
+  ];
+  for (const [name, over, expected, reason] of cases) {
+    test(name, () => {
+      expect(delta(over)).toBe(expected);
+      if (reason) expect(reasons(over)).toContain(reason);
+    });
+  }
+
+  test("wrong product, outside a want's view", () => {
+    expect(delta({ mine: { vote: -1, reasons: ["wrong_product"] } })).toBe(-30);
+  });
+
+  test("warnings for scams, friends and impossible combinations", () => {
+    const s = rank(
+      base({
+        mine: { vote: -1, reasons: ["scam"] },
+        friends: { damaged: 2 },
+        impossible: ["impossible combination: the 43mm doesn't come in Solar"],
+      }),
+    );
+    expect(s.warnings).toEqual([
+      "you flagged it as a scam",
+      "flagged damaged by 2 people",
+      "impossible combination: the 43mm doesn't come in Solar",
+    ]);
+  });
+
+  test("the weight set carries a version", () => {
+    expect(RANKING_WEIGHTS.version).toBe(1);
+  });
+});
+
+describe("base score", () => {
+  test("price against the comparable, with the reason", () => {
+    const s = rank(base({ price: 480 }));
+    expect(s.reasons).toContain("$40 under the estimated sale price ($520, 18 points)");
+    expect(s.base).toBeGreaterThan(rank(base()).base);
+    expect(rank(base({ price: 600 })).reasons).toContain(
+      "$80 over the estimated sale price ($520, 18 points)",
+    );
+  });
+
+  test("without comparables, against the other results, and it says so", () => {
+    const s = rank(base({ comparable: null, peerPrices: [500, 540, 560], price: 480 }));
+    expect(s.reasons).toContain("compared with the other results: no comparables yet");
+  });
+
+  test("an outlier is flagged, not rewarded", () => {
+    const cheap = rank(base({ price: 250, outlier: true }));
+    expect(cheap.warnings).toContain(
+      "far below the comparable range: possible scam or broken unit",
+    );
+    expect(cheap.base).toBeLessThan(rank(base({ price: 480 })).base);
+  });
+
+  test("no price: a low score and a warning", () => {
+    expect(rank(base({ price: null })).warnings).toContain("no price");
+  });
+});
+
+describe("scenarios from the old scorer", () => {
+  test("the cheaper of two identical listings ranks first", () => {
+    expect(rank(base({ price: 500 })).value).toBeGreaterThan(rank(base({ price: 540 })).value);
+  });
+
+  test("an accessory ranks below the real product even when much cheaper", () => {
+    const band = rank(base({ title: "Garmin Fenix 8 band", price: 30, flags: ["accessory"] }));
+    expect(band.value).toBeLessThan(rank(base({ price: 600 })).value);
+    expect(band.base).toBeLessThanOrEqual(30);
+  });
+
+  test("a lower shipped total beats a lower item price, and the reason says shipped total", () => {
+    const q = { query: "dji osmo pocket 4p", title: "DJI Osmo Pocket 4P Creator Combo" };
+    const comparable = {
+      median: 850,
+      low: 800,
+      high: 900,
+      count: 9,
+      label: "the estimated sale price",
+    };
+    const free = rank(base({ ...q, comparable, price: 825.9, shipping: 0 }));
+    const shipped = rank(base({ ...q, comparable, price: 759, shipping: 99.99 }));
+    expect(free.value).toBeGreaterThan(shipped.value);
+    expect(shipped.reasons.some((r) => r.includes("shipped total"))).toBe(true);
+  });
+
+  test("a model-number mismatch ranks below the exact model even when cheaper", () => {
+    const q = { query: "dji osmo pocket 4p" };
+    const wrong = rank(base({ ...q, title: "DJI OSMO POCKET 4 - CREATOR COMBO", price: 400 }));
+    const right = rank(base({ ...q, title: "DJI Osmo Pocket 4P Creator Combo", price: 600 }));
+    expect(wrong.value).toBeLessThan(right.value);
+    expect(wrong.reasons).toContain("a different model number");
+  });
+});

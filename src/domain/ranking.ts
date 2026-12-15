@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ranking (design §11): one pure function. A base deal score (0–100) from relevance, price
+// against comparables, condition and shipping, then adjustments from your marks, feedback,
+// friends, wants, rules and market knowledge. Every point comes with a reason.
+import {
+  type FactualReason,
+  isFactual,
+  type PreferenceRule,
+  REASON_LABELS,
+  warningTexts,
+} from "./feedback.ts";
+import type { MatchLevel } from "./matching.ts";
+import { isModelTokenMismatch, titleSimilarity } from "./text.ts";
+
+/** Starting values, to be tuned with use. The version changes whenever a weight does. */
+export const RANKING_WEIGHTS = {
+  version: 1,
+  relevance: 20,
+  relevanceWithoutQuery: 15,
+  priceNeutral: 25,
+  priceSpan: 50,
+  noPrice: 10,
+  outlierPrice: 10,
+  conditionNew: 8,
+  conditionUsed: 4,
+  freeShipping: 5,
+  accessoryPenalty: -70,
+  accessoryCap: 30,
+  modelMismatchPenalty: -65,
+  modelMismatchCap: 35,
+  priceDropMax: 12,
+  priceDropFull: 0.2,
+  tooMuch: -35,
+  targetMet: 15,
+  passed: -50,
+  thumbsUp: 10,
+  thumbsDownBare: -40,
+  wrongProduct: -30,
+  badState: -30,
+  scam: -60,
+  friendEach: -5,
+  friendCap: -15,
+  agentUp: 6,
+  agentDown: -15,
+  agentFactor: 0.5,
+  wantMatch: 10,
+  wantLikely: 3,
+  wantMismatch: -30,
+  scamPattern: -40,
+  nearRetail: -20,
+  nearRetailShare: 0.95,
+  pricedToGo: 5,
+} as const;
+
+export type RankingWeights = { [K in keyof typeof RANKING_WEIGHTS]: number };
+
+export interface FeedbackView {
+  vote: 1 | -1 | null;
+  reasons: readonly string[];
+  note?: string | null;
+}
+
+export interface RankInput {
+  /** The search's words; null in a want's view. */
+  query: string | null;
+  title: string;
+  price: number | null;
+  shipping: number | null;
+  condition: string | null;
+  firstPrice: number | null;
+  /** The comparable range in use (design §8), or null. */
+  comparable: { median: number; low: number; high: number; count: number; label: string } | null;
+  /** Other results' prices (accessories left out), for when there are no comparables. */
+  peerPrices: readonly number[];
+  outlier: boolean;
+  /** Classification flags in your view (accessory, …). */
+  flags: readonly string[];
+  /** Condition signals on the listing. */
+  signals: readonly string[];
+  mark: { verdict: "saved" | "passed" | "bought" | null; targetPrice: number | null } | null;
+  mine: FeedbackView | null;
+  agent: FeedbackView | null;
+  friends: Partial<Record<FactualReason, number>>;
+  want: { level: MatchLevel; reasons: readonly string[] } | null;
+  rules: readonly { rule: PreferenceRule; text: string }[];
+  /** Warnings from scam-pattern notes. */
+  scam: readonly string[];
+  retail: number | null;
+  pricedToGo: string | null;
+  impossible: readonly string[];
+}
+
+export interface Score {
+  value: number;
+  base: number;
+  reasons: string[];
+  warnings: string[];
+}
+
+const BAD_STATES = ["damaged", "for_parts", "bad_condition"] as const;
+const money = (n: number) => `$${Math.round(n)}`;
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+
+export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Score {
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+
+  // --- Base deal score.
+  let base = 0;
+  if (input.query) {
+    const sim = titleSimilarity(input.query, input.title);
+    base += sim * w.relevance;
+    reasons.push(
+      sim >= 0.75
+        ? "strong title match"
+        : sim >= 0.45
+          ? "reasonable title match"
+          : "weak title match",
+    );
+  } else {
+    base += w.relevanceWithoutQuery;
+  }
+
+  if (input.price === null) {
+    base += w.noPrice;
+    warnings.push("no price");
+  } else {
+    const total = input.price + (input.shipping ?? 0);
+    const what = input.shipping ? `shipped total ${money(total)} is ` : "";
+    const against = input.comparable
+      ? {
+          median: input.comparable.median,
+          text: `${input.comparable.label} (${money(input.comparable.median)}, ${input.comparable.count} points)`,
+        }
+      : input.peerPrices.length >= 2
+        ? {
+            median: [...input.peerPrices].sort((a, b) => a - b)[
+              Math.floor(input.peerPrices.length / 2)
+            ] as number,
+            text: null,
+          }
+        : null;
+    if (input.outlier) {
+      base += w.outlierPrice;
+      warnings.push("far below the comparable range: possible scam or broken unit");
+    } else if (against) {
+      const ratio = total / against.median;
+      base += clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);
+      if (against.text) {
+        const diff = against.median - total;
+        reasons.push(
+          `${what}${money(Math.abs(diff))} ${diff >= 0 ? "under" : "over"} ${against.text}`,
+        );
+      } else {
+        reasons.push("compared with the other results: no comparables yet");
+      }
+    } else {
+      base += w.priceNeutral;
+      reasons.push("no comparables yet");
+    }
+  }
+
+  const cond = input.condition ?? "";
+  if (cond === "new" || cond === "open_box" || cond === "refurbished") base += w.conditionNew;
+  else if (cond === "used") base += w.conditionUsed;
+  if (input.shipping === 0) {
+    base += w.freeShipping;
+    reasons.push("free shipping");
+  }
+  if (input.flags.includes("accessory")) {
+    base = Math.min(base + w.accessoryPenalty, w.accessoryCap);
+    reasons.push("an accessory");
+  }
+  if (input.query && isModelTokenMismatch(input.query, input.title)) {
+    base = Math.min(base + w.modelMismatchPenalty, w.modelMismatchCap);
+    reasons.push("a different model number");
+  }
+  base = clamp(base, 0, 100);
+
+  // --- Adjustments.
+  let adj = 0;
+  const add = (n: number, reason: string) => {
+    adj += n;
+    reasons.push(reason);
+  };
+
+  if (input.price !== null && input.firstPrice !== null && input.price < input.firstPrice) {
+    const drop = input.firstPrice - input.price;
+    const pct = drop / input.firstPrice;
+    add(
+      Math.round(w.priceDropMax * Math.min(1, pct / w.priceDropFull)),
+      `↓ ${money(drop)} (${Math.round(pct * 100)}%) since first seen`,
+    );
+  }
+
+  const mine = input.mine;
+  const mineReasons = mine?.reasons ?? [];
+  const target = input.mark?.targetPrice ?? null;
+  if (target !== null && input.price !== null) {
+    if (input.price <= target) add(w.targetMet, `at or under your ${money(target)} target`);
+    else add(w.tooMuch, `above your ${money(target)} target`);
+  } else if (mineReasons.includes("too_expensive")) {
+    add(w.tooMuch, "you said it's too expensive");
+  }
+  if (input.mark?.verdict === "passed" || mineReasons.includes("not_interested"))
+    add(w.passed, "you passed on it");
+  if (mine?.vote === 1) add(w.thumbsUp, "you liked it");
+  if (mine?.vote === -1 && mineReasons.length === 0) add(w.thumbsDownBare, "you gave it 👎");
+  if (mineReasons.includes("wrong_product") && !input.want)
+    add(w.wrongProduct, "you said it's the wrong product");
+
+  // Damaged, for parts or bad condition: from your feedback or a condition signal, counted once.
+  for (const s of BAD_STATES) {
+    if (mineReasons.includes(s) || input.signals.includes(s)) add(w.badState, REASON_LABELS[s]);
+  }
+  if (mineReasons.includes("scam")) {
+    add(w.scam, "you flagged it as a scam");
+    warnings.push("you flagged it as a scam");
+  }
+
+  const friendCount = Object.values(input.friends).reduce((a, n) => a + (n ?? 0), 0);
+  if (friendCount > 0) {
+    adj += Math.max(w.friendCap, w.friendEach * friendCount);
+    const texts = warningTexts(input.friends);
+    reasons.push(...texts);
+    warnings.push(...texts);
+  }
+
+  // Claude's feedback: like yours, at half weight, attributed.
+  const agent = input.agent;
+  if (agent) {
+    const said = agent.note ? `Claude: ${agent.note}` : null;
+    if (agent.vote === 1) add(w.agentUp, said ?? "Claude liked it");
+    if (agent.vote === -1) add(w.agentDown, said ?? "Claude gave it 👎");
+    for (const r of agent.reasons) {
+      if (!isFactual(r)) continue;
+      if ((BAD_STATES as readonly string[]).includes(r))
+        add(w.badState * w.agentFactor, `Claude: ${REASON_LABELS[r]}`);
+      if (r === "scam") {
+        add(w.scam * w.agentFactor, "Claude: looks like a scam");
+        warnings.push("Claude: looks like a scam");
+      }
+    }
+  }
+
+  if (input.want) {
+    const why = input.want.reasons.length ? ` (${input.want.reasons.join(", ")})` : "";
+    if (input.want.level === "match") add(w.wantMatch, `matches your want${why}`);
+    else if (input.want.level === "likely") add(w.wantLikely, `likely matches your want${why}`);
+    else add(w.wantMismatch, `doesn't match your want${why}`);
+  }
+
+  for (const { rule, text } of input.rules) {
+    const hit =
+      rule.kind === "signal"
+        ? input.signals.includes(rule.signal)
+        : input.flags.includes(rule.flag);
+    if (hit) add(rule.adjust, text);
+  }
+
+  if (input.scam.length) {
+    add(w.scamPattern, input.scam[0] as string);
+    warnings.push(...input.scam);
+  }
+  if (
+    input.retail !== null &&
+    input.price !== null &&
+    input.price >= w.nearRetailShare * input.retail
+  ) {
+    add(w.nearRetail, `near the retail price (new is ${money(input.retail)})`);
+  }
+  if (input.pricedToGo) add(w.pricedToGo, input.pricedToGo);
+  warnings.push(...input.impossible);
+
+  return { value: Math.round(base + adj), base: Math.round(base), reasons, warnings };
+}

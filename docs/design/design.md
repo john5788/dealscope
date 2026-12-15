@@ -392,6 +392,9 @@ condition_signals(listing_id FK, signal TEXT,          -- for_parts | damaged | 
 market_observations(id PK, reported_by FK, kind TEXT,  -- sold | offer_accepted | retail | asking_elsewhere | trade_in | bound | velocity | supply | event | regional
                     model_id NULL FK, scope TEXT, constraints_json TEXT, listing_id NULL FK,
                     price REAL NULL, price_low REAL NULL, price_high REAL NULL, count INT NULL,
+                    -- price: a sale, retail, trade-in, or the accepted price of an offer
+                    -- price_low / price_high: a bound; price_high is also the asking price behind an
+                    --   accepted offer, and the ceiling of a "these go fast under $X" velocity report
                     condition TEXT NULL, period_start NULL, period_end NULL, expires_at NULL,
                     source_label TEXT, evidence TEXT, confidence REAL,
                     visibility TEXT,                   -- shared | private
@@ -417,6 +420,7 @@ notes(id PK, user_id FK, listing_id FK, author TEXT, topic TEXT,  -- topic: gene
       body TEXT, created_at)   -- author: user | agent
 preferences(user_id PK FK, body TEXT, updated_at, updated_by TEXT)
 preference_suggestions(id PK, user_id FK, body TEXT, rationale TEXT, status TEXT,  -- pending | accepted | dismissed
+                       rule_json TEXT NULL,       -- the explicit ranking rule it proposes, applied only once accepted
                        created_at, resolved_at)
 comparisons(id PK, user_id FK, name, created_at) + comparison_items(comparison_id, listing_id, note)
 
@@ -687,9 +691,11 @@ Every listing has one feedback action per person: 👍 or 👎, plus optional re
 | looks like a scam | a warning on the listing |
 | already sold | triggers an immediate availability check |
 
+**How it's recorded.** New feedback replaces your previous feedback on that listing, along with what it wrote to the shared facts; clearing it removes both. "Wrong product" is a model claim of `none` (or of the right model, if you name it), which makes the listing a mismatch for wants. Claude's factual reasons need a note saying what shows it ("photo 3 shows a cracked bezel").
+
 **Sharing between friends:** your own feedback always wins in your view. Friends' factual reasons appear as visible warnings ("flagged damaged by 2 people") and nudge the score slightly (§11). They never hide a listing.
 
-**Learning, but only with your approval.** When your feedback shows a pattern (you keep thumbs-downing "for parts", accessories, or listings more than 30 miles away), Claude proposes a preference with `suggest_preference`. Once you accept it, it becomes an **explicit, visible ranking rule** ("you usually skip 'for parts'"), never a hidden weight.
+**Learning, but only with your approval.** When your feedback shows a pattern (you keep thumbs-downing "for parts", accessories, or listings more than 30 miles away), Claude proposes a preference with `suggest_preference`. Once you accept it, it becomes an **explicit, visible ranking rule** ("you usually skip 'for parts'"), never a hidden weight. A pattern is 3 or more 👎 on listings with the same condition signal or the accessory flag; the rule it proposes is −25 for them. A suggestion that was made once, whatever became of it, isn't proposed again. (Distance patterns wait until listings carry coordinates.)
 
 ### 7.6 Condition signals
 
@@ -773,11 +779,16 @@ People know things about the market that no API provides. Dealscope records them
 
 "Relists the same item weekly", "looks like a dealer", "no-showed me". These are about private individuals, so they stay **personal notes attached to the listing**. They're never shared with friends and never built into a profile of a person.
 
+**Structured parts that rules act on** (everything else is text for people and Claude):
+- `valid_combo`: `{"axis": "display type", "excluded": "solar", "when": {"size": "43mm"}}` flags a listing whose axes match.
+- `scam_pattern`: any of `{"price_below": 250, "sources": ["facebook"], "words": ["stock photo"]}`; every criterion given must match, and a note with none matches nothing.
+- `issue`: an optional `{"question": "Any bubbling under the screen?"}`; otherwise the note itself becomes "Ask about: …".
+
 **Rules for every observation and note:**
 - **Provenance:** who reported it, the source label ("eBay sold, screenshot", "Mercari", "Sam's purchase"), the evidence text, and when.
 - **Confidence:** lower for an offhand statement than for 14 sales read from a screenshot.
 - **Scope:** a catalog model plus constraints, a series or family, or a single listing.
-- **Ageing:** price and market observations lose weight over time (half weight after 60 days by default) and drop out of calculations once stale. Events expire after their window. Model notes don't expire but can be retired.
+- **Ageing:** price and market observations lose weight over time (half weight after 60 days by default) and drop out of calculations once stale (after 240 days, four half-lives). A sale's age counts from the end of its period, if it has one. Events expire after their window. Model notes don't expire but can be retired.
 - **Sharing:** groups 1–3 are shared by default and labeled "reported by Sam"; any single item can be marked private. Group 4 is always private.
 - **Editing:** whoever reported it, or the owner, can edit or delete it. Everything goes through the activity log with undo.
 - **Claude never invents figures or facts,** and asks when a model, size or condition is ambiguous.
@@ -797,7 +808,7 @@ Comparables are computed for **a model plus a set of constraints**, the same fil
 | `bounds` | `retail` (ceiling), `trade_in` (floor), reported low and high bounds | As reported |
 | `ebay_sold` | Marketplace Insights | **Treated as unavailable.** It's limited release and partner-only, and as a Restricted API it couldn't be passed to Claude anyway. The slot stays behind a capability check. |
 
-Ranking uses the strongest source with enough data for that model and constraints (5 points by default) and says which one it used.
+Ranking uses the strongest source with enough data for that model and constraints (5 points by default) and says which one it used. At each level (the variant first, then broader), local sales, reported sales and the estimate are tried in that order. A local sale counts 1.5 when its price dropped first or someone said it sold, and a "Bought it" price counts 2. Private purchases and observations count only for whoever recorded them.
 
 **Each full set of axis values is a distinct product variant.** Fenix 8 · 51mm · AMOLED · sapphire is its own product, with its own comparables; it isn't the 51mm plus a sapphire add-on. Dealscope doesn't store or apply "price effects" between variants.
 
@@ -806,9 +817,11 @@ Ranking uses the strongest source with enough data for that model and constraint
 ### 8.2 The estimated sale price
 
 Real sales are too sparse at first, but asking prices are plentiful. The estimate:
-1. **Uses the lower part of the asking range,** roughly the 25th–40th percentile of current eBay asking prices after clean-up (right model and axes, no accessories, no "for parts"). Well-priced items sell, so active listings lean toward the overpriced ones.
-2. **Weights fresh listings more heavily,** using each listing's creation date. Listings up for months are likely overpriced.
-3. **Applies one calibration factor for the whole instance,** learned from every model with real sales (`local_sold` and `reported_sold`) compared against live asking prices for the same model, for example "used sales land at about 87% of the asking median". A few dozen points across all categories is enough. It's split by category once there's enough data. Reported eBay sales from screenshots are especially useful for calibration.
+1. **Uses the lower part of the asking range,** roughly the 25th–40th percentile of current eBay asking prices after clean-up (right model and axes, no accessories, no "for parts"). Well-priced items sell, so active listings lean toward the overpriced ones. The estimate is the 32nd percentile, with a range from the 25th percentile to the median.
+2. **Weights fresh listings more heavily,** using each listing's creation date: full weight up to 30 days, then half weight every further 30 days. Listings up for months are likely overpriced.
+3. **Applies one calibration factor for the whole instance,** learned from every model with real sales (`local_sold` and `reported_sold`) compared against live asking prices for the same model, for example "used sales land at about 87% of the asking median". A few dozen points across all categories is enough. It's split by category once a category has 20 sales (the eBay category most of the model's asking listings are in). Reported eBay sales from screenshots are especially useful for calibration.
+   - It's re-learned whenever a sale, an accepted offer or a purchase is recorded, from the models that have both shared sales and fresh asking prices: the sales-weighted median of sold ÷ asking. With no such model at the moment, the old factor stands. Private data never calibrates the instance.
+   - **Before any sales,** the factor is 1 and the estimate says "uncalibrated", at low confidence. No discount is invented.
 4. **Respects bounds:** never above the retail ceiling, and widened to include reported lows.
 5. **Shows a range with a confidence level,** for example "est. sale price ~$520 (range $490–560; 18 eBay asking prices, calibration from 34 sales)". Never a single unqualified number.
 
@@ -816,13 +829,13 @@ Only the calibration factor and the non-eBay inputs are stored. eBay asking pric
 
 ### 8.3 Suggested offers
 
-From the typical gap between asking and accepted prices (`offer_accepted` observations, and local listings whose price dropped before they disappeared), plus the comparable range, Dealscope suggests an opening offer. For example: "listed at $560; these usually go about 12% under asking, and sold around $520: offer about $495". It's shown in the drawer, returned by `get_listing`, and used by Claude.
+From the typical gap between asking and accepted prices (`offer_accepted` observations, and local listings whose price dropped before they disappeared), plus the comparable range, Dealscope suggests an opening offer: the asking price less the usual gap, no higher than the comparable, rounded to $5. The gap is the median of at least 3 examples; until then it's a stated default of 10%. A want's suggested offer is the same calculation for a typically priced listing (the asking median). For example: "listed at $560; these usually go about 12% under asking, and sold around $520: offer about $495". It's shown in the drawer, returned by `get_listing`, and used by Claude.
 
 ### 8.4 Rules
 
 - Comps are classified with the same pipeline as listings. A 47mm doesn't pollute 51mm comps, and a kit doesn't pollute body-only comps.
 - **Excluded:** accessories; for parts, damaged or scam-flagged listings; disputed listings; listings whose constrained axes are unknown; and stale observations.
-- **Outliers stand out.** Far below the range is flagged as a possible scam or broken unit, unless a reported low bound covers it.
+- **Outliers stand out.** Far below the range (under 70% of its low end) is flagged as a possible scam or broken unit, unless a reported low bound covers it.
 
 ## 9. Operations and MCP parity
 
@@ -971,7 +984,7 @@ The MCP server's instructions text should tell the agent to:
 
 ## 11. Ranking
 
-Ranking is one pure function, `rank(listing, observations, classification, condition_signals, comps, marks, feedback, friend_warnings, want_match, context) -> Score(value, base, reasons[])`. It has no I/O, takes its weights from config, and the weight set carries a version.
+Ranking is one pure function, `rank(listing, observations, classification, condition_signals, comps, marks, feedback, friend_warnings, want_match, context) -> Score(value, base, reasons[], warnings[])`. It has no I/O, takes its weights as an argument (the default set lives with it, carries a version, and becomes owner-editable through config with the operations), and returns warnings separately from reasons.
 
 **Base deal score, 0–100:**
 - relevance to the query (title similarity, model-token match)
@@ -990,7 +1003,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 | Passed / not interested | −50 |
 | Your 👍 | +10 |
 | Your 👎 without a reason | −40 |
-| Your "wrong product" | becomes a mismatch for your wants |
+| Your "wrong product" | becomes a mismatch for your wants; −30 outside a want's view |
 | Damaged, for parts or bad condition (your feedback, or a condition signal) | −30 |
 | Your "scam" | −60, plus a warning |
 | Each friend's factual reason | −5, capped at −15, plus a warning ("flagged damaged by 2 people") |

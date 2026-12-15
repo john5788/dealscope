@@ -424,6 +424,9 @@ CREATE TABLE preference_suggestions (
   user_id     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   body        TEXT    NOT NULL,
   rationale   TEXT,
+  -- The explicit ranking rule it proposes, e.g. {"kind":"signal","signal":"for_parts","adjust":-25}.
+  -- Once accepted, it applies to ranking as stated (design §7.5, §11); never silently.
+  rule_json   TEXT,
   status      TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'dismissed')),
   created_at  TEXT    NOT NULL,
   resolved_at TEXT

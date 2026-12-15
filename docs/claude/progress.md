@@ -135,7 +135,7 @@ Milestone 2 work this adds: build the places list (a script that turns the Censu
 
 ## Milestone 4: Catalog, classification and wants (2026-12-14)
 
-**State:** built and tested; waiting for the user's review (build plan §3 stops here). The acceptance test, `tests/catalog-acceptance.test.ts`, goes through the real eBay source (synthetic Browse API responses) and the real run executor:
+**State:** accepted by the user on 2026-12-15. The acceptance test, `tests/catalog-acceptance.test.ts`, goes through the real eBay source (synthetic Browse API responses) and the real run executor:
 1. mining the Garmin, Sony and Canon samples gives the expected models and axes
 2. the four design-review cases classify correctly
 3. a "Fenix 8 51mm sapphire" want matches a listing found by a friend's broad "garmin" search, and the run writes the want_match row to the want owner's change log only
@@ -189,6 +189,50 @@ The opt-in live run (`DEALSCOPE_LIVE=1 bun test tests/live/catalog.live.test.ts`
   - "premium" was briefly a Fenix 8 Pro axis
   - the 7X Pro is too thin to be a model, and showed up as a "configuration" of the 7X
   - A7R listings that don't say their generation mix 36, 42 and 61 MP bodies
+
+## Milestone 5: Comparables, market knowledge, feedback and ranking (2026-12-15)
+
+**State:** built and tested. Build plan §3 has no review stop here, so the next milestone is 6. The acceptance test, `tests/pricing-acceptance.test.ts`:
+- creates a "Fenix 8 51mm sapphire" want
+- fetches eBay asking prices through the real eBay source (fake HTTP), giving an uncalibrated estimate as the range
+- records a pasted list of six sold prices as observations
+
+After that, the want's range comes from reported sales (median $543), the suggested offer changes, and the calibration factor becomes 0.854 (sold median ÷ asking median, 6 sales).
+
+### What exists
+- `src/domain/`
+  - `estimate.ts`: ageing, weighted quantiles, `chooseRange` (sources in order, fallback by dropping constraints, notes and confidence), asking summaries, the estimate, calibration, offer gap and suggested offers, outliers
+  - `market.ts`: observation and note types, visibility, liveness, bounds, timing advice, "priced to go", valid_combo, scam patterns, seller questions
+  - `feedback.ts`: reasons, friend warnings, feedback patterns and preference rules
+  - `ranking.ts`: `rank()` with `RANKING_WEIGHTS` (version 1)
+- `src/db/repo/`: `feedback`, `market` (observations, model notes, purchases), `notes`, `preferences` (note and suggestions), `comps` (eBay summary cache and calibration); marks now record "too much".
+- `src/services/`
+  - `feedback.ts`: give, clear, with side effects
+  - `market.ts`: observations, notes, purchases, listing notes; recalibrates on new sales
+  - `comps.ts`: `comparables`, `refreshAsking`, `recalibrate`, `listingPricing`, `wantPricing`
+  - `ranking.ts`: `scoreListings`
+  - `preferences.ts`: note, suggest, resolve, feedback patterns
+  - also `searchResults` (score, reasons, warnings; `sort: "score"`) and `wantResults`
+- eBay asking comps now carry the category id (for calibration by category).
+
+### Decisions (written into the design)
+- **Uncalibrated estimates use a factor of 1, labeled "uncalibrated" at low confidence,** rather than an invented discount. Calibration is re-learned on every new sale, accepted offer or purchase, from shared data only, and needs fresh (6-hour) asking summaries for the same models.
+- **Estimate numbers:**
+  - the 32nd percentile of freshness-weighted asking prices, with a range from the 25th percentile to the median
+  - stale after 240 days
+  - outlier under 70% of the range's low end
+  - default offer gap 10% until there are 3 examples
+- **"Wrong product"** is a model claim of `none`, a mismatch for wants. It follows the claims rules, so a friend's "wrong product" is the shared value for people without their own claim.
+- **Claude's factual feedback needs a note;** it counts at half weight in ranking.
+- **Accepted preference suggestions carry a rule** (`preference_suggestions.rule_json`, migration 0001 edited) and apply as their own visible reason. Feedback patterns: 3 or more 👎 on a condition signal or on accessories propose a −25 rule.
+- **Observation fields:** `offer_accepted` uses `price` (accepted) and `price_high` (asking); a velocity report's ceiling is `price_high`.
+- **Ranking weights** live in `domain/ranking.ts` and are passed in; owner-editable config comes with the operations (milestone 7).
+
+### Not built yet
+- Running the availability check that "already sold" feedback asks for (`giveFeedback` returns `checkAvailability`), and confirmed-gone listings feeding comparables after each run's availability pass: milestone 6.
+- When asking prices get refreshed (on a want's run, or `get_comparables`): the operations (milestone 7) and the scheduler (milestone 10) call `refreshAsking`. Expired summaries are purged with `purgeExpiredAsking`; the daily job is milestone 10.
+- Distance-based feedback patterns ("more than 30 miles away"): listings don't carry coordinates.
+- `value_factor` and `identify` notes are stored and listed, but nothing computes with them yet. Claude reads them.
 
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

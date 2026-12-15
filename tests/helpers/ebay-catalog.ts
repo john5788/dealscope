@@ -73,3 +73,34 @@ export function ebayCatalogRoute(samples: Record<string, Sample>) {
     return undefined;
   };
 }
+
+/** A fake-http route answering eBay searches with these asking listings (for comps). */
+export function ebayAskingRoute(
+  items: readonly { title: string; price: number; ageDays?: number; condition?: string }[],
+  now: string,
+) {
+  return (req: HttpRequest): FakeReply | undefined => {
+    if (req.url === "https://api.ebay.com/identity/v1/oauth2/token")
+      return { body: fixture("ebay", "token.json") };
+    if (!req.url.startsWith("https://api.ebay.com/buy/browse/v1/item_summary/search"))
+      return undefined;
+    return {
+      body: JSON.stringify({
+        total: items.length,
+        offset: 0,
+        limit: 200,
+        itemSummaries: items.map((it, i) => ({
+          itemId: `v1|9${String(i).padStart(8, "0")}|0`,
+          title: it.title,
+          price: { value: it.price.toFixed(2), currency: "USD" },
+          conditionId: CONDITION_IDS[it.condition ?? "used"] ?? "3000",
+          categories: [{ categoryId: "178893" }],
+          itemCreationDate: new Date(
+            Date.parse(now) - (it.ageDays ?? 3) * 86_400_000,
+          ).toISOString(),
+          itemWebUrl: `https://www.ebay.com/itm/9${i}`,
+        })),
+      }),
+    };
+  };
+}

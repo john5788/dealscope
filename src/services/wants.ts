@@ -31,6 +31,7 @@ import { titleTokens } from "../domain/normalize.ts";
 import { parseQuery } from "../domain/query-syntax.ts";
 import { type SearchParams, SearchParamsSchema } from "../domain/source-settings.ts";
 import { viewsFor } from "./listing-facts.ts";
+import { scoreListings } from "./ranking.ts";
 
 /** A want request the caller can fix; the message says how. */
 export class WantError extends Error {}
@@ -343,6 +344,43 @@ export function wantMatches(db: Database, userId: number, wantId: number): WantM
   return out
     .filter((m) => m.level !== "mismatch" || own.has(m.listingId))
     .sort((a, b) => order[a.level] - order[b.level] || a.listingId - b.listingId);
+}
+
+export interface WantResult extends WantMatch {
+  score: number;
+  reasons: string[];
+  warnings: string[];
+}
+
+/** The want's matches, ranked in its own view (design §11: want level counts here), matches first. */
+export function wantResults(
+  db: Database,
+  userId: number,
+  wantId: number,
+  now: string,
+): WantResult[] {
+  const matches = wantMatches(db, userId, wantId);
+  const levels = new Map(matches.map((m) => [m.listingId, { level: m.level, reasons: m.reasons }]));
+  const scores = scoreListings(
+    db,
+    userId,
+    matches.map((m) => m.listingId),
+    { query: null, wantLevels: levels, now },
+  );
+  const order: Record<MatchLevel, number> = { match: 0, likely: 1, mismatch: 2 };
+  return matches
+    .map((m) => {
+      const s = scores.get(m.listingId);
+      return {
+        ...m,
+        score: s?.value ?? 0,
+        reasons: s?.reasons ?? m.reasons,
+        warnings: s?.warnings ?? [],
+      };
+    })
+    .sort(
+      (a, b) => order[a.level] - order[b.level] || b.score - a.score || a.listingId - b.listingId,
+    );
 }
 
 /**

@@ -298,7 +298,7 @@ describe("details, availability, comps and catalog samples", () => {
     expect(await check("{}", 404)).toBe("gone");
   });
 
-  test("comps: asking prices only (price, shipping, condition, age), nothing that identifies a seller", async () => {
+  test("comps: asking prices only (price, shipping, condition, age, category), nothing that identifies a seller", async () => {
     const { http, requests } = api();
     const comps = await ebay.comps(
       { text: "garmin fenix 8", condition: "used", limit: 200 },
@@ -311,6 +311,7 @@ describe("details, availability, comps and catalog samples", () => {
         shipping: 12.5,
         condition: "used",
         listedAt: "2026-12-01T10:00:00.000Z",
+        categoryId: "178893",
       },
       {
         title: "Garmin Fenix 8 47mm",
@@ -318,6 +319,7 @@ describe("details, availability, comps and catalog samples", () => {
         shipping: 0,
         condition: "refurbished",
         listedAt: null,
+        categoryId: null,
       },
     ]);
     expect(searchUrl(requests).searchParams.get("filter")).toContain("buyingOptions:{FIXED_PRICE}");

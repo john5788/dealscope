@@ -337,6 +337,7 @@ export interface AskingComp {
   shipping: number | null;
   condition: ListingCondition;
   listedAt: string | null;
+  categoryId: string | null;
 }
 
 export interface CatalogItem {
@@ -468,6 +469,9 @@ export const ebay: EbaySource = {
         shipping: shippingOf(item),
         condition: conditionFrom(item.conditionId, item.condition),
         listedAt: str(item.itemCreationDate) ?? null,
+        categoryId:
+          str(obj(Array.isArray(item.categories) ? item.categories[0] : undefined)?.categoryId) ??
+          null,
       });
     }
     return out;
