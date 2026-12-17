@@ -28,6 +28,8 @@ export interface SearchResultListing {
   missing: boolean;
   gone: boolean;
   unchecked: boolean;
+  /** Missing from the latest run, but a check since then found its page still up (design §5.2). */
+  stillUp: boolean;
   firstSeq: number;
   lastSeq: number;
   currentPrice: number | null;
@@ -82,8 +84,17 @@ export function searchResults(
       if (!l) throw new Error(`listing ${s.listingId} vanished`);
       const p = priceState(global.get(s.listingId) ?? [], latest?.id);
       const target = getTargetPrice(db, userId, s.listingId);
+      const lastRun = Math.max(
+        ...observations.filter((o) => o.listingId === s.listingId).map((o) => o.runId),
+      );
+      const newest = listingChecks(db, s.listingId)
+        .filter((c) => c.result !== "unknown")
+        .at(-1);
+      const stillUp =
+        s.missing && newest?.result === "live" && (newest.afterRunId ?? -1) >= lastRun;
       return {
         ...s,
+        stillUp,
         source: l.source,
         sourceListingId: l.source_listing_id,
         title: l.title,

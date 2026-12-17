@@ -188,7 +188,9 @@ The code is the same in both modes. Only settings differ.
   - only hosts on an allowlist
   - https only
   - no redirects
-  - an 8 MB size cap
+  - an 8 MB size cap, and a 10 s timeout
+  - cached in `data/images/` under SHA-256 of host and path (ignoring the query string, because Facebook re-signs the same photo on every search); a failed fetch leaves nothing behind
+  - the allowed hosts: `.fbcdn.net` (any subdomain), `images.craigslist.org`, `images.offerup.com`, `i.ebayimg.com`
 
 **When exposed (any non-loopback listen address):**
 - **Web UI sign-in:** each person has a username and password, stored as an argon2id hash (`Bun.password`). The owner account is created on first run.
@@ -470,6 +472,7 @@ Each state should be one SQL query, view or pure function, with tests.
 | **seen** | the listing has an observation in the latest run |
 | **missing** | observed in an earlier run of this search, not in the latest one, its source completed in the latest run, and not confirmed gone |
 | **unchecked** | observed earlier, not in the latest run, because its source didn't complete there (an error, a block, turned off or not set up). Absence proves nothing, so it isn't missing. |
+| **still up** | missing, and the newest conclusive check is `live` and was made after its last observation in this search: the page is still there, it just wasn't in the latest results |
 | **gone** | the newest conclusive check (`live` or `gone`) is `gone`, and no observation came after that check. "After" means from a run with a higher id than the check's `after_run_id`. An `unknown` result changes nothing either way. |
 | **current price** | the price in the listing's newest observation, across all searches |
 | **dropped this run** | its price in the latest run is below its price in the previous observation |
@@ -1036,15 +1039,16 @@ Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since firs
   4. Normalize and dedupe within the run, by (source, listing id) only. Filter titles with the operators, and prices with the search's range (also sent to sources that take it; a listing with no price is kept). Count what each filter dropped.
   5. Upsert listings and insert observations.
   6. Classify the run's listings against the catalog and extract condition signals; create provisional models from recurring leftovers (§7.2); suggest a catalog lookup for the query's words when at least 10 listings came back and half match no model. Want matches are recalculated for every active want that could include those listings, and new ones are written last in step 8.
-  7. **Availability pass:** take up to 10 of this search's *missing* listings, oldest-seen first, and check them with sources that can. Listings confirmed gone feed `local_sold` comparables and the calibration factor.
+  7. **Availability pass:** take up to 10 of this search's *missing* listings, oldest-seen first (skipping hidden and already-gone ones), and check them with sources that can, are on and are set up. Listings confirmed gone feed `local_sold` comparables and the calibration factor (which is re-learned). It runs right after the run's transaction, because checks go to the network, so its `gone` rows follow the run's other changes. "Already sold" feedback checks that listing at once.
   8. Write `changes` rows: new, price drop or rise, target met, want match, gone, back.
   9. Finish the run with its status and per-source results. Steps 5, 6, 8 and 9 are one transaction, so a run's observations appear only with its final status.
 - **Run status:** `failed` if no source returned a page (the run then writes nothing, and the previous good run stays the latest); `partial` if any source hit an error or a block; otherwise `ok`. A source that is turned off or not set up (no location, no regions, no eBay keys) is reported in the run's results but doesn't make the run partial, and doesn't touch source health.
 - Runs left `running` when the process stops are marked `failed` at the next startup.
 - Manual runs (UI, agent) go through the same queue and return when the run finishes, or return the run id if they're async.
 - **Scratch cleanup:** daily, delete expired scratch searches and their orphaned data.
-- **Image pre-warm:** after a run, fetch thumbnails for new listings in the background, to beat Facebook's link expiry.
-- **Image pruning:** at startup and daily. Delete images not shown in N days (default 30), and keep images for listings that have marks, notes, feedback or comparisons, or that match a want.
+- **Image pre-warm:** after a run, fetch thumbnails for new listings in the background, one at a time, to beat Facebook's link expiry.
+- **Image pruning:** at startup and daily. Delete images not shown in N days (default 30): serving a cached photo updates its file time, which records when it was last shown. Keep images for listings that have marks, notes, feedback or comparisons, or that match a want, at any age. Photos of listings that no longer exist go; leftover `.part` files older than an hour go; files that aren't the cache's are left alone.
+- **eBay summaries:** expired asking-price summaries are deleted at startup and hourly (§7.7).
 
 ## 13. Web UI
 

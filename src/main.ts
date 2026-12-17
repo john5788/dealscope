@@ -6,8 +6,10 @@ import { createApp } from "./app.ts";
 import { assertSafeListenAddress, ConfigError, loadConfig } from "./config.ts";
 import { openDatabase } from "./db/connection.ts";
 import { MigrationError, migrate } from "./db/migrate.ts";
+import { purgeExpiredAsking } from "./db/repo/comps.ts";
 import { Home, resolveHomeLocation } from "./home.ts";
 import { createLogger, rotateLogs } from "./log.ts";
+import { createImageCache } from "./services/images.ts";
 import { ensureOwner, recoverInterruptedRuns } from "./services/setup.ts";
 import { COMMIT, COMPILED, SOURCE_URL, VERSION } from "./version.ts";
 
@@ -69,11 +71,32 @@ function main(argv: string[]): number | undefined {
     const interrupted = recoverInterruptedRuns(db);
     if (interrupted) log.warn("marked interrupted runs as failed", { runs: interrupted });
 
+    // Images: pruned at startup and daily (design §12).
+    const images = createImageCache({ dir: home.imagesDir });
+    const prune = () =>
+      images
+        .prune(db)
+        .then((removed) => removed && log.info("pruned cached images", { removed }))
+        .catch((err: unknown) => log.warn("image pruning failed", { error: String(err) }));
+    void prune();
+    setInterval(prune, 24 * 3600 * 1000).unref();
+    // eBay asking-price summaries may not be kept past 6 hours (design §7.7).
+    const purgeAsking = () => {
+      try {
+        purgeExpiredAsking(db, new Date().toISOString());
+      } catch (err) {
+        log.warn("purging expired eBay summaries failed", { error: String(err) });
+      }
+    };
+    purgeAsking();
+    setInterval(purgeAsking, 3600 * 1000).unref();
+
     const app = createApp({
       version: VERSION,
       commit: COMMIT,
       sourceUrl: SOURCE_URL,
       trustedHosts: instance.server.trusted_hosts,
+      images,
     });
     const server = Bun.serve({
       hostname: instance.server.host,

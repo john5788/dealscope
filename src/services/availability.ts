@@ -1,17 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Recording availability checks (design §5.2, §12). The availability pass after each run arrives
-// with milestone 6; this is the part the derived states and the change log depend on.
+// Availability (design §5.2, §12): recording checks, the pass after each run, and checking one
+// listing on demand. A check that fails is "unknown", never "gone".
 import type { Database } from "bun:sqlite";
 import { insertChange } from "../db/repo/changes.ts";
 import {
+  getListings,
   insertCheck,
   listingChecks,
   listingObservations,
   listingTrackers,
+  searchObservations,
 } from "../db/repo/listings.ts";
-import { newestRunId } from "../db/repo/runs.ts";
-import { isGone } from "../domain/derive.ts";
-import type { Availability, ListingRef, Source, SourceContext } from "../sources/types.ts";
+import { listRuns, newestRunId } from "../db/repo/runs.ts";
+import { hiddenListings } from "../db/repo/searches.ts";
+import { isGone, searchListingStates } from "../domain/derive.ts";
+import type {
+  Availability,
+  ListingRef,
+  Source,
+  SourceContext,
+  SourceName,
+} from "../sources/types.ts";
+import { recalibrate } from "./comps.ts";
 
 /** Ask a source whether a listing is still up. A failed check is "unknown", never "gone". */
 export async function checkWithSource(
@@ -67,4 +77,95 @@ export function recordAvailabilityCheck(
     }
     return { checkId, becameGone };
   })();
+}
+
+/** Missing listings checked after each run (design §12 step 7). */
+export const PASS_LIMIT = 10;
+
+export interface CheckDeps {
+  db: Database;
+  sources: readonly Source<unknown>[];
+  contextFor: (name: SourceName) => SourceContext;
+  /** Sources the owner turned off are never asked. */
+  enabled?: (name: SourceName) => boolean;
+  now?: () => Date;
+}
+
+export interface CheckTally {
+  checked: number;
+  live: number;
+  gone: number;
+  unknown: number;
+}
+
+/** A source that can check this listing now: it has checks, is on, and is set up. */
+function checker(deps: CheckDeps, sourceName: string): Source<unknown> | null {
+  const s = deps.sources.find((x) => x.name === sourceName);
+  if (!s?.check || (deps.enabled && !deps.enabled(s.name))) return null;
+  return s.configured(deps.contextFor(s.name).env).ok ? s : null;
+}
+
+async function checkAndRecord(
+  deps: CheckDeps,
+  listingIds: readonly number[],
+  tally: CheckTally,
+): Promise<void> {
+  const iso = () => (deps.now ?? (() => new Date()))().toISOString();
+  const listings = getListings(deps.db, listingIds);
+  for (const id of listingIds) {
+    const l = listings.get(id);
+    const s = l ? checker(deps, l.source) : null;
+    if (!l || !s) continue;
+    const a = await checkWithSource(s, deps.contextFor(s.name), {
+      sourceListingId: l.source_listing_id,
+      url: l.url,
+      title: l.title,
+    });
+    recordAvailabilityCheck(deps.db, id, a, `${s.name}:check`, iso());
+    tally.checked++;
+    tally[a.result]++;
+  }
+  // A listing confirmed gone is a local sale now: the calibration factor may move (design §8.2).
+  if (tally.gone > 0) recalibrate(deps.db, iso());
+}
+
+/**
+ * The availability pass (design §12 step 7): up to PASS_LIMIT of the search's missing listings,
+ * oldest-seen first, skipping hidden and already-gone ones, checked with sources that can.
+ * Runs after the run is written, since checks go to the network.
+ */
+export async function availabilityPass(deps: CheckDeps, searchId: number): Promise<CheckTally> {
+  const { db } = deps;
+  const runs = listRuns(db, searchId);
+  const observations = searchObservations(db, searchId);
+  const ids = [...new Set(observations.map((o) => o.listingId))];
+  const listings = getListings(db, ids);
+  const hidden = hiddenListings(db, searchId);
+  const states = searchListingStates({
+    runs,
+    observations,
+    sourceOf: (id) => listings.get(id)?.source ?? "",
+    isGone: (id) => isGone(listingChecks(db, id), listingObservations(db, id)),
+  });
+  const candidates = states
+    .filter((s) => s.missing && !s.gone && !hidden.has(s.listingId))
+    .filter((s) => checker(deps, listings.get(s.listingId)?.source ?? "") !== null)
+    .sort((a, b) => a.lastSeq - b.lastSeq || a.listingId - b.listingId)
+    .slice(0, PASS_LIMIT)
+    .map((s) => s.listingId);
+  const tally: CheckTally = { checked: 0, live: 0, gone: 0, unknown: 0 };
+  await checkAndRecord(deps, candidates, tally);
+  return tally;
+}
+
+/** Check one listing now ("already sold" feedback, a manual refresh). Null if no source can. */
+export async function checkListingNow(
+  deps: CheckDeps,
+  listingId: number,
+): Promise<CheckTally | null> {
+  const l = getListings(deps.db, [listingId]).get(listingId);
+  if (!l || !checker(deps, l.source)) return null;
+  const tally: CheckTally = { checked: 0, live: 0, gone: 0, unknown: 0 };
+  await checkAndRecord(deps, [listingId], tally);
+  return tally;
 }

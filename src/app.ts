@@ -3,11 +3,18 @@
 import { Hono } from "hono";
 import placeholderImport from "./ui/index.html" with { type: "text" };
 
+/** The image cache (services/images.ts), described structurally so the app stays an adapter. */
+export interface ImageProxy {
+  get(url: string): Promise<{ path: string; contentType: string }>;
+}
+
 export interface AppOptions {
   version: string;
   commit: string;
   sourceUrl: string;
   trustedHosts: readonly string[];
+  /** Serves GET /api/image (design §4.2): REST-only, never an open proxy. */
+  images?: ImageProxy;
 }
 
 // With { type: "text" } the import is the file's text; @types/bun still types *.html as an HTMLBundle.
@@ -52,6 +59,32 @@ export function createApp(opts: AppOptions): Hono {
   });
 
   app.get("/health", (c) => c.json({ status: "ok", version: opts.version, commit: opts.commit }));
+
+  // The image proxy: allowlisted marketplace photos only, from the cache in data/images/. Until
+  // sign-in (milestone 11) the app listens on loopback only, so this can't serve outsiders.
+  const images = opts.images;
+  if (images) {
+    app.get("/api/image", async (c) => {
+      const url = c.req.query("url");
+      if (!url) return c.json({ error: "give the photo's address as ?url=" }, 400);
+      try {
+        const img = await images.get(url);
+        return new Response(Bun.file(img.path), {
+          headers: {
+            "Content-Type": img.contentType,
+            "Cache-Control": "private, max-age=86400",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'",
+          },
+        });
+      } catch (err) {
+        const status = (err as { status?: unknown }).status;
+        if (status === 400 || status === 502)
+          return c.json({ error: (err as Error).message }, status);
+        throw err;
+      }
+    });
+  }
 
   const page = placeholderHtml
     .replaceAll("{{VERSION}}", escapeHtml(opts.version))

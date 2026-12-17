@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "bun:test";
 import { createApp, hostnameOf } from "../src/app.ts";
+import { createImageCache } from "../src/services/images.ts";
+import { makeTempDir } from "./helpers/tmp.ts";
 
 const app = createApp({
   version: "1.2.3",
@@ -67,4 +69,56 @@ test("hostnameOf", () => {
   expect(hostnameOf("[::1]:8780")).toBe("[::1]");
   expect(hostnameOf(undefined)).toBeNull();
   expect(hostnameOf("bad host")).toBeNull();
+});
+
+describe("the image proxy", () => {
+  const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 1, 2, 3]);
+  const withImages = () => {
+    const dir = makeTempDir("app-images");
+    const images = createImageCache({
+      dir,
+      fetch: (async (url: string | URL | Request) =>
+        String(url).includes("missing")
+          ? new Response("gone", { status: 404 })
+          : new Response(JPEG, {
+              headers: { "Content-Type": "image/jpeg" },
+            })) as unknown as typeof fetch,
+    });
+    const a = createApp({
+      version: "1",
+      commit: "c",
+      sourceUrl: "https://x",
+      trustedHosts: ["127.0.0.1"],
+      images,
+    });
+    return (path: string) => a.request(path, { headers: { host: "127.0.0.1:8780" } });
+  };
+
+  test("serves an allowed photo, cached, with safe headers", async () => {
+    const get = withImages();
+    const res = await get(
+      `/api/image?url=${encodeURIComponent("https://images.craigslist.org/a.jpg")}`,
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("image/jpeg");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(JPEG);
+  });
+
+  test("refuses other hosts (400) and reports image-host failures (502)", async () => {
+    const get = withImages();
+    expect(
+      (await get(`/api/image?url=${encodeURIComponent("https://example.com/a.jpg")}`)).status,
+    ).toBe(400);
+    expect((await get("/api/image")).status).toBe(400);
+    const res = await get(
+      `/api/image?url=${encodeURIComponent("https://images.craigslist.org/missing.jpg")}`,
+    );
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "image host answered 404" });
+  });
+
+  test("without an image cache there's no proxy at all", async () => {
+    expect((await req("/api/image?url=x")).status).toBe(404);
+  });
 });

@@ -44,6 +44,8 @@ test("garmin fenix, run twice: new, missing and price changes", async () => {
     contextFor: () => ctx(http),
     owner: ownerLimits(config),
     now: () => new Date(T0),
+    // This test is about new, missing and price changes; the availability pass has its own tests.
+    availabilityPass: false,
   };
   const searchId = insertSearch(db, {
     userId: me,

@@ -192,7 +192,7 @@ The opt-in live run (`DEALSCOPE_LIVE=1 bun test tests/live/catalog.live.test.ts`
 
 ## Milestone 5: Comparables, market knowledge, feedback and ranking (2026-12-15)
 
-**State:** built and tested. Build plan §3 has no review stop here, so the next milestone is 6. The acceptance test, `tests/pricing-acceptance.test.ts`:
+**State:** done (committed 2026-12-15). Build plan §3 has no review stop here. The acceptance test, `tests/pricing-acceptance.test.ts`:
 - creates a "Fenix 8 51mm sapphire" want
 - fetches eBay asking prices through the real eBay source (fake HTTP), giving an uncalibrated estimate as the range
 - records a pasted list of six sold prices as observations
@@ -233,6 +233,35 @@ After that, the want's range comes from reported sales (median $543), the sugges
 - When asking prices get refreshed (on a want's run, or `get_comparables`): the operations (milestone 7) and the scheduler (milestone 10) call `refreshAsking`. Expired summaries are purged with `purgeExpiredAsking`; the daily job is milestone 10.
 - Distance-based feedback patterns ("more than 30 miles away"): listings don't carry coordinates.
 - `value_factor` and `identify` notes are stored and listed, but nothing computes with them yet. Claude reads them.
+
+## Milestone 6: Availability and images (2026-12-17)
+
+**State:** built and tested. Build plan §3 has no review stop here, so the next milestone is 7. Milestone 6 has no acceptance line of its own; it's covered by `tests/availability-pass.test.ts`, `tests/images.test.ts` and the image proxy tests in `tests/app.test.ts`.
+
+### What exists
+- **The availability pass** (`services/availability.ts`, `availabilityPass`):
+  - runs after every non-failed run (`RunResult.availability`; `RunDeps.availabilityPass: false` turns it off)
+  - checks up to 10 missing listings, oldest-seen first, skipping hidden, already-gone, owner-disabled and unconfigured ones, and sources that can't check
+  - a listing confirmed gone re-runs calibration
+- **On-demand checks:** `checkListingNow`, and `giveFeedbackAndCheck` for "already sold" feedback.
+- **"Still up"** in search results: missing, but a later check found the page live.
+- **Images:**
+  - `domain/images.ts`: the allowlist, URL rules, cache key
+  - `services/images.ts`: `createImageCache` with `get` (cache, single download per photo, `.part` then rename, file time updated on each serve), `prewarm`, `prune`
+  - `db/repo/images.ts`: photo URLs per listing, and kept listings
+- **`GET /api/image?url=`** in `app.ts`, given an image cache: 400 for refused URLs, 502 for image-host failures, `nosniff` and a `default-src 'none'` content policy.
+- **The executable** prunes images at startup and daily, and purges expired eBay summaries at startup and hourly.
+- **The run executor** hands new listings' thumbnails to `RunDeps.prewarmImages`.
+
+### Decisions (written into the design)
+- **The pass runs after the run's transaction** (it needs the network), so its gone rows follow the run's other changes. A live result keeps the listing missing, shown as "still up" (design §5.2 wins over the old repo's "counts as seen").
+- **The image proxy is mounted now,** ahead of the operation registry: it's REST-only in the design. Until sign-in (milestone 11), the app refuses non-loopback addresses.
+- **The kept set for pruning:** marks of any kind, notes, feedback, comparison items and want-match change rows.
+
+### Not built yet
+- Nothing calls `executeRun` from the app yet. The operations (milestone 7) will pass `prewarmImages` (the cache's `prewarm`, not awaited) and the source contexts.
+- Fetching listing details (and with them more photos) on demand is `get_listing_details` in milestone 7. Pruning already counts details' photos as the listing's own.
+- A live test of the proxy against a real marketplace photo.
 
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

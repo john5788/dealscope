@@ -10,6 +10,7 @@ import { getListings, listingObservations } from "../db/repo/listings.ts";
 import { setMark } from "../db/repo/marks.ts";
 import type { Actor } from "../db/repo/searches.ts";
 import { FACTUAL_REASONS, PERSONAL_REASONS, type Reason } from "../domain/feedback.ts";
+import { type CheckDeps, type CheckTally, checkListingNow } from "./availability.ts";
 import { addClaim } from "./claims.ts";
 import { noteWantMatches } from "./wants.ts";
 
@@ -171,4 +172,15 @@ export function clearFeedback(
     clearEffects(db, userId, listingId, by, at);
     deleteFeedback(db, userId, listingId, by);
   })();
+}
+
+/** Give feedback; when it says "already sold", check the listing's page right away (design §7.5). */
+export async function giveFeedbackAndCheck(
+  deps: CheckDeps,
+  userId: number,
+  f: FeedbackInput,
+  at: string,
+): Promise<FeedbackResult & { check: CheckTally | null }> {
+  const r = giveFeedback(deps.db, userId, f, at);
+  return { ...r, check: r.checkAvailability ? await checkListingNow(deps, f.listingId) : null };
 }

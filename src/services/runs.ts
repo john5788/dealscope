@@ -6,8 +6,10 @@
 //   5. upsert listings and insert observations
 //   6. classify against the catalog, find recurring new models, suggest a catalog lookup
 //   8. write the change log, want matches last  9. finish with the status and per-source results
-// Step 7 (the availability pass) arrives with milestone 6. Steps 5, 6, 8 and 9 happen in one
-// transaction, so a run's observations only ever appear together with its final status.
+//   7. the availability pass: after the run is written, because checks go to the network; its
+//      gone rows follow the run's other changes. Then new listings' thumbnails are pre-warmed.
+// Steps 5, 6, 8 and 9 happen in one transaction, so a run's observations only ever appear together
+// with its final status.
 import type { Database } from "bun:sqlite";
 import { loadCatalog } from "../db/repo/catalog.ts";
 import { type ChangeInput, insertChange } from "../db/repo/changes.ts";
@@ -43,6 +45,7 @@ import {
   type SourceName,
   SourceNotConfigured,
 } from "../sources/types.ts";
+import { availabilityPass, type CheckTally } from "./availability.ts";
 import { classifyListings, discoverFromLeftovers, reclassifyStale } from "./classification.ts";
 import type { OwnerLimits } from "./sources.ts";
 import { noteWantMatches } from "./wants.ts";
@@ -61,6 +64,10 @@ export interface RunDeps {
   now?: () => Date;
   /** Called after the run when most of its listings matched no catalog model (design §12 step 6). */
   requestCatalogLookup?: (phrase: string) => void;
+  /** Step 7, on by default. */
+  availabilityPass?: boolean;
+  /** Given new listings' photo URLs after the run, to fetch in the background (design §12). */
+  prewarmImages?: (urls: string[]) => void;
 }
 
 /** A run of at least this many listings, mostly unclassified, suggests a catalog lookup. */
@@ -110,6 +117,8 @@ export interface RunResult {
   discovered: string[];
   /** The phrase passed to requestCatalogLookup, if the run suggested one. */
   catalogLookup: string | null;
+  /** What the availability pass found (step 7); zeros when it didn't run. */
+  availability: CheckTally;
 }
 
 function message(err: unknown): string {
@@ -357,6 +366,7 @@ export async function executeRun(
       wantMatches: 0,
       discovered: [],
       catalogLookup: null,
+      availability: { checked: 0, live: 0, gone: 0, unknown: 0 },
     };
   };
 
@@ -457,15 +467,43 @@ export async function executeRun(
         wantMatches,
         discovered: discovered.map((d) => d.key),
         catalogLookup,
+        availability: { checked: 0, live: 0, gone: 0, unknown: 0 },
       };
     })();
     if (result.catalogLookup) deps.requestCatalogLookup?.(result.catalogLookup);
+    if (deps.prewarmImages) {
+      const fresh = newListingImages(db, req.userId, runId);
+      if (fresh.length) deps.prewarmImages(fresh);
+    }
+    if (deps.availabilityPass !== false) {
+      result.availability = await availabilityPass(
+        {
+          db,
+          sources: deps.sources,
+          contextFor: deps.contextFor,
+          enabled: (n) => deps.owner[n]?.enabled !== false,
+          now: clock,
+        },
+        search.id,
+      );
+    }
     return result;
   } catch (err) {
     // A bug, not a source failure: record the run as failed, then let the caller see the error.
     fail(`internal error: ${message(err)}`);
     throw err;
   }
+}
+
+/** Photos of the listings this run found new, for pre-warming. */
+function newListingImages(db: Database, userId: number, runId: number): string[] {
+  return db
+    .query<{ url: string }, [number, number]>(
+      `SELECT l.image_url AS url FROM changes c JOIN listings l ON l.id = c.listing_id
+       WHERE c.user_id = ? AND c.run_id = ? AND c.kind = 'new' AND l.image_url IS NOT NULL`,
+    )
+    .all(userId, runId)
+    .map((r) => r.url);
 }
 
 function recordHealth(db: Database, results: SourceRunResult[], at: string): void {

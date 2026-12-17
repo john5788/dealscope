@@ -124,3 +124,15 @@ export function updateSearch(
     0
   );
 }
+
+/** Listings hidden in this search (hides are per search; the search carries the user). */
+export function hiddenListings(db: Database, searchId: number): Set<number> {
+  return new Set(
+    db
+      .query<{ id: number }, [number]>(
+        "SELECT listing_id AS id FROM search_hides WHERE search_id = ?",
+      )
+      .all(searchId)
+      .map((r) => r.id),
+  );
+}
