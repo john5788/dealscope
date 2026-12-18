@@ -328,3 +328,23 @@ export function comparablePurchases(
 }
 
 export type { Visibility };
+
+/** Undo helpers. A purchase or note row is removed outright; an observation goes back as it was. */
+export function deletePurchaseRow(db: Database, userId: number, id: number): boolean {
+  return db.run("DELETE FROM purchases WHERE id = ? AND user_id = ?", [id, userId]).changes > 0;
+}
+
+export function deleteModelNoteRow(db: Database, id: number): void {
+  db.run("DELETE FROM model_notes WHERE id = ?", [id]);
+}
+
+/** Re-insert an observation exactly as it was, under its old id (undoing a delete). */
+export function restoreObservationRow(db: Database, o: MarketObservation): void {
+  const { id, createdAt, retiredAt, ...rest } = o;
+  const newId = insertObservationRow(db, rest, createdAt);
+  db.run("UPDATE market_observations SET id = ?, retired_at = ? WHERE id = ?", [
+    id,
+    retiredAt,
+    newId,
+  ]);
+}

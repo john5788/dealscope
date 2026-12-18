@@ -58,15 +58,20 @@ export function ownerLimits(config: SourceConfigInput): OwnerLimits {
   };
 }
 
-/** One HTTP client per source, kept for the life of the process so its pacing holds across runs. */
-export function createSourceContexts(env: SourceEnv): (name: SourceName) => SourceContext {
-  const contexts = new Map<SourceName, SourceContext>();
+/**
+ * One HTTP client per source, kept for the life of the process so its pacing holds across runs.
+ * Pass a function for the source settings to pick up the owner's edits as they happen.
+ */
+export function createSourceContexts(
+  env: SourceEnv | (() => SourceEnv),
+): (name: SourceName) => SourceContext {
+  const clients = new Map<SourceName, SourceContext["http"]>();
   return (name) => {
-    let ctx = contexts.get(name);
-    if (!ctx) {
-      ctx = { http: createHttpClient({ source: name }), env };
-      contexts.set(name, ctx);
+    let http = clients.get(name);
+    if (!http) {
+      http = createHttpClient({ source: name });
+      clients.set(name, http);
     }
-    return ctx;
+    return { http, env: typeof env === "function" ? env() : env };
   };
 }

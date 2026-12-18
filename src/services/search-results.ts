@@ -12,6 +12,7 @@ import { listRuns } from "../db/repo/runs.ts";
 import { getSearch } from "../db/repo/searches.ts";
 import { isGone, latestRun, priceState, searchListingStates, targetMet } from "../domain/derive.ts";
 import { scoringText } from "../domain/query-syntax.ts";
+import type { RankingWeights } from "../domain/ranking.ts";
 import { scoreListings } from "./ranking.ts";
 import { SearchNotFoundError } from "./runs.ts";
 
@@ -54,7 +55,7 @@ export function searchResults(
   db: Database,
   userId: number,
   searchId: number,
-  opts: { now?: string; sort?: "score" } = {},
+  opts: { now?: string; sort?: "score"; weights?: RankingWeights } = {},
 ): SearchResults {
   const search = getSearch(db, userId, searchId);
   if (!search) throw new SearchNotFoundError(`no search ${searchId} for this user`);
@@ -76,6 +77,7 @@ export function searchResults(
   const scores = scoreListings(db, userId, [...listings.keys()], {
     query: scoringText(search.query),
     now: opts.now ?? new Date().toISOString(),
+    ...(opts.weights ? { weights: opts.weights } : {}),
   });
   const out: SearchResults = {
     latestRun: latest ? { id: latest.id, seq: latest.seq, status: latest.status } : null,

@@ -1,74 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Instance configuration (design §4): config.toml in the home folder, overridden by DEALSCOPE_*
 // environment variables. Secrets come only from the environment or the home folder's .env.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { z } from "zod";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { stringify } from "smol-toml";
 import template from "../config.example.toml" with { type: "text" };
+import {
+  applyInstancePatch,
+  DEFAULT_FACEBOOK_DOC_ID,
+  DEFAULT_PORT,
+  type InstanceConfig,
+  InstanceConfigSchema,
+  type InstancePatch,
+} from "./domain/instance-config.ts";
 import type { Home } from "./home.ts";
+import { ServiceError } from "./services/service-error.ts";
 
 export class ConfigError extends Error {}
 
-export const DEFAULT_PORT = 8780;
-
-const ServerSchema = z
-  .object({
-    host: z.string().min(1).default("127.0.0.1"),
-    port: z.number().int().min(0).max(65535).default(DEFAULT_PORT),
-    trusted_hosts: z
-      .array(z.string().min(1))
-      .default(["localhost", "127.0.0.1", "[::1]"])
-      .transform((hosts) => hosts.map((h) => h.toLowerCase())),
-  })
-  .strict();
-
-/** The doc_id Facebook's Marketplace search used as of 2026-12-12; it changes now and then. */
-export const DEFAULT_FACEBOOK_DOC_ID = "7111939778879383";
-
-// Owner limits per source (design §6.3): whether it's on for this instance, and how many requests
-// one run may make. For Craigslist a "page" is a region, so its limit is the region cap.
-const enabled = z.boolean().default(true);
-const maxPages = (def: number, max: number) => z.number().int().min(1).max(max).default(def);
-
-const SourcesSchema = z
-  .object({
-    facebook: z
-      .object({
-        enabled,
-        max_pages: maxPages(4, 10),
-        doc_id: z.string().regex(/^\d+$/).default(DEFAULT_FACEBOOK_DOC_ID),
-      })
-      .strict()
-      .prefault({}),
-    craigslist: z
-      .object({ enabled, max_regions: maxPages(5, 20) })
-      .strict()
-      .prefault({}),
-    offerup: z
-      .object({ enabled, max_pages: maxPages(1, 1) })
-      .strict()
-      .prefault({}),
-    ebay: z
-      .object({
-        enabled,
-        max_pages: maxPages(2, 10),
-        marketplace_id: z
-          .string()
-          .regex(/^[A-Z_]+$/)
-          .default("EBAY_US"),
-      })
-      .strict()
-      .prefault({}),
-  })
-  .strict();
-
-const ConfigFileSchema = z
-  .object({
-    server: ServerSchema.prefault({}),
-    sources: SourcesSchema.prefault({}),
-  })
-  .strict();
-
-export type InstanceConfig = z.infer<typeof ConfigFileSchema>;
+export { DEFAULT_FACEBOOK_DOC_ID, DEFAULT_PORT, type InstanceConfig };
 
 /** Secrets: never written to config.toml, never readable through the API or MCP. */
 export interface Secrets {
@@ -134,7 +83,7 @@ export function buildConfig(
   }
   const fileServer = (fileData.server ?? {}) as Record<string, unknown>;
   const merged = { ...fileData, server: { ...fileServer, ...envOverrides(env) } };
-  const parsed = ConfigFileSchema.safeParse(merged);
+  const parsed = InstanceConfigSchema.safeParse(merged);
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`);
     throw new ConfigError(`invalid configuration:\n  ${issues.join("\n  ")}`);
@@ -176,4 +125,57 @@ export function assertSafeListenAddress(instance: InstanceConfig, signInConfigur
     `refusing to listen on ${instance.server.host}: a non-loopback address requires sign-in, ` +
       'which is not set up. Use host = "127.0.0.1" or set up sign-in first.',
   );
+}
+
+/**
+ * The owner's edit of config.toml (update_instance_settings): the patch is applied to the file,
+ * the result is checked, and only then written. Comments in the file are not kept. Returns the
+ * config now in force, environment overrides included.
+ */
+export function updateConfigFile(
+  home: Home,
+  patch: InstancePatch,
+  processEnv: Record<string, string | undefined>,
+): LoadedConfig {
+  const text = existsSync(home.configFile)
+    ? readFileSync(home.configFile, "utf8")
+    : CONFIG_TEMPLATE;
+  let file: Record<string, unknown>;
+  try {
+    file = Bun.TOML.parse(text) as Record<string, unknown>;
+  } catch (err) {
+    throw new ConfigError(`config.toml is not valid TOML: ${(err as Error).message}`);
+  }
+  const next = stringify(applyInstancePatch(file, patch) as Record<string, unknown>);
+  const dotenv = existsSync(home.envFile) ? parseDotenv(readFileSync(home.envFile, "utf8")) : {};
+  const loaded = buildConfig(next, { ...dotenv, ...processEnv });
+  const part = `${home.configFile}.part`;
+  writeFileSync(part, next);
+  renameSync(part, home.configFile);
+  return loaded;
+}
+
+/**
+ * config.toml as the owner edits it at runtime (update_instance_settings): reads come from memory,
+ * edits go to the file and apply at once. Secrets aren't part of it.
+ */
+export function fileInstanceStore(
+  home: Home,
+  processEnv: Record<string, string | undefined>,
+  loaded: LoadedConfig,
+): { get(): InstanceConfig; update(patch: InstancePatch): InstanceConfig } {
+  let current = loaded.instance;
+  return {
+    get: () => current,
+    update(patch) {
+      try {
+        current = updateConfigFile(home, patch, processEnv).instance;
+      } catch (err) {
+        // An edit the schema refuses is the caller's to fix (design §9.1).
+        if (err instanceof ConfigError) throw new ServiceError(err.message);
+        throw err;
+      }
+      return current;
+    },
+  };
 }

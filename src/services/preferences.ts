@@ -5,10 +5,13 @@
 import type { Database } from "bun:sqlite";
 import { allUserFeedback } from "../db/repo/feedback.ts";
 import {
+  deleteSuggestion,
   getPreferences,
   insertSuggestion,
   listSuggestions,
+  reopenSuggestion,
   resolveSuggestionRow,
+  restorePreferences,
   setPreferences,
 } from "../db/repo/preferences.ts";
 import type { Actor } from "../db/repo/searches.ts";
@@ -91,4 +94,31 @@ export function feedbackSuggestions(db: Database, userId: number) {
     })),
     existing,
   );
+}
+
+export type PreferenceNote = ReturnType<typeof getPreferences>;
+
+export function preferenceNote(db: Database, userId: number): PreferenceNote {
+  return getPreferences(db, userId);
+}
+
+export function suggestionsFor(
+  db: Database,
+  userId: number,
+  status?: "pending" | "accepted" | "dismissed",
+) {
+  return listSuggestions(db, userId, status);
+}
+
+/** Undo helpers: the note as it was; a suggestion removed, or pending again. */
+export function putPreferencesBack(db: Database, userId: number, before: PreferenceNote): void {
+  restorePreferences(db, userId, before);
+}
+
+export function withdrawSuggestion(db: Database, userId: number, id: number): void {
+  if (!deleteSuggestion(db, userId, id)) throw new PreferenceError("No such suggestion.");
+}
+
+export function reopenSuggestionFor(db: Database, userId: number, id: number): void {
+  if (!reopenSuggestion(db, userId, id)) throw new PreferenceError("No such suggestion.");
 }

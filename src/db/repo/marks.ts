@@ -93,3 +93,55 @@ export function listingTargets(
     )
     .all(listingId);
 }
+
+/** The whole mark row, as stored, for undo. */
+export interface StoredMark extends MarkRow {
+  updatedBy: Actor;
+  updatedAt: string;
+}
+
+export function getStoredMark(db: Database, userId: number, listingId: number): StoredMark | null {
+  return db
+    .query<StoredMark, [number, number]>(
+      `SELECT verdict, target_price AS targetPrice, price_at_verdict AS priceAtVerdict,
+         too_much_at AS tooMuchAt, updated_by AS updatedBy, updated_at AS updatedAt
+       FROM listing_marks WHERE user_id = ? AND listing_id = ?`,
+    )
+    .get(userId, listingId);
+}
+
+/** Put a mark row back exactly as it was (null: no mark at all). */
+export function restoreMark(
+  db: Database,
+  userId: number,
+  listingId: number,
+  m: StoredMark | null,
+): void {
+  db.run("DELETE FROM listing_marks WHERE user_id = ? AND listing_id = ?", [userId, listingId]);
+  if (!m) return;
+  db.run(
+    `INSERT INTO listing_marks (user_id, listing_id, verdict, target_price, price_at_verdict,
+       too_much_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      userId,
+      listingId,
+      m.verdict,
+      m.targetPrice,
+      m.priceAtVerdict,
+      m.tooMuchAt,
+      m.updatedBy,
+      m.updatedAt,
+    ],
+  );
+}
+
+/** Every listing the user has marked, newest first. */
+export function listMarks(db: Database, userId: number): (MarkRow & { listingId: number })[] {
+  return db
+    .query<MarkRow & { listingId: number }, [number]>(
+      `SELECT listing_id AS listingId, verdict, target_price AS targetPrice,
+         price_at_verdict AS priceAtVerdict, too_much_at AS tooMuchAt
+       FROM listing_marks WHERE user_id = ? ORDER BY updated_at DESC, listing_id DESC`,
+    )
+    .all(userId);
+}

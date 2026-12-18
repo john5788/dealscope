@@ -263,5 +263,48 @@ After that, the want's range comes from reported sales (median $543), the sugges
 - Fetching listing details (and with them more photos) on demand is `get_listing_details` in milestone 7. Pruning already counts details' photos as the listing's own.
 - A live test of the proxy against a real marketplace photo.
 
+## Milestone 7: Operations and API (2026-12-18)
+
+**State:** built and tested. Build plan §3 has no review stop here; milestone 8 (the UI) is next and ends with one. Covered by:
+- `tests/ops-registry.test.ts`: every operation once, unique routes, writes declare undo
+- `tests/ops.test.ts`: the runner, and a search from creation to ranked results
+- `tests/undo.test.ts`, `tests/api.test.ts` (REST), `tests/settings-ops.test.ts`
+- `tests/isolation.test.ts`, both ways
+
+### What exists
+- **`src/ops/`**, the registry (68 operations):
+  - `op.ts`: `op()`, `callOp()` (permission, input validation, handler, activity row, output check, `fields` projection), `page()` cursors, `OpError`
+  - one file per area: `searches`, `wants`, `listings`, `feedback` (and claims), `market`, `catalog` (and comparables), `personal` (context, changes, comparisons, preferences, settings, sources), `admin` (instance settings)
+  - `registry.ts`: `OPS`, plus `list_activity` and `undo`, which dispatches to each operation's own undo
+- **`src/api/rest.ts`**: one Hono route per operation. Query and path values are typed by the input schema; writes take a JSON object; refusals answer 400, 403, 404, 409 or 502; anything else is logged and answered with a plain 500.
+- **`services/env.ts`**: the `Env` operations run against: database, clock, sources and contexts, the live instance config (`InstanceStore`), owner limits, ranking weights, eBay, and the pre-warm hook. `memoryInstanceStore` for tests; `config.ts` has `fileInstanceStore` and `updateConfigFile`.
+- **New services:**
+  - `activity`, `listings` (`get_listing`, details fetch, marks, hides, notes), `results` (filters, sorts, grouping)
+  - `comparisons`, `context` (`get_context`, `whats_changed`), `settings` (yours, sources, `test_source`, places, Craigslist regions cached in `source_reference`), `comparables`
+  - `service-error.ts` and `errors.ts` (which errors are the caller's to fix)
+  - undo helpers in the existing services
+- **New repos:** `activity`, `comparisons`, `source-reference`; listing details, price and check history, orphan cleanup, hides, want and search deletion, mark restore, claim reinstatement.
+- **`domain/instance-config.ts`**: the config schema (moved from `config.ts`), the `[ranking]` overrides, the owner's patch and its undo.
+- **The executable** mounts the operations at `/api`, acting as the local owner (`via: "local"`) until sign-in; it refuses once a second user exists.
+
+### Decisions (written into the design)
+- **Undo:**
+  - one activity row per write, naming its target
+  - refused while a later write to the same target stands
+  - deleting a search or want, splitting a model, runs, lookups and undo itself can't be undone, and say so
+- **Claude's guardrails (design §10.4):** Claude deletes a saved search or a want only with `userAsked: true`; otherwise it archives or pauses.
+- **Instance settings at runtime:** sources, limits, trusted hosts and ranking weights apply at once; host and port stay file-only; `config.toml`'s comments aren't kept after an edit.
+- **Isolation exceptions:** shared market knowledge is the owner's to moderate, and change-log rows produced by shared facts may reach B. Nothing else of B's may change.
+- **`get_results` leaves out hidden and gone listings unless asked.** It takes a search or a want.
+- **`test_source`:** a success clears a blocked source; a failure isn't counted.
+- **Added operations:** `want_from_search` (wants → from_search) and `clear_feedback` as a `listings` action.
+- **`get_listing_details`** is a POST and isn't logged as activity: it fills the shared details cache.
+
+### Not built yet
+- **MCP (milestone 9):** the adapter, grouped tools and annotations, the parity test, `find_deals`, photos as images. The registry already says which tool and action each operation is.
+- **Sign-in and accounts (milestone 11):** account, tokens, connected apps, and the admin's users, invites, password resets, usage and quotas.
+- **Queues (milestone 10):** runs execute directly when asked, not through a queue, and lookup suggestions from runs aren't drained yet.
+- No live run of the operations against real marketplaces: tests use fake sources.
+
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

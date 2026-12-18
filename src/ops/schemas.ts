@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Schemas shared by several operations. Inputs are strict, so a misspelled field is an error that
+// says so rather than something silently ignored.
+import { z } from "zod";
+import { SearchParamsSchema, SourceLayerSchema } from "../domain/source-settings.ts";
+
+export { SearchParamsSchema, SourceLayerSchema };
+
+export const Money = z.number().min(0).finite();
+export const Constraints = z.record(z.string(), z.string());
+export const Schedule = z
+  .number()
+  .int()
+  .min(15)
+  .max(7 * 24 * 60)
+  .nullable();
+export const Actor = z.enum(["user", "agent"]);
+
+export const SearchKindSchema = z.enum(["saved", "scratch", "want"]);
+
+export const RunSummary = z.object({
+  id: z.number(),
+  seq: z.number(),
+  status: z.string(),
+  finishedAt: z.string().nullable(),
+});
+
+export const SearchOut = z.object({
+  id: z.number(),
+  kind: SearchKindSchema,
+  wantId: z.number().nullable(),
+  name: z.string(),
+  query: z.string(),
+  params: SearchParamsSchema,
+  scheduleMinutes: z.number().nullable(),
+  expiresAt: z.string().nullable(),
+  createdBy: Actor,
+  createdAt: z.string(),
+  archivedAt: z.string().nullable(),
+  latestRun: RunSummary.nullable(),
+  counts: z.object({ total: z.number(), new: z.number(), missing: z.number(), gone: z.number() }),
+});
+
+export const SourceRunOut = z.object({
+  source: z.string(),
+  status: z.string(),
+  complete: z.boolean(),
+  pages: z.number(),
+  fetched: z.number(),
+  duplicates: z.number(),
+  filteredByQuery: z.number(),
+  outsidePriceRange: z.number(),
+  kept: z.number(),
+  error: z.string().optional(),
+  settings: z.unknown().optional(),
+  notes: z.array(z.string()),
+});
+
+export const RunOut = z.object({
+  runId: z.number(),
+  seq: z.number(),
+  status: z.enum(["ok", "partial", "failed"]),
+  error: z.string().optional(),
+  sources: z.array(SourceRunOut),
+  observed: z.number(),
+  changes: z.number(),
+  wantMatches: z.number(),
+  discovered: z.array(z.string()),
+  /** A phrase worth a catalog lookup (request_catalog_lookup), when most results matched no model. */
+  catalogLookup: z.string().nullable(),
+  availability: z.object({
+    checked: z.number(),
+    live: z.number(),
+    gone: z.number(),
+    unknown: z.number(),
+  }),
+});
+
+export const WantOut = z.object({
+  id: z.number(),
+  name: z.string(),
+  modelId: z.number().nullable(),
+  model: z.string().nullable(),
+  scope: z.enum(["model", "series", "family"]),
+  constraints: Constraints,
+  textFilter: z.string().nullable(),
+  targetPrice: z.number().nullable(),
+  maxPrice: z.number().nullable(),
+  condition: z.string().nullable(),
+  params: SearchParamsSchema,
+  status: z.enum(["active", "paused", "found"]),
+  scheduleMinutes: z.number().nullable(),
+  createdBy: Actor,
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  queries: z.array(z.string()),
+});
+
+export const ResultItemOut = z.object({
+  listingId: z.number(),
+  source: z.string(),
+  title: z.string(),
+  url: z.string(),
+  imageUrl: z.string().nullable(),
+  location: z.string().nullable(),
+  price: z.number().nullable(),
+  firstPrice: z.number().nullable(),
+  new: z.boolean(),
+  missing: z.boolean(),
+  stillUp: z.boolean(),
+  gone: z.boolean(),
+  droppedThisRun: z.boolean(),
+  priceDropOverall: z.boolean(),
+  targetPrice: z.number().nullable(),
+  targetMet: z.boolean(),
+  verdict: z.string().nullable(),
+  tooMuch: z.boolean(),
+  hidden: z.boolean(),
+  level: z.string().nullable(),
+  modelId: z.number().nullable(),
+  model: z.string().nullable(),
+  score: z.number(),
+  reasons: z.array(z.string()),
+  warnings: z.array(z.string()),
+});
+
+export const MarkOut = z
+  .object({
+    verdict: z.enum(["saved", "passed", "bought"]).nullable(),
+    targetPrice: z.number().nullable(),
+    priceAtVerdict: z.number().nullable(),
+    tooMuchAt: z.string().nullable(),
+  })
+  .nullable();
+
+export const Ok = z.object({ ok: z.literal(true) });
+export const ok = { ok: true as const };
+
+export const PlaceOut = z.object({
+  label: z.string(),
+  city: z.string(),
+  state: z.string(),
+  zip: z.string().nullable(),
+  lat: z.number(),
+  lon: z.number(),
+});
+
+export const ObservationKindSchema = z.enum([
+  "sold",
+  "offer_accepted",
+  "retail",
+  "asking_elsewhere",
+  "trade_in",
+  "bound",
+  "velocity",
+  "supply",
+  "event",
+  "regional",
+]);
+export const NoteKindSchema = z.enum([
+  "valid_combo",
+  "identify",
+  "issue",
+  "value_factor",
+  "scam_pattern",
+]);
+export const Visibility = z.enum(["shared", "private"]);
+export const Scope = z.enum(["model", "series", "family"]);
+
+export const ObservationOut = z.object({
+  id: z.number(),
+  mine: z.boolean(),
+  kind: ObservationKindSchema,
+  modelId: z.number().nullable(),
+  scope: z.string().nullable(),
+  constraints: Constraints,
+  listingId: z.number().nullable(),
+  price: z.number().nullable(),
+  priceLow: z.number().nullable(),
+  priceHigh: z.number().nullable(),
+  count: z.number().nullable(),
+  condition: z.string().nullable(),
+  periodStart: z.string().nullable(),
+  periodEnd: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+  sourceLabel: z.string().nullable(),
+  evidence: z.string().nullable(),
+  confidence: z.number(),
+  visibility: Visibility,
+  createdAt: z.string(),
+  retiredAt: z.string().nullable(),
+});
+
+export const ModelNoteOut = z.object({
+  id: z.number(),
+  mine: z.boolean(),
+  modelId: z.number(),
+  scope: z.string().nullable(),
+  kind: NoteKindSchema,
+  body: z.string(),
+  structured: z.unknown(),
+  sourceLabel: z.string().nullable(),
+  evidence: z.string().nullable(),
+  confidence: z.number(),
+  visibility: Visibility,
+  createdAt: z.string(),
+  retiredAt: z.string().nullable(),
+});
+
+export { SourceLayerSchema as SourceLayer };

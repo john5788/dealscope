@@ -72,3 +72,32 @@ export function setUserSourceLayer(
     [userId, source, enabled === false ? 0 : 1, JSON.stringify(settings), at],
   );
 }
+
+export function getDefaultSchedule(db: Database, userId: number): number | null {
+  return (
+    db
+      .query<{ m: number | null }, [number]>(
+        "SELECT default_schedule_minutes AS m FROM user_settings WHERE user_id = ?",
+      )
+      .get(userId)?.m ?? null
+  );
+}
+
+export function setDefaultSchedule(
+  db: Database,
+  userId: number,
+  minutes: number | null,
+  at: string,
+): void {
+  db.run(
+    `INSERT INTO user_settings (user_id, default_schedule_minutes, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET default_schedule_minutes = excluded.default_schedule_minutes,
+       updated_at = excluded.updated_at`,
+    [userId, minutes, at],
+  );
+}
+
+/** Back to the defaults for one source: on (if the owner allows it), no overrides. */
+export function clearUserSourceLayer(db: Database, userId: number, source: string): void {
+  db.run("DELETE FROM user_source_settings WHERE user_id = ? AND source = ?", [userId, source]);
+}

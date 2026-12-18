@@ -3,15 +3,33 @@
 // without cluttering the sidebar; they expire unless promoted.
 import type { Database } from "bun:sqlite";
 import {
+  getListings,
+  listingChecks,
+  listingObservations,
+  removeOrphanListings,
+  searchObservations,
+} from "../db/repo/listings.ts";
+import { listRuns, type RunRow, type RunTrigger } from "../db/repo/runs.ts";
+import {
   type Actor,
+  deleteSearchRow,
   getSearch,
   insertSearch,
+  listSearches,
+  type SearchKind,
+  type SearchPatch,
   type SearchRow,
   updateSearch,
 } from "../db/repo/searches.ts";
+import { listWants } from "../db/repo/wants.ts";
+import { isGone, latestRun, searchListingStates } from "../domain/derive.ts";
 import { parseQuery } from "../domain/query-syntax.ts";
 import { type SearchParams, SearchParamsSchema } from "../domain/source-settings.ts";
+import { type Env, runDeps } from "./env.ts";
+import { executeRun, type RunResult } from "./runs.ts";
 import { createWant, type WantCreated } from "./wants.ts";
+
+export type { RunRow, SearchRow };
 
 export const SCRATCH_DAYS = 7;
 
@@ -93,4 +111,220 @@ export function scratchToWant(
     updateSearch(db, userId, searchId, { archivedAt: at });
     return created;
   })();
+}
+
+// ------------------------------------------------------------------- listing, editing, deleting
+
+export interface SearchSummary {
+  id: number;
+  kind: SearchKind;
+  wantId: number | null;
+  name: string;
+  query: string;
+  params: SearchParams;
+  scheduleMinutes: number | null;
+  expiresAt: string | null;
+  createdBy: Actor;
+  createdAt: string;
+  archivedAt: string | null;
+  latestRun: { id: number; seq: number; status: string; finishedAt: string | null } | null;
+  counts: { total: number; new: number; missing: number; gone: number };
+}
+
+export function summarizeSearch(db: Database, s: SearchRow): SearchSummary {
+  const runs = listRuns(db, s.id);
+  const latest = latestRun(runs);
+  const observations = searchObservations(db, s.id);
+  const listings = getListings(db, [...new Set(observations.map((o) => o.listingId))]);
+  const states = searchListingStates({
+    runs,
+    observations,
+    sourceOf: (id) => listings.get(id)?.source ?? "",
+    isGone: (id) => isGone(listingChecks(db, id), listingObservations(db, id)),
+  });
+  return {
+    id: s.id,
+    kind: s.kind,
+    wantId: s.want_id,
+    name: s.name,
+    query: s.query,
+    params: SearchParamsSchema.parse(JSON.parse(s.params_json)),
+    scheduleMinutes: s.schedule_minutes,
+    expiresAt: s.expires_at,
+    createdBy: s.created_by,
+    createdAt: s.created_at,
+    archivedAt: s.archived_at,
+    latestRun: latest
+      ? { id: latest.id, seq: latest.seq, status: latest.status, finishedAt: latest.finishedAt }
+      : null,
+    counts: {
+      total: states.length,
+      new: states.filter((x) => x.new).length,
+      missing: states.filter((x) => x.missing).length,
+      gone: states.filter((x) => x.gone).length,
+    },
+  };
+}
+
+export function searchSummaries(
+  db: Database,
+  userId: number,
+  opts: { kind?: SearchKind; includeArchived?: boolean } = {},
+): SearchSummary[] {
+  return listSearches(db, userId, opts).map((s) => summarizeSearch(db, s));
+}
+
+export function requireSearch(db: Database, userId: number, searchId: number): SearchRow {
+  const s = getSearch(db, userId, searchId);
+  if (!s) throw new SearchError("No such search.");
+  return s;
+}
+
+export interface SearchEdit {
+  name?: string;
+  query?: string;
+  params?: SearchParams;
+  scheduleMinutes?: number | null;
+  /** True archives it; false brings it back. */
+  archived?: boolean;
+  /** Keep a scratch search: it becomes a saved search. */
+  promote?: boolean;
+}
+
+/** Edit a saved or scratch search; returns it before and after. Want searches belong to the want. */
+export function editSearch(
+  db: Database,
+  userId: number,
+  searchId: number,
+  e: SearchEdit,
+  at: string,
+): { before: SearchRow; after: SearchRow } {
+  const before = requireSearch(db, userId, searchId);
+  if (before.kind === "want") {
+    throw new SearchError("This search belongs to a want; change the want's queries instead.");
+  }
+  if (e.query !== undefined) {
+    try {
+      parseQuery(e.query);
+    } catch (err) {
+      throw new SearchError((err as Error).message);
+    }
+  }
+  if (e.promote && before.kind !== "scratch")
+    throw new SearchError("Only scratch searches can be promoted.");
+  const patch: SearchPatch = {};
+  if (e.name !== undefined) patch.name = e.name.trim() || before.name;
+  if (e.query !== undefined) patch.query = e.query.trim();
+  if (e.params !== undefined) patch.paramsJson = JSON.stringify(SearchParamsSchema.parse(e.params));
+  if (e.scheduleMinutes !== undefined) patch.scheduleMinutes = e.scheduleMinutes;
+  if (e.archived !== undefined) patch.archivedAt = e.archived ? at : null;
+  if (e.promote) {
+    patch.kind = "saved";
+    patch.expiresAt = null;
+  }
+  if (Object.keys(patch).length === 0) throw new SearchError("Nothing to change.");
+  updateSearch(db, userId, searchId, patch);
+  return { before, after: requireSearch(db, userId, searchId) };
+}
+
+/** Put a search's editable fields back as they were (undo). */
+export function restoreSearch(db: Database, userId: number, before: SearchRow): void {
+  updateSearch(db, userId, before.id, {
+    kind: before.kind,
+    name: before.name,
+    query: before.query,
+    paramsJson: before.params_json,
+    scheduleMinutes: before.schedule_minutes,
+    expiresAt: before.expires_at,
+    archivedAt: before.archived_at,
+  });
+}
+
+/**
+ * Delete a search with its runs, observations, hides and changes, then listings nobody needs any
+ * more (design §5.1). Claude may delete only its own scratch searches unless you asked it to
+ * (design §10.4). Want searches go with their want.
+ */
+export function deleteSearch(
+  db: Database,
+  userId: number,
+  searchId: number,
+  who: { actor: Actor; userAsked?: boolean },
+): SearchRow {
+  const s = requireSearch(db, userId, searchId);
+  if (s.kind === "want")
+    throw new SearchError("This search belongs to a want; delete the want instead.");
+  if (
+    who.actor === "agent" &&
+    !who.userAsked &&
+    !(s.kind === "scratch" && s.created_by === "agent")
+  ) {
+    throw new SearchError(
+      "Claude can delete only its own scratch searches. Archive it instead, or delete it if the user explicitly asked (userAsked: true).",
+    );
+  }
+  db.transaction(() => {
+    deleteSearchRow(db, userId, searchId);
+    removeOrphanListings(db);
+  })();
+  return s;
+}
+
+export function searchRuns(db: Database, userId: number, searchId: number): RunRow[] {
+  requireSearch(db, userId, searchId);
+  return listRuns(db, searchId).reverse();
+}
+
+// ----------------------------------------------------------------------------------------- runs
+
+/** Run one of the user's searches now (run_search). The scheduler's queue comes in milestone 10. */
+export async function runSearchNow(
+  env: Env,
+  userId: number,
+  searchId: number,
+  trigger: RunTrigger,
+): Promise<RunResult> {
+  requireSearch(env.db, userId, searchId);
+  return executeRun(runDeps(env), { userId, searchId, trigger });
+}
+
+/** Run several searches one after another, politely; a failure doesn't stop the rest. */
+export async function runSearchesNow(
+  env: Env,
+  userId: number,
+  searchIds: readonly number[],
+  trigger: RunTrigger,
+): Promise<{ searchId: number; result: RunResult | null; error: string | null }[]> {
+  const out: { searchId: number; result: RunResult | null; error: string | null }[] = [];
+  for (const searchId of searchIds) {
+    try {
+      out.push({
+        searchId,
+        result: await runSearchNow(env, userId, searchId, trigger),
+        error: null,
+      });
+    } catch (err) {
+      out.push({ searchId, result: null, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return out;
+}
+
+/** run_all: every saved search, and the searches of every active want. */
+export function runAllTargets(db: Database, userId: number): number[] {
+  const saved = listSearches(db, userId, { kind: "saved" }).map((s) => s.id);
+  const active = new Set(
+    listWants(db, userId)
+      .filter((w) => w.status === "active")
+      .map((w) => w.id),
+  );
+  const wanted = listSearches(db, userId, { kind: "want" })
+    .filter((s) => s.want_id !== null && active.has(s.want_id))
+    .map((s) => s.id);
+  return [...saved, ...wanted];
+}
+
+/** Bring an archived search back (undo of turning it into a want). */
+export function unarchiveSearch(db: Database, userId: number, searchId: number): void {
+  updateSearch(db, userId, searchId, { archivedAt: null });
 }

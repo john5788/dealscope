@@ -140,9 +140,10 @@ function emptyResult(source: SourceName): SourceRunResult {
   };
 }
 
-function effectiveFor(
+/** One source's effective settings for a user and a search (design §6.3). */
+export function effectiveFor(
   source: Source<unknown>,
-  deps: RunDeps,
+  deps: Pick<RunDeps, "owner">,
   user: UserSettings,
   userLayer: SourceLayer | undefined,
   params: SearchParams,

@@ -136,3 +136,47 @@ export function hiddenListings(db: Database, searchId: number): Set<number> {
       .map((r) => r.id),
   );
 }
+
+/** Delete one of the user's searches with its runs, observations, hides and changes (cascades). */
+export function deleteSearchRow(db: Database, userId: number, searchId: number): boolean {
+  return (
+    db.run("DELETE FROM searches WHERE id = ? AND user_id = ?", [searchId, userId]).changes > 0
+  );
+}
+
+/** Hide listings in one of the user's searches; returns the ids newly hidden. */
+export function hideInSearch(
+  db: Database,
+  userId: number,
+  searchId: number,
+  listingIds: readonly number[],
+  by: Actor,
+  at: string,
+): number[] {
+  if (!getSearch(db, userId, searchId)) return [];
+  const out: number[] = [];
+  for (const id of listingIds) {
+    const r = db.run(
+      `INSERT INTO search_hides (search_id, listing_id, hidden_at, by)
+       SELECT ?, id, ?, ? FROM listings WHERE id = ? ON CONFLICT DO NOTHING`,
+      [searchId, at, by, id],
+    );
+    if (r.changes > 0) out.push(id);
+  }
+  return out;
+}
+
+/** Unhide listings in one of the user's searches; returns the ids that were hidden. */
+export function unhideInSearch(
+  db: Database,
+  userId: number,
+  searchId: number,
+  listingIds: readonly number[],
+): number[] {
+  if (!getSearch(db, userId, searchId)) return [];
+  return listingIds.filter(
+    (id) =>
+      db.run("DELETE FROM search_hides WHERE search_id = ? AND listing_id = ?", [searchId, id])
+        .changes > 0,
+  );
+}

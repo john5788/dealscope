@@ -5,7 +5,12 @@
 import type { Database } from "bun:sqlite";
 import { claimsFor, withdrawClaim as markWithdrawn } from "../db/repo/claims.ts";
 import { addSignal } from "../db/repo/conditions.ts";
-import { deleteFeedback, getFeedback, upsertFeedback } from "../db/repo/feedback.ts";
+import {
+  deleteFeedback,
+  type FeedbackRow,
+  getFeedback,
+  upsertFeedback,
+} from "../db/repo/feedback.ts";
 import { getListings, listingObservations } from "../db/repo/listings.ts";
 import { setMark } from "../db/repo/marks.ts";
 import type { Actor } from "../db/repo/searches.ts";
@@ -183,4 +188,44 @@ export async function giveFeedbackAndCheck(
 ): Promise<FeedbackResult & { check: CheckTally | null }> {
   const r = giveFeedback(deps.db, userId, f, at);
   return { ...r, check: r.checkAvailability ? await checkListingNow(deps, f.listingId) : null };
+}
+
+export function feedbackRow(
+  db: Database,
+  userId: number,
+  listingId: number,
+  by: Actor,
+): FeedbackRow | null {
+  return getFeedback(db, userId, listingId, by);
+}
+
+/**
+ * Undo: put this author's feedback back as it was (or remove it), with its effects on the shared
+ * facts redone to match.
+ */
+export function restoreFeedback(
+  db: Database,
+  userId: number,
+  listingId: number,
+  by: Actor,
+  before: FeedbackRow | null,
+  at: string,
+): void {
+  db.transaction(() => {
+    if (getFeedback(db, userId, listingId, by)) clearFeedback(db, userId, listingId, by, at);
+    if (before) {
+      giveFeedback(
+        db,
+        userId,
+        {
+          listingId,
+          vote: before.vote,
+          reasons: before.reasons,
+          note: before.note,
+          by,
+        },
+        at,
+      );
+    }
+  })();
 }

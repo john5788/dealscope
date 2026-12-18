@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The Hono app (design §4): host check, JSON-only writes, /health and the UI.
 import { Hono } from "hono";
+import { mountRest, type RestOptions } from "./api/rest.ts";
 import placeholderImport from "./ui/index.html" with { type: "text" };
 
 /** The image cache (services/images.ts), described structurally so the app stays an adapter. */
@@ -12,9 +13,12 @@ export interface AppOptions {
   version: string;
   commit: string;
   sourceUrl: string;
-  trustedHosts: readonly string[];
+  /** A function picks up the owner's edits (update_instance_settings) as they happen. */
+  trustedHosts: readonly string[] | (() => readonly string[]);
   /** Serves GET /api/image (design §4.2): REST-only, never an open proxy. */
   images?: ImageProxy;
+  /** The operations as REST routes under /api (design §9). */
+  api?: RestOptions;
 }
 
 // With { type: "text" } the import is the file's text; @types/bun still types *.html as an HTMLBundle.
@@ -38,12 +42,14 @@ function escapeHtml(s: string): string {
 
 export function createApp(opts: AppOptions): Hono {
   const app = new Hono();
-  const trusted = new Set(opts.trustedHosts.map((h) => h.toLowerCase()));
+  const hosts = opts.trustedHosts;
+  const trusted = () =>
+    new Set((typeof hosts === "function" ? hosts() : hosts).map((h) => h.toLowerCase()));
 
   // Host check (design §4.2): also protects /mcp against DNS rebinding.
   app.use("*", async (c, next) => {
     const host = hostnameOf(c.req.header("host"));
-    if (!host || !trusted.has(host)) return c.json({ error: "host not allowed" }, 421);
+    if (!host || !trusted().has(host)) return c.json({ error: "host not allowed" }, 421);
     await next();
   });
 
@@ -85,6 +91,8 @@ export function createApp(opts: AppOptions): Hono {
       }
     });
   }
+
+  if (opts.api) mountRest(app, opts.api);
 
   const page = placeholderHtml
     .replaceAll("{{VERSION}}", escapeHtml(opts.version))

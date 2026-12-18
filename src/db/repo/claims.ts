@@ -89,3 +89,30 @@ export function listingsClaimedAs(db: Database, modelIds: readonly number[]): nu
     .all(...modelIds.map(String))
     .map((r) => r.id);
 }
+
+/** The user's active claim on an attribute from one source (user or agent), if any. */
+export function activeClaimOf(
+  db: Database,
+  userId: number,
+  listingId: number,
+  attr: string,
+  source: "user" | "agent" | "owner",
+): ClaimRow | null {
+  const r = db
+    .query<Raw, [number, number, string, string]>(
+      `SELECT ${COLUMNS} FROM claims WHERE user_id = ? AND listing_id = ? AND attr = ? AND source = ?
+       AND withdrawn_at IS NULL ORDER BY id DESC LIMIT 1`,
+    )
+    .get(userId, listingId, attr, source);
+  return r ? parse(r) : null;
+}
+
+/** Take back a withdrawal of one of the user's own claims (undo). */
+export function reinstateClaim(db: Database, userId: number, claimId: number): boolean {
+  return (
+    db.run(
+      "UPDATE claims SET withdrawn_at = NULL WHERE id = ? AND user_id = ? AND withdrawn_at IS NOT NULL",
+      [claimId, userId],
+    ).changes > 0
+  );
+}

@@ -6,16 +6,22 @@ import type { Database } from "bun:sqlite";
 import { loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
 import { getListings, listingObservations } from "../db/repo/listings.ts";
 import {
+  deleteModelNoteRow,
   deleteObservationRow,
+  deletePurchaseRow,
   getModelNote,
   getObservation,
   insertModelNote,
   insertObservationRow,
   insertPurchase,
+  listPurchases,
   type NewObservation,
   type ObservationPatch,
+  restoreObservationRow,
   updateModelNoteRow,
   updateObservationRow,
+  visibleModelNotes,
+  visibleObservations,
 } from "../db/repo/market.ts";
 import { setMark } from "../db/repo/marks.ts";
 import { insertNote, type NoteTopic, deleteNote as removeNote } from "../db/repo/notes.ts";
@@ -335,3 +341,75 @@ export function deleteListingNote(db: Database, userId: number, noteId: number):
 /** The current price, for recording what a listing cost when something was said about it. */
 export const currentPrice = (db: Database, listingId: number) =>
   listingObservations(db, listingId).at(-1)?.price ?? null;
+
+// ------------------------------------------------------------------------------ reads and undo
+
+/** An observation you may change, as it is now (for undo). */
+export function observationForEdit(db: Database, userId: number, id: number): MarketObservation {
+  return editableObservation(db, userId, id);
+}
+
+export function modelNoteForEdit(db: Database, userId: number, id: number): ModelNote {
+  return editableNote(db, userId, id);
+}
+
+export function observationsVisible(
+  db: Database,
+  userId: number,
+  opts: { modelIds?: number[]; kinds?: ObservationKind[]; listingId?: number } = {},
+): MarketObservation[] {
+  return visibleObservations(db, userId, opts);
+}
+
+export function modelNotesVisible(
+  db: Database,
+  userId: number,
+  opts: { modelIds?: number[]; kinds?: NoteKind[] } = {},
+): ModelNote[] {
+  return visibleModelNotes(db, userId, opts);
+}
+
+export function purchasesOf(db: Database, userId: number) {
+  return listPurchases(db, userId);
+}
+
+/** Undo add_market_observations: the rows go, and calibration is re-learned. */
+export function removeObservations(db: Database, ids: readonly number[], at: string): void {
+  db.transaction(() => {
+    for (const id of ids) deleteObservationRow(db, id);
+    recalibrate(db, at);
+  })();
+}
+
+/** Undo an edit or a delete: the observation as it was. */
+export function putObservationBack(db: Database, o: MarketObservation, at: string): void {
+  db.transaction(() => {
+    if (getObservation(db, o.id)) deleteObservationRow(db, o.id);
+    restoreObservationRow(db, o);
+    recalibrate(db, at);
+  })();
+}
+
+export function removeModelNote(db: Database, id: number): void {
+  deleteModelNoteRow(db, id);
+}
+
+export function putModelNoteBack(db: Database, n: ModelNote): void {
+  updateModelNoteRow(db, n.id, {
+    body: n.body,
+    structured: n.structured,
+    evidence: n.evidence,
+    confidence: n.confidence,
+    visibility: n.visibility,
+    sourceLabel: n.sourceLabel,
+    retiredAt: n.retiredAt,
+  });
+}
+
+/** Undo "Bought it": the purchase goes, and the listing's mark goes back as it was. */
+export function removePurchase(db: Database, userId: number, id: number, at: string): void {
+  db.transaction(() => {
+    if (!deletePurchaseRow(db, userId, id)) throw new MarketError("No such purchase.");
+    recalibrate(db, at);
+  })();
+}

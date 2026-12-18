@@ -213,3 +213,98 @@ export function listingTrackers(
   }
   return out.sort((a, b) => a.userId - b.userId);
 }
+
+export interface DetailsRow {
+  description: string | null;
+  photos: string[];
+  postedAt: string | null;
+  fetchedAt: string;
+}
+
+/** Fetched details (shared facts). Seller data is never stored for eBay (design §7.7). */
+export function getDetails(db: Database, listingId: number): DetailsRow | null {
+  const r = db
+    .query<
+      {
+        description: string | null;
+        photos: string | null;
+        postedAt: string | null;
+        fetchedAt: string;
+      },
+      [number]
+    >(
+      `SELECT description, photos_json AS photos, posted_at AS postedAt, fetched_at AS fetchedAt
+       FROM listing_details WHERE listing_id = ?`,
+    )
+    .get(listingId);
+  if (!r) return null;
+  const photos = r.photos ? (JSON.parse(r.photos) as unknown) : [];
+  return {
+    description: r.description,
+    photos: Array.isArray(photos) ? photos.filter((p): p is string => typeof p === "string") : [],
+    postedAt: r.postedAt,
+    fetchedAt: r.fetchedAt,
+  };
+}
+
+export function putDetails(
+  db: Database,
+  listingId: number,
+  d: { description: string | null; photos: readonly string[]; postedAt: string | null },
+  at: string,
+): void {
+  db.run(
+    `INSERT INTO listing_details (listing_id, description, photos_json, posted_at, fetched_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (listing_id) DO UPDATE SET description = excluded.description,
+       photos_json = excluded.photos_json, posted_at = excluded.posted_at,
+       fetched_at = excluded.fetched_at`,
+    [listingId, d.description, JSON.stringify(d.photos), d.postedAt, at],
+  );
+}
+
+/** Price history across every search: observations of finished runs, oldest first. */
+export function priceHistory(
+  db: Database,
+  listingId: number,
+): { runId: number; price: number | null; at: string }[] {
+  return db
+    .query<{ runId: number; price: number | null; at: string }, [number]>(
+      `SELECT o.run_id AS runId, o.price, COALESCE(r.finished_at, r.started_at) AS at
+       FROM observations o JOIN runs r ON r.id = o.run_id
+       WHERE o.listing_id = ? AND r.status IN ('ok', 'partial') ORDER BY o.run_id`,
+    )
+    .all(listingId);
+}
+
+export function checkHistory(
+  db: Database,
+  listingId: number,
+): { checkedAt: string; result: string; method: string; detail: string | null }[] {
+  return db
+    .query<{ checkedAt: string; result: string; method: string; detail: string | null }, [number]>(
+      `SELECT checked_at AS checkedAt, result, method, detail FROM availability_checks
+       WHERE listing_id = ? ORDER BY id`,
+    )
+    .all(listingId);
+}
+
+/**
+ * SYSTEM QUERY (crosses users on purpose): remove listings nobody needs any more, after a search
+ * is deleted (design §5.1): not observed anywhere, and with no marks, notes, feedback, claims,
+ * comparisons, want matches or purchases from anyone. Returns how many went.
+ */
+export function removeOrphanListings(db: Database): number {
+  return db.run(
+    `DELETE FROM listings WHERE
+       NOT EXISTS (SELECT 1 FROM observations o WHERE o.listing_id = listings.id)
+       AND NOT EXISTS (SELECT 1 FROM listing_marks m WHERE m.listing_id = listings.id)
+       AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.listing_id = listings.id)
+       AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.listing_id = listings.id)
+       AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.listing_id = listings.id)
+       AND NOT EXISTS (SELECT 1 FROM comparison_items ci WHERE ci.listing_id = listings.id)
+       AND NOT EXISTS (SELECT 1 FROM changes ch WHERE ch.listing_id = listings.id AND ch.kind = 'want_match')
+       AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.listing_id = listings.id)
+       AND NOT EXISTS (SELECT 1 FROM market_observations mo WHERE mo.listing_id = listings.id)`,
+  ).changes;
+}

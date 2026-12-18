@@ -40,3 +40,9 @@ export function listNotes(db: Database, userId: number, listingId: number): Note
 export function deleteNote(db: Database, userId: number, noteId: number): boolean {
   return db.run("DELETE FROM notes WHERE id = ? AND user_id = ?", [noteId, userId]).changes > 0;
 }
+
+export function getNoteRow(db: Database, userId: number, noteId: number): NoteRow | null {
+  return db
+    .query<NoteRow, [number, number]>(`SELECT ${COLUMNS} FROM notes WHERE id = ? AND user_id = ?`)
+    .get(noteId, userId);
+}

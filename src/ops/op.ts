@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The operation registry's building blocks (design §9): each operation is declared once, with its
+// schemas, REST route, MCP tool, permission and handler. Every call runs as the calling user,
+// writes record an activity row with what undo needs, and errors say how to fix the call.
+import { z } from "zod";
+import type { Env } from "../services/env.ts";
+
+export type { Env };
+
+import { recordActivity } from "../services/activity.ts";
+import { userFacing } from "../services/errors.ts";
+
+export type Permission = "member" | "owner";
+export type Actor = "user" | "agent";
+
+/** Who is calling: the session in the UI, or the token or OAuth grant over MCP. */
+export interface Caller {
+  userId: number;
+  role: "owner" | "member";
+  /** `user` from REST, `agent` from MCP. */
+  actor: Actor;
+  /** How the call arrived: "local" (loopback without sign-in), "session", or a token's name. */
+  via: string | null;
+}
+
+/** One write's record: what it touched, and the state before and after (design §5 activity). */
+export interface ActivityEntry {
+  target: string;
+  before?: unknown;
+  after?: unknown;
+}
+
+export interface OpContext {
+  caller: Caller;
+  env: Env;
+  /** The call's timestamp. */
+  at: string;
+  /** Record this write's activity (once per call). */
+  log(entry: ActivityEntry): void;
+}
+
+export interface UndoContext {
+  caller: Caller;
+  env: Env;
+  at: string;
+}
+
+export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export interface OpDef<I = unknown, O = unknown> {
+  name: string;
+  /** One line, for people: shown in the UI's help and the API list. */
+  summary: string;
+  /** For an agent (design §9.1): when to use it, what it returns. Defaults to the summary. */
+  description?: string;
+  input: z.ZodType<I>;
+  output: z.ZodType<O>;
+  rest: { method: Method; path: string };
+  /** The MCP tool (and action) it's presented as (design §9.1); built in milestone 9. */
+  mcp: { tool: string; action?: string };
+  permission: Permission;
+  writes: boolean;
+  /** The handler awaits the network (runs, checks, lookups), so it can't be one transaction. */
+  async?: boolean;
+  /** Writes that can't be undone say so here; the rest must have an undo. */
+  undo?:
+    | ((ctx: UndoContext, entry: { target: string; before: unknown; after: unknown }) => void)
+    | "never";
+  handler(ctx: OpContext, input: I): O | Promise<O>;
+}
+
+/** A refused call, with the HTTP status the REST adapter answers with. */
+export class OpError extends Error {
+  constructor(
+    readonly status: 400 | 401 | 403 | 404 | 409 | 500 | 502,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function op<I, O>(def: OpDef<I, O>): OpDef<I, O> {
+  return def;
+}
+
+function issues(err: z.ZodError): string {
+  return err.issues
+    .map((i) => `${i.path.length ? i.path.join(".") : "input"}: ${i.message}`)
+    .join("; ");
+}
+
+function toOpError(err: unknown): OpError {
+  if (err instanceof OpError) return err;
+  const u = userFacing(err);
+  if (u) return new OpError(u.status, u.message);
+  throw err;
+}
+
+/** Keep only the asked-for fields of each listed item (design §9.1 compact output). */
+function project(out: unknown, fields: readonly string[] | undefined): unknown {
+  if (!fields?.length || !out || typeof out !== "object" || !("items" in out)) return out;
+  const items = (out as { items: unknown }).items;
+  if (!Array.isArray(items)) return out;
+  const keep = new Set(["id", "listingId", ...fields]);
+  return {
+    ...out,
+    items: items.map((it) =>
+      it && typeof it === "object"
+        ? Object.fromEntries(Object.entries(it).filter(([k]) => keep.has(k)))
+        : it,
+    ),
+  };
+}
+
+/**
+ * Run an operation as the caller: permission, input validation, the handler, its activity row
+ * (in the same transaction for writes that don't touch the network), and output validation.
+ */
+export async function callOp<I, O>(
+  def: OpDef<I, O>,
+  caller: Caller,
+  raw: unknown,
+  env: Env,
+): Promise<O> {
+  if (def.permission === "owner" && caller.role !== "owner") {
+    throw new OpError(403, `Only the owner can use ${def.name}.`);
+  }
+  const parsed = def.input.safeParse(raw ?? {});
+  if (!parsed.success) throw new OpError(400, issues(parsed.error));
+  const input = parsed.data;
+  let entry: ActivityEntry | null = null;
+  const ctx: OpContext = {
+    caller,
+    env,
+    at: env.now().toISOString(),
+    log(e) {
+      if (entry) throw new Error(`${def.name} logged its activity twice`);
+      entry = e;
+    },
+  };
+  const record = () => {
+    if (!def.writes) return;
+    const e = entry as ActivityEntry | null;
+    recordActivity(
+      env.db,
+      {
+        userId: caller.userId,
+        actor: caller.actor,
+        via: caller.via,
+        op: def.name,
+        target: e?.target ?? null,
+        before: e?.before ?? null,
+        after: e?.after ?? (e ? null : input),
+      },
+      ctx.at,
+    );
+  };
+
+  let out: O;
+  try {
+    if (def.writes && !def.async) {
+      out = env.db.transaction(() => {
+        const r = def.handler(ctx, input);
+        if (r instanceof Promise) throw new Error(`${def.name} is async; declare it so`);
+        record();
+        return r;
+      })();
+    } else {
+      out = await def.handler(ctx, input);
+      record();
+    }
+  } catch (err) {
+    throw toOpError(err);
+  }
+  const checked = def.output.safeParse(out);
+  if (!checked.success) {
+    throw new OpError(
+      500,
+      `${def.name} produced output that doesn't match its schema: ${issues(checked.error)}`,
+    );
+  }
+  const fields = (input as { fields?: string[] } | null)?.fields;
+  return project(checked.data, fields) as O;
+}
+
+// ---------------------------------------------------------------------------------- list helpers
+
+/** limit, cursor and fields: every list operation takes them (design §9). */
+export const ListOpts = {
+  limit: z.number().int().min(1).max(500).optional(),
+  cursor: z.string().optional(),
+  /** Keep only these fields of each item (ids always stay). Comma-separated or a list. */
+  fields: z
+    .union([z.array(z.string()), z.string().transform((s) => s.split(",").map((f) => f.trim()))])
+    .optional(),
+};
+
+export function page<T>(
+  items: readonly T[],
+  opts: { limit?: number | undefined; cursor?: string | undefined },
+  defaultLimit = 50,
+): { items: T[]; nextCursor: string | null; total: number } {
+  let offset = 0;
+  if (opts.cursor) {
+    const m = /^o(\d+)$/.exec(Buffer.from(opts.cursor, "base64url").toString());
+    if (!m) throw new OpError(400, "cursor: not a cursor this list gave out; start without one");
+    offset = Number(m[1]);
+  }
+  const limit = opts.limit ?? defaultLimit;
+  const slice = items.slice(offset, offset + limit);
+  const next = offset + limit < items.length ? `o${offset + limit}` : null;
+  return {
+    items: slice,
+    nextCursor: next === null ? null : Buffer.from(next).toString("base64url"),
+    total: items.length,
+  };
+}
+
+export const listOf = <T extends z.ZodType>(item: T) =>
+  z.object({ items: z.array(item), nextCursor: z.string().nullable(), total: z.number().int() });
+
+/** An id from a path or a body. */
+export const Id = z.number().int().positive();
+
+/** A schema for an object a service builds and the UI reads as-is (deep pricing data and such). */
+export const typed = <T>() => z.custom<T>(() => true);
+
+/** "No such ..." for something the caller can't see, whether or not it exists for someone else. */
+export function notFound(what: string): OpError {
+  return new OpError(404, `No such ${what}.`);
+}

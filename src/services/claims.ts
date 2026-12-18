@@ -3,9 +3,12 @@
 import type { Database } from "bun:sqlite";
 import { getModelByKey, loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
 import {
+  activeClaimOf,
+  type ClaimRow,
   getClaim,
   addClaim as insertClaim,
   withdrawClaim as markWithdrawn,
+  reinstateClaim as reinstateRow,
 } from "../db/repo/claims.ts";
 import { getUser } from "../db/repo/users.ts";
 import { titleTokens } from "../domain/normalize.ts";
@@ -124,5 +127,51 @@ export function resolveAttribute(
     );
     noteWantMatches(db, { listingIds: [c.listingId], runId: null, at });
     return id;
+  })();
+}
+
+/** The attribute name as claims store it. */
+export function normalizeAttr(attr: string): string {
+  return attr === "model" ? "model" : titleTokens(attr).join(" ");
+}
+
+/** Your active claim on an attribute (before a new one replaces it), for undo. */
+export function ownActiveClaim(
+  db: Database,
+  userId: number,
+  listingId: number,
+  attr: string,
+  source: "user" | "agent" | "owner",
+): ClaimRow | null {
+  return activeClaimOf(db, userId, listingId, normalizeAttr(attr), source);
+}
+
+export function getClaimRow(db: Database, id: number): ClaimRow | null {
+  return getClaim(db, id);
+}
+
+/** Undo a withdrawal: the claim stands again. */
+export function reinstateClaim(db: Database, userId: number, claimId: number, at: string): void {
+  const claim = getClaim(db, claimId);
+  if (!claim || !reinstateRow(db, userId, claimId)) {
+    throw new ClaimError("That isn't one of your withdrawn claims.");
+  }
+  noteWantMatches(db, { listingIds: [claim.listingId], runId: null, at });
+}
+
+/** Undo a claim: withdraw it, and bring back the one it replaced. */
+export function takeBackClaim(
+  db: Database,
+  userId: number,
+  claimId: number,
+  replaced: number | null,
+  at: string,
+): void {
+  const claim = getClaim(db, claimId);
+  if (!claim) throw new ClaimError("No such claim.");
+  db.transaction(() => {
+    markWithdrawn(db, userId, claimId, at);
+    if (replaced !== null) reinstateRow(db, userId, replaced);
+    noteWantMatches(db, { listingIds: [claim.listingId], runId: null, at });
   })();
 }

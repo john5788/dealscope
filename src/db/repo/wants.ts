@@ -192,3 +192,25 @@ export function wantMatchNoted(
       .get(userId, wantId, listingId)?.n !== 0
   );
 }
+
+/** Delete one of the user's wants; its generated searches (and their runs) go with it. */
+export function deleteWantRow(db: Database, userId: number, wantId: number): boolean {
+  return db.run("DELETE FROM wants WHERE id = ? AND user_id = ?", [wantId, userId]).changes > 0;
+}
+
+export function updateWantParams(
+  db: Database,
+  userId: number,
+  wantId: number,
+  paramsJson: string,
+  at: string,
+): boolean {
+  return (
+    db.run("UPDATE wants SET params_json = ?, updated_at = ? WHERE id = ? AND user_id = ?", [
+      paramsJson,
+      at,
+      wantId,
+      userId,
+    ]).changes > 0
+  );
+}

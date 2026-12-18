@@ -6,13 +6,16 @@ import { getModel, loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
 import { insertChange } from "../db/repo/changes.ts";
 import { listingsClaimedAs } from "../db/repo/claims.ts";
 import { listingsClassifiedAs } from "../db/repo/classifications.ts";
-import { listingObservations } from "../db/repo/listings.ts";
+import { listingObservations, removeOrphanListings } from "../db/repo/listings.ts";
 import { type Actor, insertSearch, listSearches, updateSearch } from "../db/repo/searches.ts";
 import {
   activeWants,
+  deleteWantRow,
   getWant,
   insertWant,
+  listWants,
   updateWant,
+  updateWantParams,
   type WantPatch,
   type WantRow,
   wantMatchNoted,
@@ -29,9 +32,12 @@ import {
 } from "../domain/matching.ts";
 import { titleTokens } from "../domain/normalize.ts";
 import { parseQuery } from "../domain/query-syntax.ts";
+import type { RankingWeights } from "../domain/ranking.ts";
 import { type SearchParams, SearchParamsSchema } from "../domain/source-settings.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { scoreListings } from "./ranking.ts";
+
+export type { WantRow };
 
 /** A want request the caller can fix; the message says how. */
 export class WantError extends Error {}
@@ -358,6 +364,7 @@ export function wantResults(
   userId: number,
   wantId: number,
   now: string,
+  weights?: RankingWeights,
 ): WantResult[] {
   const matches = wantMatches(db, userId, wantId);
   const levels = new Map(matches.map((m) => [m.listingId, { level: m.level, reasons: m.reasons }]));
@@ -365,7 +372,7 @@ export function wantResults(
     db,
     userId,
     matches.map((m) => m.listingId),
-    { query: null, wantLevels: levels, now },
+    { query: null, wantLevels: levels, now, ...(weights ? { weights } : {}) },
   );
   const order: Record<MatchLevel, number> = { match: 0, likely: 1, mismatch: 2 };
   return matches
@@ -436,4 +443,90 @@ export function wantModel(db: Database, want: WantRow) {
   return want.modelId === null
     ? null
     : getModel(db, resolveModelId(db, want.modelId) ?? want.modelId);
+}
+
+/** How each of your active wants sees one listing (get_listing): matches and likely ones only. */
+export function wantLevelsForListing(
+  db: Database,
+  userId: number,
+  listingId: number,
+): { wantId: number; name: string; level: MatchLevel; reasons: string[] }[] {
+  const catalog = loadCatalog(db);
+  const view = viewsFor(db, userId, [listingId], catalog).get(listingId);
+  if (!view) return [];
+  const out: { wantId: number; name: string; level: MatchLevel; reasons: string[] }[] = [];
+  for (const want of listWants(db, userId)) {
+    if (want.status !== "active") continue;
+    const spec = liveSpec(db, want);
+    const r = matchLevel(spec, view, scopeModels(spec, catalog.models));
+    if (r.level !== "mismatch")
+      out.push({ wantId: want.id, name: want.name, level: r.level, reasons: r.reasons });
+  }
+  return out;
+}
+
+/** Delete a want with its generated searches; returns the want as it was. */
+export function deleteWant(db: Database, userId: number, wantId: number): WantRow {
+  const want = getWant(db, userId, wantId);
+  if (!want) throw new WantError("No such want.");
+  deleteWantRow(db, userId, wantId);
+  removeOrphanListings(db);
+  return want;
+}
+
+/** The want's generated queries, active ones only. */
+export function wantQueries(db: Database, userId: number, wantId: number): string[] {
+  return listSearches(db, userId, { wantId }).map((s) => s.query);
+}
+
+export function getWantRow(db: Database, userId: number, wantId: number): WantRow | null {
+  return getWant(db, userId, wantId);
+}
+
+export function listWantRows(db: Database, userId: number): WantRow[] {
+  return listWants(db, userId);
+}
+
+/** Put a want's fields back as they were (undo of an edit). */
+export function restoreWantFields(db: Database, userId: number, before: WantRow, at: string): void {
+  db.transaction(() => {
+    updateWant(
+      db,
+      userId,
+      before.id,
+      {
+        name: before.name,
+        modelId: before.modelId,
+        scope: before.scope,
+        constraints: before.constraints,
+        textFilter: before.textFilter,
+        targetPrice: before.targetPrice,
+        maxPrice: before.maxPrice,
+        condition: before.condition,
+        status: before.status,
+        scheduleMinutes: before.scheduleMinutes,
+      },
+      at,
+    );
+    noteWantMatches(db, { wantIds: [before.id], at, runId: null });
+  })();
+}
+
+/** The want's active generated searches. */
+export function wantSearchIds(db: Database, userId: number, wantId: number): number[] {
+  return listSearches(db, userId, { wantId }).map((s) => s.id);
+}
+
+/** Change the source settings a want's searches run with; they follow at once. */
+export function setWantParams(
+  db: Database,
+  userId: number,
+  wantId: number,
+  params: SearchParams,
+  at: string,
+): void {
+  const json = JSON.stringify(SearchParamsSchema.parse(params));
+  if (!updateWantParams(db, userId, wantId, json, at)) throw new WantError("No such want.");
+  for (const s of listSearches(db, userId, { wantId }))
+    updateSearch(db, userId, s.id, { paramsJson: json });
 }

@@ -143,6 +143,7 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
 - **Config files:** `Bun.TOML.parse` reads `config.toml`; a small pure-JS TOML library (for example `smol-toml`) writes it when the owner edits settings.
 - **Passwords:** `Bun.password` (argon2id).
 - **Configuration:** instance settings live in `config.toml` in the Dealscope home folder (§4.4), editable by the owner from the Admin page and through MCP (except secrets). Each user's own settings live in the database (§4.5).
+  - An edit is checked against the schema before the file is written, and applies at once (sources, their limits, trusted hosts, ranking weights). The listen address and port need a restart, so they're changed in the file only. The file's comments aren't kept after an edit.
   - Environment variables (`DEALSCOPE_*`) override it.
   - Secrets come from the environment or the `.env` file in the home folder. They are never written to the config and never readable through the API or MCP.
 - **Data:** in the home folder's `data/` directory (§4.4).
@@ -460,6 +461,9 @@ changes(id INTEGER PK AUTOINCREMENT,      -- id doubles as the "since" cursor
 - When a search is deleted, delete its runs, observations, hides and changes. Then remove listings that are no longer observed anywhere and carry no marks, notes, feedback, claims, comparisons or want matches for any user.
 - **Who hears about a change.** "New" is per search: it goes to the search's owner only. Price changes, gone and back are facts about the listing, so they go to **everyone following it**: users with an unarchived search that has observed it (the row names their search that saw it most recently), and users with a mark on it other than "passed". A user who wasn't following a listing before this run gets only its "new" row, not a price change they never saw the other side of. Target met goes to each user whose target the price just crossed, once per crossing.
 - `activity` stores enough of the before state to undo each write. Undo writes a new activity row; it never deletes history.
+  - One row per write, naming its target (`mark:12`, `search:3`, `feedback:12:agent` …).
+  - Undo is refused while a later write to the same target still stands: undo that one first, so nothing newer is silently lost.
+  - A few writes can't be undone and say so: deleting a search or a want, splitting a model, runs, catalog lookups, and undo itself. Deleting is final, which is why Claude may only archive or pause unless you asked (§10.4).
 
 ### 5.2 Derived states
 
@@ -862,13 +866,16 @@ op({
 
 - The REST adapter registers a Hono route per operation. The MCP adapter **groups operations into a small set of tools** (§9.1), still generated from the registry.
 - Every operation runs as the calling user: the session in the UI, or the token or OAuth grant over MCP. Each operation declares a permission: `member` (default) or `owner`.
-- Writes record an `activity` row with the user, the actor (`user` from REST, `agent` from MCP), and which token or client it came through.
+- Writes record an `activity` row with the user, the actor (`user` from REST, `agent` from MCP), and which token or client it came through (`local` on loopback without sign-in). A write that doesn't touch the network runs in one transaction with its activity row.
+- **REST conventions:** reads are `GET` with query parameters, typed by the operation's schema (`limit=5`, `includeHidden=true`, `fields=name,query`); writes take a JSON object; path parameters fill in ids. Refusals are 400 (with the field and why), 403, 404 (also for anything belonging to someone else), 409 (a conflict, such as a search already running) and 502 (a marketplace failed); anything unexpected is a plain 500 that's logged, never shown.
 - **Parity test:** every operation is reachable through both adapters: as a REST route, and as an MCP tool or a tool action. The only REST-only exceptions are listed in one place:
   - `GET /api/image` and the static files
   - security steps that must stay with the person: sign-in, accepting an invite, changing a password, creating a token
 
   MCP-only operations are fine: `find_deals`, and returning photos as images.
 - **Isolation test:** for every operation, with two users, A's call never returns or changes B's personal data. Owner operations reject members.
+  - It runs both ways (a member against the owner, the owner against a member), calls each operation with A's own ids and, where it takes ids, with B's, and fails when an operation has no row in it.
+  - Two things are facts, not personal data: shared market knowledge, which the owner moderates (§7.9), and change-log rows that shared facts produce for B (a price change, or a friend's claim bringing a listing into B's want, §5.1). B's existing rows must stay as they were.
 - Owner operations live in a separate `admin` tool that's **only listed for owner sessions**, and is marked sensitive so clients ask before calling it.
 - Tool descriptions are written for an agent, and every list operation supports `limit`, `cursor` and a compact `fields` option.
 
@@ -892,8 +899,8 @@ About 60 operations as 60 tools would be unwieldy for an agent: long tool lists 
 | Tool | Actions |
 |---|---|
 | `searches` | list, create, update, delete, run, run_all, list_runs |
-| `wants` | list, create, update, delete, run, matches, from_listing |
-| `listings` | details, mark, hide, unhide, add_note, delete_note |
+| `wants` | list, create, update, delete, run, matches, from_listing, from_search |
+| `listings` | details, mark, hide, unhide, add_note, delete_note, clear_feedback |
 | `claims` | add, withdraw, resolve (owner) |
 | `catalog` | search, get_model, lookup, list_new |
 | `market` | add_observations, list, update, delete, add_note, list_notes, update_note, retire_note, record_purchase, list_purchases |
@@ -924,8 +931,8 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 |---|---|
 | Context | `get_context`: preferences, wants with best matches, saved and passed listings with notes, targets, recent searches with counts, source health, pending suggestions |
 | Searches | `list_searches`, `create_search` (saved or scratch), `update_search` (rename, query, params, schedule, archive, promote scratch), `delete_search`, `run_search`, `run_all`, `list_runs` |
-| Results | `get_results`, with filters (`new_only`, `dropped_only`, `hide_passed`, `hide_too_much`, `saved_only`, `include_hidden`), sort (score, price ↑↓, biggest drop), `group_by_product`, `limit`, `cursor`, `fields` |
-| Wants | `list_wants`, `create_want` (model or series plus constraints, or a temporary want with a text filter), `update_want` (constraints, scope, target, status, generated queries, schedule), `delete_want`, `run_want`, `get_want_matches` (by level), `want_from_listing` |
+| Results | `get_results` (a search or a want), with filters (`new_only`, `dropped_only`, `hide_passed`, `hide_too_much`, `saved_only`, `include_hidden`, `include_gone`; hidden and gone listings are left out unless asked for), sort (score, price ↑↓, biggest drop), `group_by_product`, `limit`, `cursor`, `fields` |
+| Wants | `list_wants`, `create_want` (model or series plus constraints, or a temporary want with a text filter), `update_want` (constraints, scope, target, status, generated queries, schedule), `delete_want`, `run_want`, `get_want_matches` (by level), `want_from_listing`, `want_from_search` (a scratch search's words become a want; §7.1) |
 | Listings | `get_listing` (history, checks, notes, marks, classification with claims and disputes, condition signals, feedback including friend warnings, want matches, comparable range), `get_listing_details` (fetches if stale), `mark_listing`, `hide_listing` / `unhide_listing`, `add_note`, `delete_note` |
 | Feedback and claims | `give_feedback` (👍/👎 plus reasons), `clear_feedback`, `add_claim` (model or axis value, with evidence), `withdraw_claim`, `resolve_attribute` (owner) |
 | Market knowledge | `add_market_observations` (one or many), `list_market_observations`, `update_market_observation`, `delete_market_observation`, `add_model_note`, `list_model_notes`, `update_model_note`, `retire_model_note`, `record_purchase` ("Bought it"), `list_purchases` |
@@ -935,9 +942,9 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 | Changes | `whats_changed` (since a cursor; returns the new cursor) |
 | Preferences | `get_preferences`, `update_preferences` (replace or append), `suggest_preference`, `list_suggestions`, `resolve_suggestion` |
 | Activity | `list_activity`, `undo` |
-| Sources and settings | `list_sources` (with each source's settings schema), `test_source`, `get_settings`, `update_settings` (home location and radius, per-source settings, default schedule), `find_places` (city or ZIP autocomplete), `list_craigslist_regions` (nearest first) |
+| Sources and settings | `list_sources` (with each source's settings schema), `test_source` (one small search with your settings, nothing saved; a success clears a blocked source, a failure isn't counted), `get_settings`, `update_settings` (home location as a city or ZIP, radius, per-source settings, default schedule), `find_places` (city or ZIP autocomplete), `list_craigslist_regions` (nearest first) |
 | Account | `get_account`, `list_tokens`, `revoke_token`, `list_connected_apps`, `revoke_connected_app` (creating tokens and changing passwords are UI-only) |
-| Admin (owner) | `list_users`, `create_invite`, `list_invites`, `revoke_invite`, `set_user_status` (disable or enable), `create_password_reset`, `get_usage`, `get_instance_settings`, `update_instance_settings` (sources, source limits, rate limits, quotas, trusted hosts; never secrets) |
+| Admin (owner) | `list_users`, `create_invite`, `list_invites`, `revoke_invite`, `set_user_status` (disable or enable), `create_password_reset`, `get_usage`, `get_instance_settings`, `update_instance_settings` (sources, source limits, rate limits, quotas, trusted hosts, ranking weights; never secrets) |
 
 ## 10. The agent
 
@@ -987,7 +994,7 @@ The MCP server's instructions text should tell the agent to:
 
 ## 11. Ranking
 
-Ranking is one pure function, `rank(listing, observations, classification, condition_signals, comps, marks, feedback, friend_warnings, want_match, context) -> Score(value, base, reasons[], warnings[])`. It has no I/O, takes its weights as an argument (the default set lives with it, carries a version, and becomes owner-editable through config with the operations), and returns warnings separately from reasons.
+Ranking is one pure function, `rank(listing, observations, classification, condition_signals, comps, marks, feedback, friend_warnings, want_match, context) -> Score(value, base, reasons[], warnings[])`. It has no I/O, takes its weights as an argument (the default set lives with it and carries a version; the owner overrides any weight in the `[ranking]` table of `config.toml`, through `update_instance_settings`), and returns warnings separately from reasons.
 
 **Base deal score, 0–100:**
 - relevance to the query (title similarity, model-token match)

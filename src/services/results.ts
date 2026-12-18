@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ranked results for a search or a want, with the filters and sorts of get_results (design §9.2).
+import type { Database } from "bun:sqlite";
+import { loadCatalog } from "../db/repo/catalog.ts";
+import { getListings, listingChecks, listingObservations } from "../db/repo/listings.ts";
+import { getMarks } from "../db/repo/marks.ts";
+import { hiddenListings } from "../db/repo/searches.ts";
+import { getWant } from "../db/repo/wants.ts";
+import { isGone, priceState, targetMet } from "../domain/derive.ts";
+import type { RankingWeights } from "../domain/ranking.ts";
+import { viewsFor } from "./listing-facts.ts";
+import { searchResults } from "./search-results.ts";
+import { requireSearch } from "./searches.ts";
+import { ServiceError } from "./service-error.ts";
+import { wantResults } from "./wants.ts";
+
+export type ResultSort = "score" | "price_asc" | "price_desc" | "biggest_drop";
+
+export interface ResultsQuery {
+  searchId?: number | undefined;
+  wantId?: number | undefined;
+  newOnly?: boolean | undefined;
+  droppedOnly?: boolean | undefined;
+  hidePassed?: boolean | undefined;
+  hideTooMuch?: boolean | undefined;
+  savedOnly?: boolean | undefined;
+  includeHidden?: boolean | undefined;
+  /** Gone listings are left out unless asked for. */
+  includeGone?: boolean | undefined;
+  sort?: ResultSort | undefined;
+}
+
+export interface ResultItem {
+  listingId: number;
+  source: string;
+  title: string;
+  url: string;
+  imageUrl: string | null;
+  location: string | null;
+  price: number | null;
+  firstPrice: number | null;
+  new: boolean;
+  missing: boolean;
+  stillUp: boolean;
+  gone: boolean;
+  droppedThisRun: boolean;
+  priceDropOverall: boolean;
+  targetPrice: number | null;
+  targetMet: boolean;
+  verdict: string | null;
+  tooMuch: boolean;
+  hidden: boolean;
+  /** In a want's results: match, likely or mismatch. */
+  level: string | null;
+  modelId: number | null;
+  model: string | null;
+  score: number;
+  reasons: string[];
+  warnings: string[];
+}
+
+export interface Results {
+  latestRun: { id: number; seq: number; status: string } | null;
+  items: ResultItem[];
+  /** With groupByProduct: listing ids per catalog model, in result order. */
+  groups: { modelId: number | null; model: string; listingIds: number[] }[] | null;
+}
+
+function base(
+  db: Database,
+  userId: number,
+  q: ResultsQuery,
+  now: string,
+  weights?: RankingWeights,
+) {
+  if ((q.searchId === undefined) === (q.wantId === undefined)) {
+    throw new ServiceError("Give a searchId or a wantId (one of them).");
+  }
+  if (q.searchId !== undefined) {
+    requireSearch(db, userId, q.searchId);
+    const r = searchResults(db, userId, q.searchId, {
+      now,
+      sort: "score",
+      ...(weights ? { weights } : {}),
+    });
+    const hidden = hiddenListings(db, q.searchId);
+    return {
+      latestRun: r.latestRun,
+      rows: r.listings.map((l) => ({
+        listingId: l.listingId,
+        new: l.new,
+        missing: l.missing,
+        stillUp: l.stillUp,
+        gone: l.gone,
+        droppedThisRun: l.droppedThisRun,
+        hidden: hidden.has(l.listingId),
+        level: null as string | null,
+        score: l.score,
+        reasons: l.reasons,
+        warnings: l.warnings,
+      })),
+    };
+  }
+  const wantId = q.wantId as number;
+  if (!getWant(db, userId, wantId)) throw new ServiceError("No such want.", "not_found");
+  return {
+    latestRun: null,
+    rows: wantResults(db, userId, wantId, now, weights).map((w) => ({
+      listingId: w.listingId,
+      new: false,
+      missing: false,
+      stillUp: false,
+      gone: isGone(listingChecks(db, w.listingId), listingObservations(db, w.listingId)),
+      droppedThisRun: false,
+      hidden: false,
+      level: w.level as string | null,
+      score: w.score,
+      reasons: w.reasons,
+      warnings: w.warnings,
+    })),
+  };
+}
+
+export function results(
+  db: Database,
+  userId: number,
+  q: ResultsQuery & { groupByProduct?: boolean | undefined },
+  now: string,
+  weights?: RankingWeights,
+): Results {
+  const b = base(db, userId, q, now, weights);
+  const ids = b.rows.map((r) => r.listingId);
+  const listings = getListings(db, ids);
+  const marks = getMarks(db, userId, ids);
+  const catalog = loadCatalog(db);
+  const views = viewsFor(db, userId, ids, catalog);
+  const names = new Map(catalog.models.map((m) => [m.id, m.displayName]));
+  let items: ResultItem[] = b.rows.map((r) => {
+    const l = listings.get(r.listingId);
+    const p = priceState(listingObservations(db, r.listingId));
+    const m = marks.get(r.listingId);
+    const modelId = views.get(r.listingId)?.modelId ?? null;
+    return {
+      ...r,
+      source: l?.source ?? "",
+      title: l?.title ?? "",
+      url: l?.url ?? "",
+      imageUrl: l?.image_url ?? null,
+      location: l?.location ?? null,
+      price: p.current,
+      firstPrice: p.first,
+      priceDropOverall: p.dropOverall,
+      targetPrice: m?.targetPrice ?? null,
+      targetMet: targetMet(m?.targetPrice ?? null, p.current),
+      verdict: m?.verdict ?? null,
+      tooMuch: !!m?.tooMuchAt,
+      modelId,
+      model: modelId === null ? null : (names.get(modelId) ?? null),
+    };
+  });
+  items = items.filter(
+    (i) =>
+      (q.includeHidden || !i.hidden) &&
+      (q.includeGone || !i.gone) &&
+      (!q.newOnly || i.new) &&
+      (!q.droppedOnly || i.droppedThisRun || i.priceDropOverall) &&
+      (!q.hidePassed || i.verdict !== "passed") &&
+      (!q.hideTooMuch || !i.tooMuch || i.targetMet) &&
+      (!q.savedOnly || i.verdict === "saved"),
+  );
+  const price = (i: ResultItem, dir: 1 | -1) =>
+    i.price === null ? Number.POSITIVE_INFINITY : dir * i.price;
+  const drop = (i: ResultItem) =>
+    i.price !== null && i.firstPrice !== null ? i.firstPrice - i.price : Number.NEGATIVE_INFINITY;
+  const sorts: Record<ResultSort, (a: ResultItem, b: ResultItem) => number> = {
+    score: (a, b) => b.score - a.score,
+    price_asc: (a, b) => price(a, 1) - price(b, 1),
+    price_desc: (a, b) => price(a, -1) - price(b, -1),
+    biggest_drop: (a, b) => drop(b) - drop(a),
+  };
+  // A want's results keep their level order (matches first) under the chosen sort.
+  const levelOrder = (i: ResultItem) =>
+    ({ match: 0, likely: 1, mismatch: 2 })[i.level ?? "match"] ?? 0;
+  const sort = sorts[q.sort ?? "score"];
+  items.sort((a, b) => levelOrder(a) - levelOrder(b) || sort(a, b) || a.listingId - b.listingId);
+
+  let groups: Results["groups"] = null;
+  if (q.groupByProduct) {
+    const by = new Map<string, { modelId: number | null; model: string; listingIds: number[] }>();
+    for (const i of items) {
+      const key = String(i.modelId);
+      const g = by.get(key) ?? {
+        modelId: i.modelId,
+        model: i.model ?? "Unknown product",
+        listingIds: [],
+      };
+      g.listingIds.push(i.listingId);
+      by.set(key, g);
+    }
+    groups = [...by.values()];
+  }
+  return { latestRun: b.latestRun, items, groups };
+}

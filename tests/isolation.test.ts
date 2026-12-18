@@ -1,0 +1,510 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The isolation test (design §9): for every operation, with two users, A's call never returns or
+// changes B's personal data, and owner operations reject members. It runs both ways: a member
+// against the owner's data, and the owner against a member's. Each operation is called with A's
+// own ids, and, where it takes ids, with B's: those calls must be refused and change nothing.
+// Adding an operation without a row here fails the test.
+import type { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
+import {
+  addAliases,
+  addAxisValues,
+  bumpCatalogVersion,
+  insertModel,
+} from "../src/db/repo/catalog.ts";
+import { upsertListing } from "../src/db/repo/listings.ts";
+import { putReference } from "../src/db/repo/source-reference.ts";
+import type { Caller } from "../src/ops/op.ts";
+import { OPS } from "../src/ops/registry.ts";
+import { classifyListings } from "../src/services/classification.ts";
+import { T0 } from "./helpers/db.ts";
+import { item, page } from "./helpers/fake-source.ts";
+import { type OpsWorld, opsWorld } from "./helpers/ops.ts";
+
+const MARKER = "SECRET_B";
+const B_PLACE = "Fairbanks";
+
+/**
+ * B's change log may grow from shared facts others discover (design §5.1: price changes, gone and
+ * back reach everyone following a listing; a friend's claim can bring a listing into B's want).
+ * What was there must stay as it was, and nothing else may be added.
+ */
+const FACT_NOTIFICATIONS = new Set([
+  "want_match",
+  "price_drop",
+  "price_rise",
+  "gone",
+  "back",
+  "target_met",
+]);
+function changeLogKept(
+  db: Database,
+  userId: number,
+  before: { id: number; kind: string }[],
+): boolean {
+  const after = db
+    .query<{ id: number; kind: string }, [number]>(
+      "SELECT * FROM changes WHERE user_id = ? ORDER BY id",
+    )
+    .all(userId);
+  const kept = JSON.stringify(after.slice(0, before.length)) === JSON.stringify(before);
+  return kept && after.slice(before.length).every((c) => FACT_NOTIFICATIONS.has(c.kind));
+}
+const changeLog = (db: Database, userId: number) =>
+  db
+    .query<{ id: number; kind: string }, [number]>(
+      "SELECT * FROM changes WHERE user_id = ? ORDER BY id",
+    )
+    .all(userId);
+
+/** Every personal row of one user (design §4.5), as text, to compare before and after. */
+function personal(db: Database, userId: number): string {
+  const q = (sql: string) => db.query(sql).all(userId);
+  return JSON.stringify({
+    searches: q("SELECT * FROM searches WHERE user_id = ? ORDER BY id"),
+    hides: q(
+      "SELECT h.* FROM search_hides h JOIN searches s ON s.id = h.search_id WHERE s.user_id = ? ORDER BY h.search_id, h.listing_id",
+    ),
+    runs: q(
+      "SELECT r.* FROM runs r JOIN searches s ON s.id = r.search_id WHERE s.user_id = ? ORDER BY r.id",
+    ),
+    wants: q("SELECT * FROM wants WHERE user_id = ? ORDER BY id"),
+    marks: q("SELECT * FROM listing_marks WHERE user_id = ? ORDER BY listing_id"),
+    notes: q("SELECT * FROM notes WHERE user_id = ? ORDER BY id"),
+    preferences: q("SELECT * FROM preferences WHERE user_id = ?"),
+    suggestions: q("SELECT * FROM preference_suggestions WHERE user_id = ? ORDER BY id"),
+    comparisons: q("SELECT * FROM comparisons WHERE user_id = ? ORDER BY id"),
+    items: q(
+      "SELECT i.* FROM comparison_items i JOIN comparisons c ON c.id = i.comparison_id WHERE c.user_id = ? ORDER BY 1, 2",
+    ),
+    feedback: q("SELECT * FROM feedback WHERE user_id = ? ORDER BY listing_id, author"),
+    activity: q("SELECT * FROM activity WHERE user_id = ? ORDER BY id"),
+    agentState: q("SELECT * FROM agent_state WHERE user_id = ? ORDER BY key"),
+    settings: q("SELECT * FROM user_settings WHERE user_id = ?"),
+    sourceSettings: q("SELECT * FROM user_source_settings WHERE user_id = ? ORDER BY source"),
+    purchases: q("SELECT * FROM purchases WHERE user_id = ? ORDER BY id"),
+    // Shared market knowledge is a fact about the world the owner moderates (design §7.9); only
+    // private items are personal.
+    observations: q(
+      "SELECT * FROM market_observations WHERE reported_by = ? AND visibility = 'private' ORDER BY id",
+    ),
+    modelNotes: q(
+      "SELECT * FROM model_notes WHERE reported_by = ? AND visibility = 'private' ORDER BY id",
+    ),
+    claims: q("SELECT * FROM claims WHERE user_id = ? ORDER BY id"),
+    signals: q("SELECT * FROM condition_signals WHERE user_id = ? ORDER BY rowid"),
+  });
+}
+
+interface Ids {
+  m1: number;
+  m2: number;
+  m3: number;
+  m4: number;
+  bListing: number;
+  bListing2: number;
+  aListing: number;
+  aListing2: number;
+  b: {
+    search: number;
+    want: number;
+    note: number;
+    comparison: number;
+    suggestion: number;
+    privateObservation: number;
+    sharedObservation: number;
+    modelNote: number;
+    claim: number;
+    activity: number;
+  };
+  a: {
+    search: number;
+    scratch: number;
+    want: number;
+    note: number;
+    comparison: number;
+    suggestion: number;
+    observation: number;
+    modelNote: number;
+    claim: number;
+    activity: number;
+  };
+}
+
+type Row = [name: string, own: (ids: Ids) => unknown, theirs?: (ids: Ids) => unknown];
+
+// In call order: reads and edits first, deletions last.
+const TABLE: Row[] = [
+  ["get_context", () => ({})],
+  ["whats_changed", () => ({ since: 0 })],
+  ["list_searches", () => ({ includeArchived: true })],
+  ["create_search", () => ({ query: "garmin venu", kind: "saved" })],
+  [
+    "update_search",
+    (i) => ({ searchId: i.a.search, name: "mine" }),
+    (i) => ({ searchId: i.b.search, name: "x" }),
+  ],
+  ["run_search", (i) => ({ searchId: i.a.search }), (i) => ({ searchId: i.b.search })],
+  ["run_all", () => ({})],
+  ["list_runs", (i) => ({ searchId: i.a.search }), (i) => ({ searchId: i.b.search })],
+  ["get_results", (i) => ({ searchId: i.a.search }), (i) => ({ searchId: i.b.search })],
+  ["list_wants", () => ({})],
+  ["create_want", (i) => ({ modelId: i.m1, constraints: { size: "47mm" } })],
+  [
+    "update_want",
+    (i) => ({ wantId: i.a.want, targetPrice: 300 }),
+    (i) => ({ wantId: i.b.want, targetPrice: 1 }),
+  ],
+  ["run_want", (i) => ({ wantId: i.a.want }), (i) => ({ wantId: i.b.want })],
+  ["get_want_matches", (i) => ({ wantId: i.a.want }), (i) => ({ wantId: i.b.want })],
+  ["want_from_listing", (i) => ({ listingId: i.aListing })],
+  ["want_from_search", (i) => ({ searchId: i.a.scratch }), (i) => ({ searchId: i.b.search })],
+  ["get_listing", (i) => ({ listingId: i.bListing })],
+  ["get_listing_details", (i) => ({ listingId: i.bListing })],
+  ["mark_listing", (i) => ({ listingId: i.bListing, verdict: "saved" })],
+  [
+    "hide_listing",
+    (i) => ({ searchId: i.a.search, listingIds: [i.aListing] }),
+    (i) => ({ searchId: i.b.search, listingIds: [i.bListing] }),
+  ],
+  [
+    "unhide_listing",
+    (i) => ({ searchId: i.a.search, listingIds: [i.aListing] }),
+    (i) => ({ searchId: i.b.search, listingIds: [i.bListing2] }),
+  ],
+  ["add_note", (i) => ({ listingId: i.bListing, body: "my own note" })],
+  ["give_feedback", (i) => ({ listingId: i.bListing, vote: 1 })],
+  ["clear_feedback", (i) => ({ listingId: i.bListing })],
+  ["add_claim", (i) => ({ listingId: i.aListing2, attr: "model", value: String(i.m1) })],
+  ["withdraw_claim", (i) => ({ claimId: i.a.claim }), (i) => ({ claimId: i.b.claim })],
+  ["resolve_attribute", (i) => ({ listingId: i.aListing2, attr: "size", value: "47mm" })],
+  ["add_market_observations", (i) => ({ items: [{ kind: "retail", modelId: i.m1, price: 799 }] })],
+  ["list_market_observations", () => ({})],
+  [
+    "update_market_observation",
+    (i) => ({ observationId: i.a.observation, price: 780 }),
+    (i) => ({ observationId: i.b.privateObservation, price: 1 }),
+  ],
+  ["add_model_note", (i) => ({ modelId: i.m1, kind: "identify", body: "51mm has a bigger bezel" })],
+  ["list_model_notes", () => ({})],
+  [
+    "update_model_note",
+    (i) => ({ noteId: i.a.modelNote, body: "edited" }),
+    (i) => ({ noteId: i.b.modelNote, body: "x" }),
+  ],
+  ["record_purchase", (i) => ({ listingId: i.aListing, price: 400 })],
+  ["list_purchases", () => ({})],
+  ["search_catalog", () => ({ q: "fenix" })],
+  ["get_model", (i) => ({ modelId: i.m1 })],
+  ["request_catalog_lookup", () => ({ phrase: "garmin venu" })],
+  ["list_new_models", () => ({})],
+  [
+    "get_comparables",
+    (i) => ({ modelId: i.m1, constraints: { size: "51mm" } }),
+    (i) => ({ wantId: i.b.want }),
+  ],
+  ["list_comparisons", () => ({})],
+  ["create_comparison", (i) => ({ name: "mine", listingIds: [i.aListing] })],
+  [
+    "update_comparison",
+    (i) => ({ comparisonId: i.a.comparison, name: "renamed" }),
+    (i) => ({ comparisonId: i.b.comparison, name: "x" }),
+  ],
+  ["get_preferences", () => ({})],
+  ["update_preferences", () => ({ body: "mine" })],
+  ["suggest_preference", () => ({ body: "skip bands" })],
+  ["list_suggestions", () => ({})],
+  [
+    "resolve_suggestion",
+    (i) => ({ suggestionId: i.a.suggestion, decision: "dismiss" }),
+    (i) => ({ suggestionId: i.b.suggestion, decision: "accept" }),
+  ],
+  ["list_sources", () => ({})],
+  ["test_source", () => ({ source: "facebook", query: "garmin" })],
+  ["get_settings", () => ({})],
+  ["update_settings", () => ({ home: "Austin, TX" })],
+  ["find_places", () => ({ q: "Austin" })],
+  ["list_craigslist_regions", () => ({})],
+  ["get_instance_settings", () => ({})],
+  ["update_instance_settings", () => ({ ranking: { thumbsUp: 11 } })],
+  ["catalog_report", () => ({})],
+  ["reject_model", (i) => ({ modelId: i.m4 })],
+  ["merge_models", (i) => ({ from: i.m2, into: i.m3 })],
+  ["split_model", (i) => ({ modelId: i.m3, aliases: ["fr965"], displayName: "FR965" })],
+  ["list_activity", () => ({})],
+  ["undo", (i) => ({ activityId: i.a.activity }), (i) => ({ activityId: i.b.activity })],
+  ["retire_model_note", (i) => ({ noteId: i.a.modelNote }), (i) => ({ noteId: i.b.modelNote })],
+  [
+    "delete_market_observation",
+    (i) => ({ observationId: i.a.observation }),
+    (i) => ({ observationId: i.b.privateObservation }),
+  ],
+  ["delete_note", (i) => ({ noteId: i.a.note }), (i) => ({ noteId: i.b.note })],
+  [
+    "delete_comparison",
+    (i) => ({ comparisonId: i.a.comparison }),
+    (i) => ({ comparisonId: i.b.comparison }),
+  ],
+  ["delete_want", (i) => ({ wantId: i.a.want }), (i) => ({ wantId: i.b.want })],
+  ["delete_search", (i) => ({ searchId: i.a.search }), (i) => ({ searchId: i.b.search })],
+];
+
+function listing(w: OpsWorld, id: string, title: string): number {
+  return upsertListing(
+    w.db,
+    {
+      source: "facebook",
+      sourceListingId: id,
+      url: `https://example.test/${id}`,
+      title,
+      imageUrl: null,
+      location: null,
+      condition: "used",
+      seller: null,
+      mpn: null,
+      category: null,
+      rawJson: null,
+    },
+    T0,
+  );
+}
+
+function model(w: OpsWorld, key: string, name: string, aliases: string[], sizes: string[]): number {
+  const [brand, family, rest] = key.split("|") as [string, string, string];
+  const { id } = insertModel(
+    w.db,
+    { key, brand, family, model: rest, series: null, displayName: name, status: "established" },
+    T0,
+  );
+  addAliases(w.db, id, aliases);
+  addAxisValues(
+    w.db,
+    id,
+    sizes.map((value) => ({ axis: "size", value, origin: "title" as const })),
+  );
+  return id;
+}
+
+async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
+  w.env.sources = [w.facebook];
+  const m1 = model(w, "garmin|fenix|8", "Fenix 8", ["fenix 8"], ["47mm", "51mm"]);
+  const m2 = model(w, "garmin|forerunner|265", "Forerunner 265", ["forerunner 265"], []);
+  const m3 = model(w, "garmin|forerunner|965", "Forerunner 965", ["forerunner 965", "fr965"], []);
+  const m4 = model(w, "garmin|venu|3", "Venu 3", ["venu 3"], []);
+  bumpCatalogVersion(w.db, T0);
+  putReference(
+    w.db,
+    "craigslist",
+    "regions",
+    [{ hostname: "austin", name: "Austin", state: "TX", lat: 30.27, lon: -97.74 }],
+    T0,
+  );
+
+  // B's world, through the operations, every text carrying the marker.
+  const call = <T>(name: string, input: unknown, as = B) => w.call<T>(name, as, input);
+  const bSearch = await call<{ id: number }>("create_search", {
+    query: "garmin fenix",
+    name: `${MARKER} search`,
+  });
+  w.facebook.script = [
+    page(item("b1", 500, "Garmin Fenix 8 51mm"), item("b2", 450, "Garmin Fenix 8 51mm sapphire")),
+  ];
+  await call("run_search", { searchId: bSearch.id });
+  const id = (sid: string) =>
+    (
+      w.db
+        .query<{ id: number }, [string]>("SELECT id FROM listings WHERE source_listing_id = ?")
+        .get(sid) as { id: number }
+    ).id;
+  const bListing = id("b1");
+  const bListing2 = id("b2");
+  const bWant = await call<{ want: { id: number } }>("create_want", {
+    modelId: m1,
+    constraints: { size: "51mm" },
+    name: `${MARKER} want`,
+  });
+  await call("mark_listing", { listingId: bListing, verdict: "saved", targetPrice: 400 });
+  const bNote = await call<{ id: number }>("add_note", {
+    listingId: bListing,
+    body: `${MARKER} note`,
+  });
+  await call("add_note", { listingId: bListing, body: `${MARKER} seller`, topic: "seller" });
+  await call("give_feedback", {
+    listingId: bListing2,
+    vote: -1,
+    reasons: ["too_expensive"],
+    note: `${MARKER} feedback`,
+  });
+  await call("update_preferences", { body: `${MARKER} preferences` });
+  const bSuggestion = await call<{ id: number }>("suggest_preference", {
+    body: `${MARKER} suggestion`,
+  });
+  const bComparison = await call<{ id: number }>("create_comparison", {
+    name: `${MARKER} comparison`,
+    listingIds: [bListing],
+  });
+  await call("update_comparison", {
+    comparisonId: bComparison.id,
+    notes: { [bListing]: `${MARKER} item note` },
+  });
+  const priv = await call<{ ids: number[] }>("add_market_observations", {
+    items: [
+      {
+        kind: "sold",
+        modelId: m1,
+        price: 480,
+        visibility: "private",
+        evidence: `${MARKER} evidence`,
+      },
+    ],
+  });
+  const shared = await call<{ ids: number[] }>("add_market_observations", {
+    items: [{ kind: "sold", modelId: m1, price: 490, constraints: { size: "51mm" } }],
+  });
+  const bModelNote = await call<{ id: number }>("add_model_note", {
+    modelId: m1,
+    kind: "issue",
+    body: `${MARKER} model note`,
+    visibility: "private",
+  });
+  await call("record_purchase", { listingId: bListing2, price: 410, share: false });
+  await call("update_settings", {
+    home: `${B_PLACE}, AK`,
+    sources: { facebook: { radiusMiles: 33 } },
+  });
+  await call("hide_listing", { searchId: bSearch.id, listingIds: [bListing2] });
+  const bClaim = await call<{ claimId: number }>("add_claim", {
+    listingId: bListing,
+    attr: "size",
+    value: "51mm",
+  });
+  const bActivity = (
+    w.db
+      .query<{ id: number }, [number]>("SELECT MAX(id) AS id FROM activity WHERE user_id = ?")
+      .get(B.userId) as { id: number }
+  ).id;
+
+  // A's own things, to act on.
+  const aListing = listing(w, "a1", "Garmin Fenix 8 47mm");
+  const aListing2 = listing(w, "a2", "Garmin Fenix 8 solar");
+  classifyListings(w.db, [aListing, aListing2], T0);
+  const aSearch = await call<{ id: number }>("create_search", { query: "garmin forerunner" }, A);
+  const aScratch = await call<{ id: number }>(
+    "create_search",
+    { query: "garmin venu", kind: "scratch" },
+    A,
+  );
+  const aWant = await call<{ want: { id: number } }>(
+    "create_want",
+    { spec: "garmin vivoactive", name: "mine" },
+    A,
+  );
+  const aNote = await call<{ id: number }>("add_note", { listingId: aListing, body: "mine" }, A);
+  const aComparison = await call<{ id: number }>("create_comparison", { name: "mine" }, A);
+  const aSuggestion = await call<{ id: number }>("suggest_preference", { body: "mine" }, A);
+  const aObs = await call<{ ids: number[] }>(
+    "add_market_observations",
+    { items: [{ kind: "event", sourceLabel: "sale" }] },
+    A,
+  );
+  const aModelNote = await call<{ id: number }>(
+    "add_model_note",
+    { modelId: m1, kind: "identify", body: "mine" },
+    A,
+  );
+  const aClaim = await call<{ claimId: number }>(
+    "add_claim",
+    { listingId: aListing, attr: "size", value: "47mm" },
+    A,
+  );
+  await call("mark_listing", { listingId: aListing, verdict: "saved" }, A);
+  const aActivity = (
+    w.db
+      .query<{ id: number }, [number]>("SELECT MAX(id) AS id FROM activity WHERE user_id = ?")
+      .get(A.userId) as { id: number }
+  ).id;
+  // A's runs see only A's own listing, so nothing B follows changes price.
+  w.facebook.script = [];
+  w.facebook.search = async () => page(item("a1", 300, "Garmin Fenix 8 47mm"));
+
+  return {
+    m1,
+    m2,
+    m3,
+    m4,
+    bListing,
+    bListing2,
+    aListing,
+    aListing2,
+    b: {
+      search: bSearch.id,
+      want: bWant.want.id,
+      note: bNote.id,
+      comparison: bComparison.id,
+      suggestion: bSuggestion.id,
+      privateObservation: priv.ids[0] as number,
+      sharedObservation: shared.ids[0] as number,
+      modelNote: bModelNote.id,
+      claim: bClaim.claimId,
+      activity: bActivity,
+    },
+    a: {
+      search: aSearch.id,
+      scratch: aScratch.id,
+      want: aWant.want.id,
+      note: aNote.id,
+      comparison: aComparison.id,
+      suggestion: aSuggestion.id,
+      observation: aObs.ids[0] as number,
+      modelNote: aModelNote.id,
+      claim: aClaim.claimId,
+      activity: aActivity,
+    },
+  };
+}
+
+test("the table covers every operation", () => {
+  expect(TABLE.map(([n]) => n).sort()).toEqual(OPS.map((o) => o.name).sort());
+});
+
+for (const direction of ["a member against the owner", "the owner against a member"] as const) {
+  describe(`isolation: ${direction}`, () => {
+    test("A's calls never return or change B's personal data", async () => {
+      const w = opsWorld();
+      const [A, B] =
+        direction === "a member against the owner" ? [w.friend, w.owner] : [w.owner, w.friend];
+      const ids = await seed(w, A, B);
+      const leaks: string[] = [];
+      const changed: string[] = [];
+      const wrong: string[] = [];
+      for (const [name, own, theirs] of TABLE) {
+        const def = OPS.find((o) => o.name === name);
+        for (const [label, input] of [
+          ["own", own(ids)],
+          ...(theirs ? [["theirs", theirs(ids)]] : []),
+        ] as const) {
+          const before = personal(w.db, B.userId);
+          const log = changeLog(w.db, B.userId);
+          let out: unknown = null;
+          let status = 200;
+          try {
+            out = await w.call(name, A, input);
+          } catch (err) {
+            status = (err as { status?: number }).status ?? 500;
+            out = (err as Error).message;
+          }
+          const text = JSON.stringify(out);
+          if (text.includes(MARKER) || text.includes(B_PLACE)) leaks.push(`${name} (${label})`);
+          if (personal(w.db, B.userId) !== before || !changeLogKept(w.db, B.userId, log))
+            changed.push(`${name} (${label})`);
+          const ownerOnly = def?.permission === "owner" && A.role !== "owner";
+          if (label === "own" && status !== (ownerOnly ? 403 : 200))
+            wrong.push(`${name} (own): ${status} ${String(out)}`);
+          if (label === "theirs" && (status < 400 || status >= 500))
+            wrong.push(`${name} (theirs): ${status}`);
+        }
+      }
+      expect({ leaks, changed, wrong }).toEqual({ leaks: [], changed: [], wrong: [] });
+    }, 30_000);
+  });
+}

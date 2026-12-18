@@ -111,3 +111,30 @@ export function acceptedRules(
     .filter((s): s is SuggestionRow & { rule: PreferenceRule } => s.rule !== null)
     .map((s) => ({ rule: s.rule, text: s.body }));
 }
+
+/** Undo helpers: remove a suggestion, or put a resolved one back to pending. */
+export function deleteSuggestion(db: Database, userId: number, id: number): boolean {
+  return (
+    db.run("DELETE FROM preference_suggestions WHERE id = ? AND user_id = ?", [id, userId])
+      .changes > 0
+  );
+}
+
+export function reopenSuggestion(db: Database, userId: number, id: number): boolean {
+  return (
+    db.run(
+      "UPDATE preference_suggestions SET status = 'pending', resolved_at = NULL WHERE id = ? AND user_id = ?",
+      [id, userId],
+    ).changes > 0
+  );
+}
+
+/** Put the note back as it was (null: no note at all). */
+export function restorePreferences(
+  db: Database,
+  userId: number,
+  p: { body: string; updatedAt: string; updatedBy: Actor } | null,
+): void {
+  db.run("DELETE FROM preferences WHERE user_id = ?", [userId]);
+  if (p) setPreferences(db, userId, p.body, p.updatedBy, p.updatedAt);
+}

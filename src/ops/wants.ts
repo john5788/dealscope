@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Wants (design §7.1, §9.2): a product you're looking for, matched across the shared pool.
+import { z } from "zod";
+import { SearchParamsSchema } from "../domain/source-settings.ts";
+import { ServiceError } from "../services/errors.ts";
+import { runSearchesNow, scratchToWant, unarchiveSearch } from "../services/searches.ts";
+import {
+  createWant,
+  deleteWant,
+  editWant,
+  getWantRow,
+  listWantRows,
+  restoreWantFields,
+  setWantParams,
+  setWantQueries,
+  type WantCreated,
+  type WantRow,
+  wantFromListing,
+  wantModel,
+  wantQueries,
+  wantResults,
+  wantSearchIds,
+} from "../services/wants.ts";
+import {
+  Id,
+  ListOpts,
+  listOf,
+  notFound,
+  type OpContext,
+  op,
+  page,
+  type UndoContext,
+} from "./op.ts";
+import { Constraints, Money, RunOut, Schedule, Scope, WantOut } from "./schemas.ts";
+
+const target = (id: number) => `want:${id}`;
+
+function wantOut(ctx: OpContext, w: WantRow): z.infer<typeof WantOut> {
+  const { db } = ctx.env;
+  return {
+    id: w.id,
+    name: w.name,
+    modelId: w.modelId,
+    model: wantModel(db, w)?.displayName ?? null,
+    scope: w.scope,
+    constraints: w.constraints,
+    textFilter: w.textFilter,
+    targetPrice: w.targetPrice,
+    maxPrice: w.maxPrice,
+    condition: w.condition,
+    params: SearchParamsSchema.parse(JSON.parse(w.paramsJson)),
+    status: w.status,
+    scheduleMinutes: w.scheduleMinutes,
+    createdBy: w.createdBy,
+    createdAt: w.createdAt,
+    updatedAt: w.updatedAt,
+    queries: wantQueries(db, w.userId, w.id),
+  };
+}
+
+function requireWant(ctx: OpContext, id: number): WantRow {
+  const w = getWantRow(ctx.env.db, ctx.caller.userId, id);
+  if (!w) throw notFound("want");
+  return w;
+}
+
+const CreatedOut = z.object({
+  want: WantOut,
+  /** True when the catalog doesn't know the product: the want matches on its words alone. */
+  temporary: z.boolean(),
+  /** want_match changes written for listings already in the pool. */
+  matches: z.number(),
+  /** A phrase to look up in the catalog (request_catalog_lookup) when the model is still provisional. */
+  lookup: z.string().nullable(),
+});
+
+function created(ctx: OpContext, c: WantCreated) {
+  ctx.log({ target: target(c.wantId), after: { id: c.wantId, queries: c.queries } });
+  return {
+    want: wantOut(ctx, requireWant(ctx, c.wantId)),
+    temporary: c.temporary,
+    matches: c.matches,
+    lookup: c.lookup,
+  };
+}
+
+const undoCreate = (ctx: UndoContext, e: { after: unknown }) => {
+  deleteWant(ctx.env.db, ctx.caller.userId, (e.after as { id: number }).id);
+};
+
+const WantFields = {
+  name: z.string().optional(),
+  scope: Scope.optional(),
+  constraints: Constraints.optional(),
+  targetPrice: Money.nullable().optional(),
+  maxPrice: Money.nullable().optional(),
+  condition: z.enum(["new", "used"]).nullable().optional(),
+  params: SearchParamsSchema.optional(),
+  scheduleMinutes: Schedule.optional(),
+};
+
+const strip = <T extends object>(o: T) =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as {
+    [K in keyof T]: Exclude<T[K], undefined>;
+  };
+
+export const listWants = op({
+  name: "list_wants",
+  summary: "List your wants",
+  input: z
+    .object({ status: z.enum(["active", "paused", "found"]).optional(), ...ListOpts })
+    .strict(),
+  output: listOf(WantOut),
+  rest: { method: "GET", path: "/api/wants" },
+  mcp: { tool: "wants", action: "list" },
+  permission: "member",
+  writes: false,
+  handler: (ctx, i) =>
+    page(
+      listWantRows(ctx.env.db, ctx.caller.userId)
+        .filter((w) => !i.status || w.status === i.status)
+        .map((w) => wantOut(ctx, w)),
+      i,
+    ),
+});
+
+export const createWantOp = op({
+  name: "create_want",
+  summary:
+    "Create a want: a catalog model plus constraints, or words for a product the catalog doesn't know",
+  description:
+    'Give spec ("Fenix 8 51mm sapphire"), or modelId with constraints (axis → value, from get_model). If the catalog doesn\'t know the product, the want matches on its words (temporary: true); say so to the user. Find models with search_catalog first; use request_catalog_lookup if one is missing. Never invent model names or axis values.',
+  input: z
+    .object({
+      spec: z.string().min(1).optional(),
+      modelId: Id.optional(),
+      textFilter: z.string().nullable().optional(),
+      ...WantFields,
+    })
+    .strict(),
+  output: CreatedOut,
+  rest: { method: "POST", path: "/api/wants" },
+  mcp: { tool: "wants", action: "create" },
+  permission: "member",
+  writes: true,
+  undo: undoCreate,
+  handler: (ctx, i) =>
+    created(
+      ctx,
+      createWant(
+        ctx.env.db,
+        ctx.caller.userId,
+        { ...strip(i), createdBy: ctx.caller.actor },
+        ctx.at,
+      ),
+    ),
+});
+
+export const updateWantOp = op({
+  name: "update_want",
+  summary: "Change a want: constraints, scope, prices, status, schedule, or its generated queries",
+  input: z
+    .object({
+      wantId: Id,
+      modelId: Id.nullable().optional(),
+      textFilter: z.string().nullable().optional(),
+      status: z.enum(["active", "paused", "found"]).optional(),
+      /** Replace the generated queries (one to six). */
+      queries: z.array(z.string().min(1)).min(1).max(6).optional(),
+      ...WantFields,
+    })
+    .strict(),
+  output: WantOut,
+  rest: { method: "PATCH", path: "/api/wants/:wantId" },
+  mcp: { tool: "wants", action: "update" },
+  permission: "member",
+  writes: true,
+  undo(ctx, e) {
+    const before = e.before as { want: WantRow; queries: string[] };
+    restoreWantFields(ctx.env.db, ctx.caller.userId, before.want, ctx.at);
+    setWantParams(
+      ctx.env.db,
+      ctx.caller.userId,
+      before.want.id,
+      SearchParamsSchema.parse(JSON.parse(before.want.paramsJson)),
+      ctx.at,
+    );
+    const now = wantQueries(ctx.env.db, ctx.caller.userId, before.want.id);
+    if (JSON.stringify(now) !== JSON.stringify(before.queries)) {
+      setWantQueries(ctx.env.db, ctx.caller.userId, before.want.id, before.queries, ctx.at);
+    }
+  },
+  handler(ctx, i) {
+    const before = requireWant(ctx, i.wantId);
+    const queriesBefore = wantQueries(ctx.env.db, ctx.caller.userId, i.wantId);
+    const { wantId, queries, params, ...rest } = strip(i);
+    const patch = Object.keys(rest).length ? rest : null;
+    if (!patch && !queries && !params) throw new ServiceError("Nothing to change.");
+    if (params) setWantParams(ctx.env.db, ctx.caller.userId, wantId, params, ctx.at);
+    if (patch) editWant(ctx.env.db, ctx.caller.userId, wantId, patch, ctx.at);
+    if (queries) setWantQueries(ctx.env.db, ctx.caller.userId, wantId, queries, ctx.at);
+    ctx.log({ target: target(wantId), before: { want: before, queries: queriesBefore }, after: i });
+    return wantOut(ctx, requireWant(ctx, wantId));
+  },
+});
+
+export const deleteWantOp = op({
+  name: "delete_want",
+  summary: "Delete a want and its generated searches",
+  description:
+    'Can\'t be undone. Claude may delete a want only when the user explicitly asked (userAsked: true); otherwise pause it (update_want with status: "paused").',
+  input: z.object({ wantId: Id, userAsked: z.boolean().optional() }).strict(),
+  output: z.object({ deleted: z.number() }),
+  rest: { method: "DELETE", path: "/api/wants/:wantId" },
+  mcp: { tool: "wants", action: "delete" },
+  permission: "member",
+  writes: true,
+  undo: "never",
+  handler(ctx, i) {
+    const w = requireWant(ctx, i.wantId);
+    if (ctx.caller.actor === "agent" && !i.userAsked) {
+      throw new ServiceError(
+        "Claude can delete a want only when the user explicitly asked (userAsked: true). Pause it instead.",
+        "forbidden",
+      );
+    }
+    deleteWant(ctx.env.db, ctx.caller.userId, w.id);
+    ctx.log({ target: target(w.id), before: { name: w.name } });
+    return { deleted: w.id };
+  },
+});
+
+export const runWantOp = op({
+  name: "run_want",
+  summary: "Run a want's generated searches now",
+  input: z.object({ wantId: Id }).strict(),
+  output: z.object({ runs: z.array(RunOut.nullable()), errors: z.array(z.string()) }),
+  rest: { method: "POST", path: "/api/wants/:wantId/run" },
+  mcp: { tool: "wants", action: "run" },
+  permission: "member",
+  writes: true,
+  async: true,
+  undo: "never",
+  async handler(ctx, i) {
+    const w = requireWant(ctx, i.wantId);
+    const ids = wantSearchIds(ctx.env.db, ctx.caller.userId, w.id);
+    const out = await runSearchesNow(
+      ctx.env,
+      ctx.caller.userId,
+      ids,
+      ctx.caller.actor === "agent" ? "agent" : "ui",
+    );
+    ctx.log({ target: `runs:want:${w.id}`, after: { searches: ids.length } });
+    return {
+      runs: out.map((o) => o.result),
+      errors: out.flatMap((o) => (o.error ? [o.error] : [])),
+    };
+  },
+});
+
+export const getWantMatches = op({
+  name: "get_want_matches",
+  summary: "A want's matches across the shared listing pool, by level, ranked",
+  description:
+    "Listings matching the want (match), possibly matching it (likely: something is unknown, disputed or provisional), and mismatches its own searches found. Resolve likely ones by reading details and photos, then add_claim with evidence.",
+  input: z
+    .object({ wantId: Id, level: z.enum(["match", "likely", "mismatch"]).optional(), ...ListOpts })
+    .strict(),
+  output: listOf(
+    z.object({
+      listingId: z.number(),
+      level: z.enum(["match", "likely", "mismatch"]),
+      score: z.number(),
+      reasons: z.array(z.string()),
+      warnings: z.array(z.string()),
+    }),
+  ),
+  rest: { method: "GET", path: "/api/wants/:wantId/matches" },
+  mcp: { tool: "wants", action: "matches" },
+  permission: "member",
+  writes: false,
+  handler(ctx, i) {
+    requireWant(ctx, i.wantId);
+    const all = wantResults(
+      ctx.env.db,
+      ctx.caller.userId,
+      i.wantId,
+      ctx.at,
+      ctx.env.rankingWeights(),
+    );
+    return page(
+      all.filter((m) => !i.level || m.level === i.level),
+      i,
+    );
+  },
+});
+
+export const wantFromListingOp = op({
+  name: "want_from_listing",
+  summary: "Create a want from a listing: its model, with the axis values it has",
+  input: z.object({ listingId: Id, ...WantFields }).strict(),
+  output: CreatedOut,
+  rest: { method: "POST", path: "/api/listings/:listingId/want" },
+  mcp: { tool: "wants", action: "from_listing" },
+  permission: "member",
+  writes: true,
+  undo: undoCreate,
+  handler: (ctx, i) => {
+    const { listingId, ...rest } = strip(i);
+    return created(
+      ctx,
+      wantFromListing(
+        ctx.env.db,
+        ctx.caller.userId,
+        listingId,
+        { ...rest, createdBy: ctx.caller.actor },
+        ctx.at,
+      ),
+    );
+  },
+});
+
+export const wantFromSearchOp = op({
+  name: "want_from_search",
+  summary: "Turn a scratch search into a want from its words; the scratch search is archived",
+  input: z.object({ searchId: Id }).strict(),
+  output: CreatedOut,
+  rest: { method: "POST", path: "/api/searches/:searchId/want" },
+  mcp: { tool: "wants", action: "from_search" },
+  permission: "member",
+  writes: true,
+  undo(ctx, e) {
+    const { id, searchId } = e.after as { id: number; searchId: number };
+    deleteWant(ctx.env.db, ctx.caller.userId, id);
+    unarchiveSearch(ctx.env.db, ctx.caller.userId, searchId);
+  },
+  handler(ctx, i) {
+    const c = scratchToWant(ctx.env.db, ctx.caller.userId, i.searchId, ctx.caller.actor, ctx.at);
+    ctx.log({ target: target(c.wantId), after: { id: c.wantId, searchId: i.searchId } });
+    return {
+      want: wantOut(ctx, requireWant(ctx, c.wantId)),
+      temporary: c.temporary,
+      matches: c.matches,
+      lookup: c.lookup,
+    };
+  },
+});
+
+export const WANT_OPS = [
+  listWants,
+  createWantOp,
+  updateWantOp,
+  deleteWantOp,
+  runWantOp,
+  getWantMatches,
+  wantFromListingOp,
+  wantFromSearchOp,
+];

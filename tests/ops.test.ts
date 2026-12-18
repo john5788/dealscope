@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Calling operations (design §9): the calling user, permissions, validation, activity rows,
+// compact lists, and a search from creation to ranked results.
+import { describe, expect, test } from "bun:test";
+import { activityFor } from "../src/services/activity.ts";
+import { item, page } from "./helpers/fake-source.ts";
+import { opsWorld, refusal } from "./helpers/ops.ts";
+
+describe("the runner", () => {
+  test("owner operations refuse members", async () => {
+    const w = opsWorld();
+    expect(await refusal(w.call("get_instance_settings", w.friend))).toEqual({
+      status: 403,
+      message: "Only the owner can use get_instance_settings.",
+    });
+    expect(await refusal(w.call("get_instance_settings", w.owner))).toBeNull();
+  });
+
+  test("invalid input says which field and why", async () => {
+    const w = opsWorld();
+    const r = await refusal(w.call("create_search", w.owner, { query: "", nope: 1 }));
+    expect(r?.status).toBe(400);
+    expect(r?.message).toContain("query");
+    expect(r?.message).toContain("nope");
+  });
+
+  test("service errors come back as 400 or 404 with their advice", async () => {
+    const w = opsWorld();
+    expect(await refusal(w.call("update_search", w.owner, { searchId: 99, name: "x" }))).toEqual({
+      status: 404,
+      message: "No such search.",
+    });
+    const r = await refusal(w.call("create_want", w.owner, { modelId: 12345 }));
+    expect(r).toEqual({
+      status: 400,
+      message: "Unknown model. Use the catalog search or ask for a catalog lookup first.",
+    });
+  });
+
+  test("writes log one activity row with the caller's actor and channel; reads log nothing", async () => {
+    const w = opsWorld();
+    await w.call("list_searches", w.owner);
+    const s = await w.call<{ id: number }>("create_search", w.ownerAgent, {
+      query: "garmin fenix",
+    });
+    const rows = activityFor(w.db, w.owner.userId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      op: "create_search",
+      actor: "agent",
+      via: "test-token",
+      target: `search:${s.id}`,
+    });
+    expect(activityFor(w.db, w.friend.userId)).toEqual([]);
+  });
+
+  test("a refused write leaves no activity row and no change", async () => {
+    const w = opsWorld();
+    expect((await refusal(w.call("create_want", w.owner, { modelId: 404 })))?.status).toBe(400);
+    expect(activityFor(w.db, w.owner.userId)).toEqual([]);
+    expect(w.db.query("SELECT COUNT(*) AS n FROM wants").get()).toEqual({ n: 0 });
+  });
+
+  test("lists page with limit and cursor, and fields keeps rows short", async () => {
+    const w = opsWorld();
+    for (const q of ["a", "b", "c"]) await w.call("create_search", w.owner, { query: q });
+    const first = await w.call<{
+      items: { id: number; name?: string; query?: string }[];
+      nextCursor: string;
+      total: number;
+    }>("list_searches", w.owner, { limit: 2, fields: "name" });
+    expect(first.total).toBe(3);
+    expect(first.items).toEqual([
+      { id: 1, name: "a" },
+      { id: 2, name: "b" },
+    ]);
+    const second = await w.call<{ items: { name: string }[]; nextCursor: string | null }>(
+      "list_searches",
+      w.owner,
+      {
+        limit: 2,
+        cursor: first.nextCursor,
+        fields: ["name"],
+      },
+    );
+    expect(second.items.map((s) => s.name)).toEqual(["c"]);
+    expect(second.nextCursor).toBeNull();
+    expect((await refusal(w.call("list_searches", w.owner, { cursor: "bogus" })))?.status).toBe(
+      400,
+    );
+  });
+});
+
+describe("a search, end to end through the operations", () => {
+  test("create, run, results, mark, hide; runs are the caller's own", async () => {
+    const w = opsWorld({ sources: [] });
+    const cl = w.facebook;
+    w.env.sources = [cl];
+    cl.script = [page(item("a", 300), item("b", 250), item("c", 400, "Garmin Fenix band"))];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin fenix" });
+    const run = await w.call<{ status: string; observed: number }>("run_search", w.owner, {
+      searchId: s.id,
+    });
+    expect(run).toMatchObject({ status: "ok", observed: 3 });
+    expect((await refusal(w.call("run_search", w.friend, { searchId: s.id })))?.status).toBe(404);
+
+    const r = await w.call<{
+      items: { listingId: number; title: string; new: boolean; price: number }[];
+    }>("get_results", w.owner, { searchId: s.id, sort: "price_asc" });
+    expect(r.items.map((i) => i.price)).toEqual([250, 300, 400]);
+    expect(r.items.every((i) => i.new)).toBe(true);
+
+    const [cheapest] = r.items;
+    if (!cheapest) throw new Error("no results");
+    await w.call("mark_listing", w.owner, { listingId: cheapest.listingId, verdict: "passed" });
+    const hidePassed = await w.call<{ items: unknown[] }>("get_results", w.owner, {
+      searchId: s.id,
+      hidePassed: true,
+    });
+    expect(hidePassed.items).toHaveLength(2);
+
+    await w.call("hide_listing", w.owner, { searchId: s.id, listingIds: [r.items[2]?.listingId] });
+    const shown = await w.call<{ items: unknown[] }>("get_results", w.owner, { searchId: s.id });
+    expect(shown.items).toHaveLength(2);
+    const all = await w.call<{ items: { hidden: boolean }[] }>("get_results", w.owner, {
+      searchId: s.id,
+      includeHidden: true,
+    });
+    expect(all.items.filter((i) => i.hidden)).toHaveLength(1);
+
+    const summary = await w.call<{ items: { counts: { total: number; new: number } }[] }>(
+      "list_searches",
+      w.owner,
+    );
+    expect(summary.items[0]?.counts).toMatchObject({ total: 3, new: 3 });
+  });
+
+  test("run_search hands new listings' photos to the pre-warm hook", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    const urls: string[][] = [];
+    w.env.prewarmImages = (u) => urls.push(u);
+    w.facebook.script = [
+      page({ ...item("a", 100), imageUrl: "https://images.craigslist.org/a.jpg" }),
+    ];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
+    await w.call("run_search", w.owner, { searchId: s.id });
+    expect(urls).toEqual([["https://images.craigslist.org/a.jpg"]]);
+  });
+
+  test("Claude may delete only its own scratch searches unless the user asked", async () => {
+    const w = opsWorld();
+    const saved = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
+    const scratch = await w.call<{ id: number }>("create_search", w.ownerAgent, {
+      query: "fenix",
+      kind: "scratch",
+    });
+    expect(
+      (await refusal(w.call("delete_search", w.ownerAgent, { searchId: saved.id })))?.status,
+    ).toBe(400);
+    expect(
+      await refusal(w.call("delete_search", w.ownerAgent, { searchId: scratch.id })),
+    ).toBeNull();
+    expect(
+      await refusal(w.call("delete_search", w.ownerAgent, { searchId: saved.id, userAsked: true })),
+    ).toBeNull();
+  });
+
+  test("the owner's settings apply at once: a source turned off isn't searched", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
+    await w.call("update_instance_settings", w.owner, {
+      sources: { facebook: { enabled: false } },
+    });
+    const run = await w.call<{ status: string; sources: { status: string }[] }>(
+      "run_search",
+      w.owner,
+      {
+        searchId: s.id,
+      },
+    );
+    expect(run.sources[0]?.status).toBe("disabled");
+    expect(w.facebook.queries).toHaveLength(0);
+    const got = await w.call<{ config: { sources: { facebook: { enabled: boolean } } } }>(
+      "get_instance_settings",
+      w.owner,
+    );
+    expect(got.config.sources.facebook.enabled).toBe(false);
+  });
+
+  test("ranking weights the owner sets change scores, visibly", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    w.facebook.script = [page(item("a", 300))];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin fenix" });
+    await w.call("run_search", w.owner, { searchId: s.id });
+    const before = await w.call<{ items: { listingId: number; score: number }[] }>(
+      "get_results",
+      w.owner,
+      {
+        searchId: s.id,
+      },
+    );
+    const id = before.items[0]?.listingId as number;
+    await w.call("give_feedback", w.owner, { listingId: id, vote: 1 });
+    const mid = await w.call<{ items: { score: number }[] }>("get_results", w.owner, {
+      searchId: s.id,
+    });
+    await w.call("update_instance_settings", w.owner, { ranking: { thumbsUp: 30 } });
+    const after = await w.call<{ items: { score: number }[] }>("get_results", w.owner, {
+      searchId: s.id,
+    });
+    expect((after.items[0]?.score ?? 0) - (mid.items[0]?.score ?? 0)).toBe(20);
+    const settings = await w.call<{ rankingWeights: { thumbsUp: number; version: number } }>(
+      "get_instance_settings",
+      w.owner,
+    );
+    expect(settings.rankingWeights).toMatchObject({ thumbsUp: 30, version: 1 });
+  });
+});

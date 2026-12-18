@@ -3,14 +3,16 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { createApp } from "./app.ts";
-import { assertSafeListenAddress, ConfigError, loadConfig } from "./config.ts";
+import { assertSafeListenAddress, ConfigError, fileInstanceStore, loadConfig } from "./config.ts";
 import { openDatabase } from "./db/connection.ts";
 import { MigrationError, migrate } from "./db/migrate.ts";
 import { purgeExpiredAsking } from "./db/repo/comps.ts";
 import { Home, resolveHomeLocation } from "./home.ts";
 import { createLogger, rotateLogs } from "./log.ts";
+import { OPS } from "./ops/registry.ts";
+import { createEnv } from "./services/env.ts";
 import { createImageCache } from "./services/images.ts";
-import { ensureOwner, recoverInterruptedRuns } from "./services/setup.ts";
+import { ensureOwner, localOwner, recoverInterruptedRuns } from "./services/setup.ts";
 import { COMMIT, COMPILED, SOURCE_URL, VERSION } from "./version.ts";
 
 const USAGE = `Usage: dealscope [--home <folder>]
@@ -53,7 +55,8 @@ function main(argv: string[]): number | undefined {
   const log = createLogger({ logsDir: home.logsDir });
 
   try {
-    const { instance } = loadConfig(home, process.env);
+    const config = loadConfig(home, process.env);
+    const { instance } = config;
     // Sign-in arrives in milestone 11; until then only loopback addresses are allowed.
     assertSafeListenAddress(instance, false);
 
@@ -91,12 +94,38 @@ function main(argv: string[]): number | undefined {
     purgeAsking();
     setInterval(purgeAsking, 3600 * 1000).unref();
 
+    // The operations run against the live config: the owner's edits apply at once.
+    const store = fileInstanceStore(home, process.env, config);
+    const env = createEnv({
+      db,
+      instance: store,
+      secrets: config.secrets,
+      // New listings' thumbnails, fetched in the background after each run (design §12).
+      prewarmImages: (urls) => {
+        void images
+          .prewarm(urls)
+          .catch((err: unknown) => log.warn("image pre-warm failed", { error: String(err) }));
+      },
+    });
     const app = createApp({
       version: VERSION,
       commit: COMMIT,
       sourceUrl: SOURCE_URL,
-      trustedHosts: instance.server.trusted_hosts,
+      trustedHosts: () => store.get().server.trusted_hosts,
       images,
+      api: {
+        ops: OPS,
+        env,
+        // Sign-in arrives in milestone 11: until then, on loopback, every request is the owner's.
+        caller: () => {
+          const owner = localOwner(db);
+          return owner ? { ...owner, actor: "user", via: "local" } : null;
+        },
+        onError: (err, op) =>
+          log.error(`operation ${op} failed`, {
+            error: err instanceof Error ? (err.stack ?? err.message) : String(err),
+          }),
+      },
     });
     const server = Bun.serve({
       hostname: instance.server.host,

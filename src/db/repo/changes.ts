@@ -73,3 +73,12 @@ export function listChanges(
     )
     .all(userId, opts.sinceId ?? 0, opts.limit ?? 500);
 }
+
+/** The newest change id for the user: the cursor that means "nothing new yet". */
+export function newestChangeId(db: Database, userId: number): number {
+  return (
+    db
+      .query<{ id: number | null }, [number]>("SELECT MAX(id) AS id FROM changes WHERE user_id = ?")
+      .get(userId)?.id ?? 0
+  );
+}
