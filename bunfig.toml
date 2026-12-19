@@ -9,3 +9,4 @@ dir = ".cache/bun"
 
 [test]
 root = "tests"
+preload = ["./tests/preload.ts"]
