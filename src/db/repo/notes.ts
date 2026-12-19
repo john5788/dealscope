@@ -46,3 +46,20 @@ export function getNoteRow(db: Database, userId: number, noteId: number): NoteRo
     .query<NoteRow, [number, number]>(`SELECT ${COLUMNS} FROM notes WHERE id = ? AND user_id = ?`)
     .get(noteId, userId);
 }
+
+/** How many notes the user has on each of these listings (listings without notes are left out). */
+export function noteCounts(
+  db: Database,
+  userId: number,
+  listingIds: readonly number[],
+): Map<number, number> {
+  const stmt = db.query<{ n: number }, [number, number]>(
+    "SELECT COUNT(*) AS n FROM notes WHERE user_id = ? AND listing_id = ?",
+  );
+  const out = new Map<number, number>();
+  for (const id of listingIds) {
+    const n = stmt.get(userId, id)?.n ?? 0;
+    if (n > 0) out.set(id, n);
+  }
+  return out;
+}

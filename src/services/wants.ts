@@ -6,7 +6,7 @@ import { getModel, loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
 import { insertChange } from "../db/repo/changes.ts";
 import { listingsClaimedAs } from "../db/repo/claims.ts";
 import { listingsClassifiedAs } from "../db/repo/classifications.ts";
-import { listingObservations, removeOrphanListings } from "../db/repo/listings.ts";
+import { listingChecks, listingObservations, removeOrphanListings } from "../db/repo/listings.ts";
 import { type Actor, insertSearch, listSearches, updateSearch } from "../db/repo/searches.ts";
 import {
   activeWants,
@@ -22,6 +22,7 @@ import {
   wantObservedListings,
 } from "../db/repo/wants.ts";
 import { type Catalog, type CatalogModel, classify, indexCatalog } from "../domain/classify.ts";
+import { isGone } from "../domain/derive.ts";
 import {
   generateQueries,
   type MatchLevel,
@@ -354,8 +355,24 @@ export function wantMatches(db: Database, userId: number, wantId: number): WantM
 
 export interface WantResult extends WantMatch {
   score: number;
+  baseScore: number;
   reasons: string[];
   warnings: string[];
+}
+
+/** How many listings still up match the want at each level (the sidebar shows these). */
+export function wantMatchCounts(
+  db: Database,
+  userId: number,
+  wantId: number,
+): Record<MatchLevel, number> {
+  const out: Record<MatchLevel, number> = { match: 0, likely: 0, mismatch: 0 };
+  for (const m of wantMatches(db, userId, wantId)) {
+    if (!isGone(listingChecks(db, m.listingId), listingObservations(db, m.listingId))) {
+      out[m.level] += 1;
+    }
+  }
+  return out;
 }
 
 /** The want's matches, ranked in its own view (design §11: want level counts here), matches first. */
@@ -381,6 +398,7 @@ export function wantResults(
       return {
         ...m,
         score: s?.value ?? 0,
+        baseScore: s?.base ?? 0,
         reasons: s?.reasons ?? m.reasons,
         warnings: s?.warnings ?? [],
       };

@@ -244,9 +244,9 @@ export const listRunsOp = op({
 
 export const getResults = op({
   name: "get_results",
-  summary: "Ranked results for a search or a want, with filters",
+  summary: "Ranked results for a search, a want, or your marked listings, with filters",
   description:
-    "Listings for one search (searchId) or want (wantId), ranked by score with the reasons behind it. Filters: newOnly, droppedOnly, hidePassed, hideTooMuch, savedOnly, includeHidden, includeGone. Sort: score (default), price_asc, price_desc, biggest_drop. groupByProduct groups listing ids by catalog model. Use fields to keep the rows short.",
+    "Listings for one search (searchId) or want (wantId), or with neither the listings you marked (saved, passed, bought, too much), ranked by score with the reasons behind it. Filters: newOnly, droppedOnly, hidePassed, hideTooMuch, savedOnly, includeHidden, includeGone. Sort: score (default), price_asc, price_desc, biggest_drop. groupByProduct groups listing ids by catalog model. Use fields to keep the rows short.",
   input: z
     .object({
       searchId: Id.optional(),

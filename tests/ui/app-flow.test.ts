@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The web UI against the real app, in one process: the page's boot data, the REST adapter and the
+// operations, with fake marketplaces. Each test drives the UI the way a person would.
+import { afterEach, describe, expect, test } from "bun:test";
+import { createApp } from "../../src/app.ts";
+import { OPS } from "../../src/ops/registry.ts";
+import { must, text, until, useDom } from "../helpers/dom.ts";
+import { item, page } from "../helpers/fake-source.ts";
+import { type OpsWorld, opsWorld } from "../helpers/ops.ts";
+
+useDom();
+
+let stop: (() => void) | null = null;
+afterEach(() => {
+  stop?.();
+  stop = null;
+  document.body.replaceChildren();
+});
+
+async function boot(prepare?: (w: OpsWorld) => void) {
+  const w = opsWorld({ sources: [] });
+  w.env.sources = [w.facebook];
+  w.facebook.script = [
+    page(item("a", 300), item("b", 250), item("c", 400, "Garmin Fenix with band")),
+  ];
+  prepare?.(w);
+  const app = createApp({
+    version: "test",
+    commit: "c",
+    sourceUrl: "https://example.org/src",
+    trustedHosts: ["127.0.0.1"],
+    api: { ops: OPS, env: w.env, caller: () => w.owner },
+  });
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) =>
+    app.request(String(url), {
+      ...init,
+      headers: { ...((init?.headers as Record<string, string>) ?? {}), host: "127.0.0.1:8780" },
+    })) as typeof fetch;
+  const html = await (await app.request("/", { headers: { host: "127.0.0.1:8780" } })).text();
+  const json = must(/id="boot">([^<]*)<\/script>/.exec(html)?.[1], "boot data");
+  const root = document.createElement("div");
+  document.body.appendChild(root);
+  history.replaceState(null, "", "/");
+  const { start } = await import("../../src/ui/main.ts");
+  stop = start(root, JSON.parse(json));
+  return { w, root };
+}
+
+const rows = () => [...document.querySelectorAll<HTMLTableRowElement>("tr.row")];
+const rowFor = (title: string) =>
+  rows().find((r) => text(r.querySelector(".title-line a")) === title);
+const button = (scope: ParentNode, label: string) =>
+  [...scope.querySelectorAll<HTMLButtonElement>("button")].find(
+    (b) => text(b) === label || b.title === label,
+  );
+
+async function searchFor(query: string) {
+  const form = await until(() => document.querySelector<HTMLFormElement>("form.search-bar"));
+  must(form.querySelector<HTMLInputElement>("input[type=search]")).value = query;
+  form.requestSubmit();
+  await until(() => location.hash.startsWith("#/search/") && rows().length > 0);
+}
+
+describe("searching and the results table", () => {
+  test("the search bar creates, runs and opens a search; rows show badges, price and score", async () => {
+    await boot();
+    await searchFor("garmin fenix -band");
+    expect(rows().map((r) => text(r.querySelector(".title-line a")))).toEqual(
+      expect.arrayContaining(["Garmin Fenix a", "Garmin Fenix b"]),
+    );
+    expect(rowFor("Garmin Fenix with band")).toBeUndefined();
+    const a = must(rowFor("Garmin Fenix a"));
+    expect(text(a.querySelector(".badges"))).toContain("new");
+    expect(text(a.querySelector(".price"))).toBe("$300");
+    expect(text(document.querySelector(".view-head"))).toContain("removed by -/+ filters: 1");
+    // The test clock is frozen in the past, so only the wording is checked.
+    expect(text(document.querySelector(".view-head"))).toMatch(/refreshed \S+/);
+    // The sidebar lists it, with its new count.
+    await until(() => text(document.querySelector(".sidebar")).includes("garmin fenix -band"));
+  });
+
+  test("a row click opens the drawer; the same row again closes it; Escape closes it too", async () => {
+    await boot();
+    await searchFor("garmin fenix");
+    const a = must(rowFor("Garmin Fenix a"));
+    must(a.querySelector<HTMLElement>("td.muted")).click();
+    const drawer = must(document.querySelector<HTMLElement>(".drawer"));
+    await until(() => !drawer.hidden && text(drawer.querySelector("h2")) === "Garmin Fenix a");
+    expect(text(drawer)).toContain("Price history");
+    expect(text(drawer)).toContain("still up");
+    expect(a.classList.contains("open")).toBe(true);
+    must(a.querySelector<HTMLElement>("td.muted")).click();
+    await until(() => drawer.hidden);
+    must(rowFor("Garmin Fenix b")?.querySelector<HTMLElement>("td.muted")).click();
+    await until(() => !drawer.hidden && text(drawer.querySelector("h2")) === "Garmin Fenix b");
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await until(() => drawer.hidden);
+  });
+
+  test("★ saves (the sidebar counts it); ✕ hides with Undo; Show hidden appears only when there's one", async () => {
+    const { w } = await boot();
+    await searchFor("garmin fenix");
+    expect(text(document.querySelector(".filters"))).not.toContain("Show hidden");
+    must(button(must(rowFor("Garmin Fenix a")), "Save")).click();
+    await until(() => text(document.querySelector('a[href="#/saved"]')).includes("1"));
+    const saved = await w.call<{ total: number }>("get_results", w.owner, { savedOnly: true });
+    expect(saved.total).toBe(1);
+
+    must(button(must(rowFor("Garmin Fenix b")), "Hide in this search")).click();
+    await until(() => !rowFor("Garmin Fenix b"));
+    await until(() => text(document.querySelector(".filters")).includes("Show hidden (1)"));
+    const t = await until(() =>
+      [...document.querySelectorAll(".toast")].find((x) =>
+        text(x).includes("Hidden in this search."),
+      ),
+    );
+    must(button(t, "Undo")).click();
+    await until(() => rowFor("Garmin Fenix b"));
+  });
+
+  test("refresh runs in place: drops show their amount, and the toast sums up the run", async () => {
+    await boot((w) => {
+      w.facebook.script.push(
+        page(item("a", 250), item("b", 250), item("c", 400, "Garmin Fenix with band")),
+      );
+    });
+    await searchFor("garmin fenix");
+    must(button(document, "↻ Refresh")).click();
+    await until(() =>
+      text(rowFor("Garmin Fenix a")?.querySelector(".badges")).includes("↓ $50 this run"),
+    );
+    expect(text(rowFor("Garmin Fenix a")?.querySelector(".tag"))).toBe("↓ $50");
+    const t = await until(() =>
+      [...document.querySelectorAll(".toast")].find((x) => text(x).startsWith("Refreshed:")),
+    );
+    expect(text(t)).toContain("0 new, 1 drop");
+    expect(text(document.querySelector(".filters"))).toContain("Dropped this run (1)");
+  });
+});
+
+describe("preferences", () => {
+  test("Ctrl+S saves; unsaved edits survive a refresh when the window regains focus", async () => {
+    const { w } = await boot();
+    location.hash = "#/preferences";
+    const box = await until(() => document.querySelector<HTMLTextAreaElement>("textarea.prefs"));
+    await until(() => text(document.querySelector(".prefs-view")).includes("Not written yet."));
+    box.value = "Only sapphire models.";
+    box.dispatchEvent(new Event("input"));
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "s", ctrlKey: true }));
+    await until(() => text(document.querySelector(".prefs-view")).includes("Last updated by you"));
+    expect((await w.call<{ body: string }>("get_preferences", w.owner)).body).toBe(
+      "Only sapphire models.",
+    );
+
+    // Claude edits it meanwhile; you have unsaved text; the window regains focus.
+    await w.call("update_preferences", w.ownerAgent, {
+      body: "Only sapphire models. Nothing over $600.",
+    });
+    box.value = "my draft";
+    box.dispatchEvent(new Event("input"));
+    box.blur();
+    window.dispatchEvent(new Event("focus"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(box.value).toBe("my draft");
+    expect(text(document.querySelector(".prefs-view"))).toContain("Unsaved changes");
+  });
+});
+
+describe("activity and undo", () => {
+  test("a change shows in Activity, and Undo takes it back", async () => {
+    const { w } = await boot();
+    await searchFor("garmin fenix");
+    must(button(must(rowFor("Garmin Fenix a")), "Save")).click();
+    await until(() => text(document.querySelector('a[href="#/saved"]')).includes("1"));
+    location.hash = "#/activity";
+    const row = await until(() =>
+      [...document.querySelectorAll("table.activity tr")].find((r) =>
+        text(r).includes("Marked a listing"),
+      ),
+    );
+    must(button(row, "Undo")).click();
+    await until(() =>
+      [...document.querySelectorAll("table.activity tr")].some((r) =>
+        text(r).includes("Undid a change"),
+      ),
+    );
+    expect(
+      (await w.call<{ total: number }>("get_results", w.owner, { savedOnly: true })).total,
+    ).toBe(0);
+  });
+});
+
+describe("every page renders", () => {
+  test("with data in place, no page shows an error", async () => {
+    const { w } = await boot();
+    await searchFor("garmin fenix");
+    const want = await w.call<{ want: { id: number } }>("create_want", w.owner, {
+      spec: "garmin fenix",
+    });
+    const r = await w.call<{ items: { listingId: number }[] }>("get_results", w.owner, {
+      searchId: 1,
+    });
+    const cmp = await w.call<{ id: number }>("create_comparison", w.owner, {
+      name: "Fenix options",
+      listingIds: r.items.map((i) => i.listingId),
+    });
+    await w.call("mark_listing", w.owner, { listingId: r.items[0]?.listingId, verdict: "saved" });
+    const pages: [string, string][] = [
+      ["#/", "What changed"],
+      ["#/changes", "What changed"],
+      ["#/search/1", "garmin fenix"],
+      [`#/want/${want.want.id}`, "garmin fenix"],
+      ["#/saved", "★ Saved"],
+      [`#/compare/${cmp.id}`, "Fenix options"],
+      ["#/preferences", "Preferences"],
+      ["#/activity", "Activity"],
+      ["#/catalog", "Catalog"],
+      ["#/sources", "Sources"],
+      ["#/settings", "Settings"],
+      ["#/admin", "Admin"],
+    ];
+    for (const [hash, title] of pages) {
+      location.hash = hash;
+      await until(() => text(document.querySelector(".view-slot h1")).includes(title));
+      // Let its loads settle, then check nothing failed.
+      await new Promise((res) => setTimeout(res, 30));
+      expect({
+        hash,
+        errors: [...document.querySelectorAll(".view-slot .error")]
+          .map((e) => text(e))
+          .filter(Boolean),
+      }).toEqual({
+        hash,
+        errors: [],
+      });
+    }
+    // The want page groups its matches by level.
+    location.hash = `#/want/${want.want.id}`;
+    await until(() => text(document.querySelector(".want-view")).includes("Matches ("));
+    expect(text(document.querySelector(".want-view"))).toContain("Mismatches (");
+  });
+});

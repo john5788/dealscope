@@ -105,6 +105,28 @@ export const OPS: readonly OpDef<never, unknown>[] = [
 
 byName = new Map(OPS.map((o) => [o.name, o]));
 
+type Declared =
+  | (typeof PERSONAL_OPS)[number]
+  | (typeof SEARCH_OPS)[number]
+  | (typeof WANT_OPS)[number]
+  | (typeof LISTING_OPS)[number]
+  | (typeof FEEDBACK_OPS)[number]
+  | (typeof MARKET_OPS)[number]
+  | (typeof CATALOG_OPS)[number]
+  | typeof listActivityOp
+  | typeof undoOp
+  | (typeof ADMIN_OPS)[number];
+
+/** Every operation's name; the web UI's client is typed by these (type-only, design §4). */
+export type OpName = Declared["name"];
+type DefOf<N extends OpName> = Extract<Declared, { name: N }>;
+/** An operation's input as a caller writes it (defaults still optional). */
+export type OpInput<N extends OpName> =
+  DefOf<N> extends OpDef<unknown, unknown, infer II> ? II : never;
+/** An operation's output. */
+export type OpOutput<N extends OpName> =
+  DefOf<N> extends OpDef<unknown, infer O, unknown> ? O : never;
+
 export function getOp(name: string): OpDef<never, unknown> | undefined {
   return byName.get(name);
 }

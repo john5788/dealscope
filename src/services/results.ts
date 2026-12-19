@@ -2,13 +2,16 @@
 // Ranked results for a search or a want, with the filters and sorts of get_results (design §9.2).
 import type { Database } from "bun:sqlite";
 import { loadCatalog } from "../db/repo/catalog.ts";
+import { userFeedbackFor } from "../db/repo/feedback.ts";
 import { getListings, listingChecks, listingObservations } from "../db/repo/listings.ts";
-import { getMarks } from "../db/repo/marks.ts";
+import { getMarks, listMarks } from "../db/repo/marks.ts";
+import { noteCounts } from "../db/repo/notes.ts";
 import { hiddenListings } from "../db/repo/searches.ts";
 import { getWant } from "../db/repo/wants.ts";
 import { isGone, priceState, targetMet } from "../domain/derive.ts";
 import type { RankingWeights } from "../domain/ranking.ts";
 import { viewsFor } from "./listing-facts.ts";
+import { scoreListings } from "./ranking.ts";
 import { searchResults } from "./search-results.ts";
 import { requireSearch } from "./searches.ts";
 import { ServiceError } from "./service-error.ts";
@@ -39,6 +42,10 @@ export interface ResultItem {
   location: string | null;
   price: number | null;
   firstPrice: number | null;
+  /** The price before this run's (in a search), or before the newest one (elsewhere). */
+  previousPrice: number | null;
+  /** When Dealscope first saw it (eBay rows show their age). */
+  firstSeenAt: string;
   new: boolean;
   missing: boolean;
   stillUp: boolean;
@@ -55,8 +62,13 @@ export interface ResultItem {
   modelId: number | null;
   model: string | null;
   score: number;
+  /** The score before your own adjustments; the UI shows "was N" when they differ. */
+  baseScore: number;
   reasons: string[];
   warnings: string[];
+  /** Your own 👍/👎 (not Claude's). */
+  vote: 1 | -1 | null;
+  noteCount: number;
 }
 
 export interface Results {
@@ -73,8 +85,40 @@ function base(
   now: string,
   weights?: RankingWeights,
 ) {
-  if ((q.searchId === undefined) === (q.wantId === undefined)) {
-    throw new ServiceError("Give a searchId or a wantId (one of them).");
+  if (q.searchId !== undefined && q.wantId !== undefined) {
+    throw new ServiceError(
+      "Give a searchId or a wantId, not both (or neither: your marked listings).",
+    );
+  }
+  if (q.searchId === undefined && q.wantId === undefined) {
+    // Neither: the listings you marked (saved, passed, bought, too much), as the Saved view shows.
+    const ids = listMarks(db, userId).map((m) => m.listingId);
+    const scores = scoreListings(db, userId, ids, {
+      query: null,
+      now,
+      ...(weights ? { weights } : {}),
+    });
+    return {
+      latestRun: null,
+      runId: undefined,
+      rows: ids.map((id) => {
+        const s = scores.get(id);
+        return {
+          listingId: id,
+          new: false,
+          missing: false,
+          stillUp: false,
+          gone: isGone(listingChecks(db, id), listingObservations(db, id)),
+          droppedThisRun: false,
+          hidden: false,
+          level: null as string | null,
+          score: s?.value ?? 0,
+          baseScore: s?.base ?? 0,
+          reasons: s?.reasons ?? [],
+          warnings: s?.warnings ?? [],
+        };
+      }),
+    };
   }
   if (q.searchId !== undefined) {
     requireSearch(db, userId, q.searchId);
@@ -86,6 +130,7 @@ function base(
     const hidden = hiddenListings(db, q.searchId);
     return {
       latestRun: r.latestRun,
+      runId: r.latestRun?.id,
       rows: r.listings.map((l) => ({
         listingId: l.listingId,
         new: l.new,
@@ -96,6 +141,7 @@ function base(
         hidden: hidden.has(l.listingId),
         level: null as string | null,
         score: l.score,
+        baseScore: l.baseScore,
         reasons: l.reasons,
         warnings: l.warnings,
       })),
@@ -105,6 +151,7 @@ function base(
   if (!getWant(db, userId, wantId)) throw new ServiceError("No such want.", "not_found");
   return {
     latestRun: null,
+    runId: undefined,
     rows: wantResults(db, userId, wantId, now, weights).map((w) => ({
       listingId: w.listingId,
       new: false,
@@ -115,6 +162,7 @@ function base(
       hidden: false,
       level: w.level as string | null,
       score: w.score,
+      baseScore: w.baseScore,
       reasons: w.reasons,
       warnings: w.warnings,
     })),
@@ -134,10 +182,22 @@ export function results(
   const marks = getMarks(db, userId, ids);
   const catalog = loadCatalog(db);
   const views = viewsFor(db, userId, ids, catalog);
+  const feedback = userFeedbackFor(db, userId, ids);
+  const notes = noteCounts(db, userId, ids);
   const names = new Map(catalog.models.map((m) => [m.id, m.displayName]));
   let items: ResultItem[] = b.rows.map((r) => {
     const l = listings.get(r.listingId);
-    const p = priceState(listingObservations(db, r.listingId));
+    const obs = listingObservations(db, r.listingId);
+    const p = priceState(obs, b.runId);
+    // In a search, the price before this run's; elsewhere, the one before the newest.
+    const previousPrice =
+      b.runId !== undefined
+        ? p.inRun === undefined
+          ? null
+          : p.previous
+        : obs.length > 1
+          ? (obs.at(-2)?.price ?? null)
+          : null;
     const m = marks.get(r.listingId);
     const modelId = views.get(r.listingId)?.modelId ?? null;
     return {
@@ -149,6 +209,8 @@ export function results(
       location: l?.location ?? null,
       price: p.current,
       firstPrice: p.first,
+      previousPrice,
+      firstSeenAt: l?.first_seen_at ?? "",
       priceDropOverall: p.dropOverall,
       targetPrice: m?.targetPrice ?? null,
       targetMet: targetMet(m?.targetPrice ?? null, p.current),
@@ -156,6 +218,8 @@ export function results(
       tooMuch: !!m?.tooMuchAt,
       modelId,
       model: modelId === null ? null : (names.get(modelId) ?? null),
+      vote: feedback.get(r.listingId)?.mine?.vote ?? null,
+      noteCount: notes.get(r.listingId) ?? 0,
     };
   });
   items = items.filter(

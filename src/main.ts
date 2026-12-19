@@ -149,7 +149,11 @@ function main(argv: string[]): number | undefined {
     process.on("SIGTERM", () => shutdown("SIGTERM"));
     return undefined;
   } catch (err) {
-    if (err instanceof ConfigError || err instanceof MigrationError) {
+    if (err instanceof MigrationError) {
+      log.error(err.message, { database: home.dbFile });
+      return 1;
+    }
+    if (err instanceof ConfigError) {
       log.error(err.message);
       return 1;
     }

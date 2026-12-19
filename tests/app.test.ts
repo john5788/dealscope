@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "bun:test";
+import type { RestOptions } from "../src/api/rest.ts";
 import { createApp, hostnameOf } from "../src/app.ts";
 import { createImageCache } from "../src/services/images.ts";
 import { makeTempDir } from "./helpers/tmp.ts";
@@ -23,7 +24,7 @@ describe("app", () => {
     expect(await res.json()).toEqual({ status: "ok", version: "1.2.3", commit: "abc123" });
   });
 
-  test("GET / serves the placeholder page, uncached, with the AGPL source link", async () => {
+  test("GET / serves the web UI page, uncached, with the AGPL source link", async () => {
     const res = await req("/");
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/html");
@@ -31,6 +32,37 @@ describe("app", () => {
     const html = await res.text();
     expect(html).toContain('href="https://example.org/dealscope"');
     expect(html).toContain("Dealscope 1.2.3");
+    expect(html).toContain('<script type="module" src="/app.js">');
+    expect(html).toContain('<link rel="stylesheet" href="/app.css"');
+  });
+
+  test("the page is locked down: same-origin scripts, styles, images and calls only", async () => {
+    const csp = (await req("/")).headers.get("content-security-policy") ?? "";
+    for (const d of [
+      "default-src 'self'",
+      "script-src 'self'",
+      "img-src 'self' data:",
+      "connect-src 'self'",
+      "frame-ancestors 'none'",
+      "form-action 'none'",
+    ])
+      expect(csp).toContain(d);
+    expect(csp).not.toContain("unsafe-inline");
+  });
+
+  test("the UI's script and stylesheet are bundled, embedded, and never cached", async () => {
+    const js = await req("/app.js");
+    expect(js.status).toBe(200);
+    expect(js.headers.get("content-type")).toContain("javascript");
+    expect(js.headers.get("cache-control")).toContain("no-store");
+    const code = await js.text();
+    expect(code.length).toBeGreaterThan(1000);
+    // Bundled: no imports left for the browser to resolve, and no server code inside.
+    expect(code).not.toMatch(/^import /m);
+    expect(code).not.toContain("bun:sqlite");
+    const css = await req("/app.css");
+    expect(css.headers.get("content-type")).toContain("text/css");
+    expect(css.headers.get("cache-control")).toContain("no-store");
   });
 
   test("an untrusted Host header is refused (DNS rebinding)", async () => {
@@ -69,6 +101,68 @@ test("hostnameOf", () => {
   expect(hostnameOf("[::1]:8780")).toBe("[::1]");
   expect(hostnameOf(undefined)).toBeNull();
   expect(hostnameOf("bad host")).toBeNull();
+});
+
+describe("the page's boot data", () => {
+  const boot = async (a: ReturnType<typeof createApp>) => {
+    const html = await (await a.request("/", { headers: { host: "127.0.0.1:8780" } })).text();
+    const m = /<script type="application\/json" id="boot">([^<]*)<\/script>/.exec(html);
+    if (!m?.[1]) throw new Error("no boot data");
+    return JSON.parse(m[1]) as {
+      version: string;
+      me: { role: string } | null;
+      ops: Record<string, [string, string]>;
+    };
+  };
+  const opsWith = (summary: string) =>
+    [
+      {
+        name: "get_results",
+        summary,
+        rest: { method: "GET", path: "/api/results" },
+      },
+    ] as unknown as RestOptions["ops"];
+
+  test("names each operation's route and who is calling", async () => {
+    const a = createApp({
+      version: "1",
+      commit: "c",
+      sourceUrl: "https://x",
+      trustedHosts: ["127.0.0.1"],
+      api: {
+        ops: opsWith("x"),
+        env: {} as RestOptions["env"],
+        caller: () => ({ userId: 1, role: "owner", actor: "user", via: "local" }),
+      },
+    });
+    const b = await boot(a);
+    expect(b.ops).toEqual({ get_results: ["GET", "/api/results"] });
+    expect(b.me).toEqual({ role: "owner" });
+    expect(b.version).toBe("1");
+  });
+
+  test("without a caller, me is null (the UI says to sign in)", async () => {
+    const a = createApp({
+      version: "1",
+      commit: "c",
+      sourceUrl: "https://x",
+      trustedHosts: ["127.0.0.1"],
+      api: { ops: [], env: {} as RestOptions["env"], caller: () => null },
+    });
+    expect((await boot(a)).me).toBeNull();
+  });
+
+  test("can't break out of its script tag", async () => {
+    const a = createApp({
+      version: "</script><script>alert(1)</script>",
+      commit: "c",
+      sourceUrl: "https://x",
+      trustedHosts: ["127.0.0.1"],
+    });
+    const html = await (await a.request("/", { headers: { host: "127.0.0.1:8780" } })).text();
+    expect(html).not.toContain("<script>alert(1)");
+    expect((await boot(a)).version).toBe("</script><script>alert(1)</script>");
+  });
 });
 
 describe("the image proxy", () => {

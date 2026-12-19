@@ -14,7 +14,7 @@ import { isModelTokenMismatch, titleSimilarity } from "./text.ts";
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
-  version: 1,
+  version: 2,
   relevance: 20,
   relevanceWithoutQuery: 15,
   priceNeutral: 25,
@@ -34,7 +34,8 @@ export const RANKING_WEIGHTS = {
   targetMet: 15,
   passed: -50,
   thumbsUp: 10,
-  thumbsDownBare: -40,
+  /** The least a 👎 of yours costs: reasons that cost less are topped up to this. */
+  thumbsDown: -40,
   wrongProduct: -30,
   badState: -30,
   scam: -60,
@@ -195,28 +196,42 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
 
   const mine = input.mine;
   const mineReasons = mine?.reasons ?? [];
+  // What your 👎's reasons cost on their own; a 👎 always costs at least w.thumbsDown.
+  let reasonCost = 0;
+  const addForReason = (n: number, reason: string) => {
+    add(n, reason);
+    reasonCost += Math.min(0, n);
+  };
   const target = input.mark?.targetPrice ?? null;
+  const targetMet = target !== null && input.price !== null && input.price <= target;
   if (target !== null && input.price !== null) {
-    if (input.price <= target) add(w.targetMet, `at or under your ${money(target)} target`);
+    if (targetMet) add(w.targetMet, `at or under your ${money(target)} target`);
+    else if (mineReasons.includes("too_expensive"))
+      addForReason(w.tooMuch, `above your ${money(target)} target`);
     else add(w.tooMuch, `above your ${money(target)} target`);
   } else if (mineReasons.includes("too_expensive")) {
-    add(w.tooMuch, "you said it's too expensive");
+    addForReason(w.tooMuch, "you said it's too expensive");
   }
-  if (input.mark?.verdict === "passed" || mineReasons.includes("not_interested"))
-    add(w.passed, "you passed on it");
+  if (mineReasons.includes("not_interested")) addForReason(w.passed, "you passed on it");
+  else if (input.mark?.verdict === "passed") add(w.passed, "you passed on it");
   if (mine?.vote === 1) add(w.thumbsUp, "you liked it");
-  if (mine?.vote === -1 && mineReasons.length === 0) add(w.thumbsDownBare, "you gave it 👎");
   if (mineReasons.includes("wrong_product") && !input.want)
-    add(w.wrongProduct, "you said it's the wrong product");
+    addForReason(w.wrongProduct, "you said it's the wrong product");
 
   // Damaged, for parts or bad condition: from your feedback or a condition signal, counted once.
   for (const s of BAD_STATES) {
-    if (mineReasons.includes(s) || input.signals.includes(s)) add(w.badState, REASON_LABELS[s]);
+    if (mineReasons.includes(s)) addForReason(w.badState, REASON_LABELS[s]);
+    else if (input.signals.includes(s)) add(w.badState, REASON_LABELS[s]);
   }
   if (mineReasons.includes("scam")) {
-    add(w.scam, "you flagged it as a scam");
+    addForReason(w.scam, "you flagged it as a scam");
     warnings.push("you flagged it as a scam");
   }
+  // Every 👎 counts. A 👎 only for the price is answered once the price meets your target.
+  const answered =
+    targetMet && mineReasons.length > 0 && mineReasons.every((r) => r === "too_expensive");
+  if (mine?.vote === -1 && !answered && reasonCost > w.thumbsDown)
+    add(w.thumbsDown - reasonCost, "you gave it 👎");
 
   const friendCount = Object.values(input.friends).reduce((a, n) => a + (n ?? 0), 0);
   if (friendCount > 0) {

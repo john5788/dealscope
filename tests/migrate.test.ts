@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { openDatabase } from "../src/db/connection.ts";
-import { currentVersion, MigrationError, migrate } from "../src/db/migrate.ts";
+import { currentVersion, MigrationError, migrate, schemaDrift } from "../src/db/migrate.ts";
 import { MIGRATIONS } from "../src/db/migrations/index.ts";
 import { makeTempDir, onTempCleanup, REPO_ROOT } from "./helpers/tmp.ts";
 
@@ -112,6 +112,62 @@ describe("migrations", () => {
     migrate(db, { backupsDir: dir });
     db.run("INSERT INTO schema_version (version, name, applied_at) VALUES (999, 'future', 'x')");
     expect(() => migrate(db, { backupsDir: dir })).toThrow(MigrationError);
+  });
+});
+
+describe("a database made by an earlier build of an edited migration", () => {
+  const edited = (sql: string) => [{ version: 1, name: "0001_init", sql }];
+  const BEFORE = "CREATE TABLE wants (id INTEGER PRIMARY KEY, spec TEXT) STRICT;";
+  const AFTER = [
+    "CREATE TABLE wants (id INTEGER PRIMARY KEY, spec TEXT, params_json TEXT) STRICT;",
+    "CREATE TABLE catalog_state (id INTEGER PRIMARY KEY) STRICT;",
+    "CREATE INDEX wants_spec ON wants (spec);",
+  ].join("\n");
+
+  test("a database that matches its migrations starts normally", () => {
+    const { db, dir } = freshDb();
+    migrate(db, { backupsDir: dir });
+    expect(schemaDrift(db)).toEqual([]);
+    expect(() => migrate(db, { backupsDir: dir })).not.toThrow();
+  });
+
+  test("is refused, naming what's missing or different", () => {
+    const { db, dir } = freshDb();
+    migrate(db, { backupsDir: dir, migrations: edited(BEFORE) });
+    expect(schemaDrift(db, edited(AFTER))).toEqual([
+      "table wants: missing column params_json",
+      "missing table catalog_state",
+      "missing index wants_spec",
+    ]);
+    const err = (() => {
+      try {
+        migrate(db, { backupsDir: dir, migrations: edited(AFTER) });
+      } catch (e) {
+        return e;
+      }
+    })();
+    expect(err).toBeInstanceOf(MigrationError);
+    expect(String((err as Error).message)).toContain("Move the database aside");
+    expect(String((err as Error).message)).toContain("missing table catalog_state");
+  });
+
+  test("tables the migrations don't make are reported too", () => {
+    const { db, dir } = freshDb();
+    migrate(db, { backupsDir: dir });
+    db.run("CREATE TABLE stray (x INTEGER)");
+    expect(schemaDrift(db)).toEqual(["unexpected table stray"]);
+    expect(() => migrate(db, { backupsDir: dir })).toThrow(MigrationError);
+  });
+
+  test("a newly added migration still applies; the check runs on the result", () => {
+    const { db, dir } = freshDb();
+    migrate(db, { backupsDir: dir, migrations: edited(BEFORE) });
+    const next = [
+      ...edited(BEFORE),
+      { version: 2, name: "0002_x", sql: "ALTER TABLE wants ADD COLUMN params_json TEXT;" },
+    ];
+    expect(migrate(db, { backupsDir: dir, migrations: next }).applied).toEqual(["0002_x"]);
+    expect(schemaDrift(db, next)).toEqual([]);
   });
 });
 

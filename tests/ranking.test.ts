@@ -62,7 +62,12 @@ describe("adjustments", () => {
     ],
     ["your 👍", { mine: { vote: 1, reasons: [] } }, 10, "you liked it"],
     ["your 👎 without a reason", { mine: { vote: -1, reasons: [] } }, -40, "you gave it 👎"],
-    ["damaged (your feedback)", { mine: { vote: -1, reasons: ["damaged"] } }, -30, "damaged"],
+    [
+      "damaged (your 👎, topped up to a 👎's cost)",
+      { mine: { vote: -1, reasons: ["damaged"] } },
+      -40,
+      "damaged",
+    ],
     ["for parts (a condition signal)", { signals: ["for_parts"] }, -30, "for parts"],
     ["your scam flag", { mine: { vote: -1, reasons: ["scam"] } }, -60, "you flagged it as a scam"],
     ["one friend's factual reason", { friends: { damaged: 1 } }, -5, "flagged damaged by 1 person"],
@@ -135,7 +140,31 @@ describe("adjustments", () => {
   }
 
   test("wrong product, outside a want's view", () => {
-    expect(delta({ mine: { vote: -1, reasons: ["wrong_product"] } })).toBe(-30);
+    expect(delta({ mine: { vote: -1, reasons: ["wrong_product"] } })).toBe(-40);
+  });
+
+  test("every 👎 costs at least a bare one, whatever its reasons", () => {
+    for (const r of ["not_my_spec", "too_far"]) {
+      expect(delta({ mine: { vote: -1, reasons: [r] } })).toBe(-40);
+      expect(reasons({ mine: { vote: -1, reasons: [r] } })).toContain("you gave it 👎");
+    }
+    expect(delta({ mine: { vote: -1, reasons: ["too_expensive"] } })).toBe(-40);
+    // Reasons that cost more keep their own cost, with nothing added.
+    expect(delta({ mine: { vote: -1, reasons: ["not_interested"] } })).toBe(-50);
+    expect(delta({ mine: { vote: -1, reasons: ["scam"] } })).toBe(-60);
+    expect(reasons({ mine: { vote: -1, reasons: ["scam"] } })).not.toContain("you gave it 👎");
+    // A condition signal isn't your 👎's doing: the 👎 still costs its own.
+    expect(delta({ signals: ["damaged"], mine: { vote: -1, reasons: [] } })).toBe(-70);
+  });
+
+  test("a 👎 only for the price is answered once the price meets your target", () => {
+    const met = { mark: { verdict: null, targetPrice: 550 } } as const;
+    expect(delta({ ...met, mine: { vote: -1, reasons: ["too_expensive"] } })).toBe(15);
+    expect(delta({ ...met, mine: { vote: -1, reasons: ["too_expensive", "too_far"] } })).toBe(
+      15 - 40,
+    );
+    const unmet = { mark: { verdict: null, targetPrice: 450 } } as const;
+    expect(delta({ ...unmet, mine: { vote: -1, reasons: ["too_expensive"] } })).toBe(-40);
   });
 
   test("warnings for scams, friends and impossible combinations", () => {
@@ -154,7 +183,7 @@ describe("adjustments", () => {
   });
 
   test("the weight set carries a version", () => {
-    expect(RANKING_WEIGHTS.version).toBe(1);
+    expect(RANKING_WEIGHTS.version).toBe(2);
   });
 });
 

@@ -204,7 +204,7 @@ After that, the want's range comes from reported sales (median $543), the sugges
   - `estimate.ts`: ageing, weighted quantiles, `chooseRange` (sources in order, fallback by dropping constraints, notes and confidence), asking summaries, the estimate, calibration, offer gap and suggested offers, outliers
   - `market.ts`: observation and note types, visibility, liveness, bounds, timing advice, "priced to go", valid_combo, scam patterns, seller questions
   - `feedback.ts`: reasons, friend warnings, feedback patterns and preference rules
-  - `ranking.ts`: `rank()` with `RANKING_WEIGHTS` (version 1)
+  - `ranking.ts`: `rank()` with `RANKING_WEIGHTS` (version 1; version 2 since milestone 8's review)
 - `src/db/repo/`: `feedback`, `market` (observations, model notes, purchases), `notes`, `preferences` (note and suggestions), `comps` (eBay summary cache and calibration); marks now record "too much".
 - `src/services/`
   - `feedback.ts`: give, clear, with side effects
@@ -305,6 +305,45 @@ After that, the want's range comes from reported sales (median $543), the sugges
 - **Sign-in and accounts (milestone 11):** account, tokens, connected apps, and the admin's users, invites, password resets, usage and quotas.
 - **Queues (milestone 10):** runs execute directly when asked, not through a queue, and lookup suggestions from runs aren't drained yet.
 - No live run of the operations against real marketplaces: tests use fake sources.
+
+## Milestone 8: UI (2026-12-19)
+
+**State:** built and tested; **waiting for the user's review** (build plan §3). Covered by:
+- `tests/ui/app-flow.test.ts`: the UI against the real app in one process (happy-dom, fake marketplaces): search bar → results, badges, drawer open/close/Escape, save, hide with Undo, refresh with drop amounts and the toast, preferences (Ctrl+S, unsaved edits survive a focus refresh), Activity undo, and every page rendering without an error
+- `tests/ui/parity.test.ts`: every operation is called from the UI, or listed with a reason (`get_context`, `suggest_preference`, `get_want_matches`)
+- `tests/ui/dom.test.ts` (`h()`, `safeUrl`, the image proxy, dialogs, toasts), `tests/ui/api.test.ts` (the client's requests), `tests/ui/format.test.ts` (badges, tags, "was N", sort cycle, refresh summary, price parsing)
+- `tests/results-ops.test.ts` (the new result fields, the Saved mode, want match counts), `tests/app.test.ts` (the page, its boot data, CSP, the bundle)
+- Checked by eye in headless Firefox against fixture data (search, drawer, 👎 dialog, want, settings), and the compiled executable serves the embedded UI.
+
+### What exists
+- **`src/ui/`**, no framework:
+  - `main.ts` (layout, hash routes, focus refresh, 15 s sidebar poll, Escape), `api.ts` (typed client), `dom.ts` (`h()`, `safeUrl`, `proxied`, toasts, `ask()` and `confirmBox()` dialogs), `format.ts`, `context.ts`, `app.css` (light and dark)
+  - `views/`: sidebar, search bar, search, want, saved, compare, listing drawer, preferences, activity, changes (home), sources, settings, catalog and model pages, admin; shared `results-table`, `actions`, `source-options` (schema-generated source settings, the Craigslist region picker), `market` (market info forms and lists)
+- **Serving:** `src/ui-bundle.ts` is a Bun macro that runs `bun build` on `src/ui/main.ts`; `app.ts` serves `/`, `/app.js`, `/app.css`, all `no-store`. The page carries a boot JSON (version, who is calling, each operation's route) and a strict CSP.
+- **Typed client:** `op()` keeps each operation's name as a literal type; the registry exports `OpName`, `OpInput<N>` and `OpOutput<N>`. The UI imports them type-only (a new dependency-cruiser rule allows type-only imports from `ops/`, nothing else).
+- **Server additions:**
+  - result rows carry `previousPrice`, `baseScore`, `vote`, `noteCount`, `firstSeenAt`
+  - `get_results` with neither a search nor a want lists your marked listings (the Saved view)
+  - `list_wants` items carry `matches` counts by level, listings still up only
+- **Dev dependencies:** `happy-dom` and `@happy-dom/global-registrator` 21.0.4, for UI tests only. `tests/helpers/dom.ts` registers them per file and keeps Bun's own `Request`/`Response`/`Headers` (happy-dom's drop the Host header the app checks).
+
+### Decisions (written into the design)
+- **Filters stay on the server:** each toggle re-asks `get_results`; a second compact call gives the counts for "New only (N)", "Dropped this run (N)", "Show hidden (N)" and "Hide too much (N)". Only "Dropped this run" and the title/location text filter are applied in the page.
+- **Refresh toast** comes from the refreshed rows (new, drops, at target) and the run's availability pass (sold or removed).
+- **Search views show gone listings** (struck through) so the "gone" badge means something; `get_results` still leaves them out by default for Claude.
+- **Two operations the UI was missing**, caught by the parity test: "+ New" want in the sidebar (`create_want` from words) and "↻ Refresh everything" on the home page (`run_all`).
+- **Confirmation and prompts are the page's own dialogs**, never the browser's.
+
+### Settled in the review (2026-12-19)
+- **Every 👎 counts.** A 👎 costs at least −40 whatever its reasons: reasons that cost less on their own ("not my spec", "too far", "too expensive", "wrong product", "damaged") are topped up to −40; reasons that cost more ("not interested", "scam") keep their own. A 👎 only for the price stops counting once the price meets your target. The weight `thumbsDownBare` is now `thumbsDown`, and `RANKING_WEIGHTS` is version 2.
+- **An unmet target lowers a saved listing too**, as intended.
+- **No names on shared values:** the drawer keeps "a friend" and "someone's Claude" (§7.4); the "set by Sam's Claude" item is dropped from §13.
+- **Startup checks the schema.** After migrating, the database's schema is compared with what the migrations build on an empty in-memory database. A database made by an earlier build of an edited 0001 is refused at startup, with every missing or different table, column and index listed, instead of failing later in a query. This happened to dev-home's database, which was made at milestone 1; it was moved to `dev-home/data/backups/dealscope.db.pre-m8-schema`.
+
+### Not built yet
+- Sign-in, invite and account pages, and the admin's users, invites, usage, budgets and quotas (milestone 11). Without a caller the page shows "Sign in to continue."
+- Schedules are saved but nothing runs them until the scheduler (milestone 10).
+- `bun run dev` restarts on server changes only: the UI is bundled when `app.ts` loads, so restart after editing `src/ui/`.
 
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

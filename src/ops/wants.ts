@@ -16,6 +16,7 @@ import {
   type WantCreated,
   type WantRow,
   wantFromListing,
+  wantMatchCounts,
   wantModel,
   wantQueries,
   wantResults,
@@ -110,7 +111,12 @@ export const listWants = op({
   input: z
     .object({ status: z.enum(["active", "paused", "found"]).optional(), ...ListOpts })
     .strict(),
-  output: listOf(WantOut),
+  output: listOf(
+    WantOut.extend({
+      /** Listings still up matching it, per level. */
+      matches: z.object({ match: z.number(), likely: z.number(), mismatch: z.number() }),
+    }),
+  ),
   rest: { method: "GET", path: "/api/wants" },
   mcp: { tool: "wants", action: "list" },
   permission: "member",
@@ -119,7 +125,10 @@ export const listWants = op({
     page(
       listWantRows(ctx.env.db, ctx.caller.userId)
         .filter((w) => !i.status || w.status === i.status)
-        .map((w) => wantOut(ctx, w)),
+        .map((w) => ({
+          ...wantOut(ctx, w),
+          matches: wantMatchCounts(ctx.env.db, ctx.caller.userId, w.id),
+        })),
       i,
     ),
 });

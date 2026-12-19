@@ -50,10 +50,19 @@ module.exports = {
     },
     {
       name: "ui-talks-to-api-only",
-      comment: "The web UI may import only shared schemas/types from domain/.",
+      comment:
+        "The web UI runs in the browser and reaches the server through /api only: at runtime it imports only ui/ and pure domain/ code.",
       severity: "error",
       from: { path: "^src/ui/" },
-      to: { path: "^src/", pathNot: "^src/(ui|domain)/" },
+      to: { path: "^src/", pathNot: "^src/(ui|domain)/", dependencyTypesNot: ["type-only"] },
+    },
+    {
+      name: "ui-types-from-the-registry",
+      comment:
+        "Type-only imports may also come from ops/ (the registry's per-operation input and output types, design §4); they're erased from the bundle.",
+      severity: "error",
+      from: { path: "^src/ui/" },
+      to: { path: "^src/", pathNot: "^src/(ui|domain|ops)/" },
     },
     {
       name: "not-to-dev-dependencies",

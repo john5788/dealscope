@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// What you can do to a listing, from a results row or the drawer: save or pass, too much, 👍/👎
+// with reasons, hide in a search, "want this kind", "bought it", add to a comparison.
+import type { OpInput } from "../api.ts";
+import type { Ctx } from "../context.ts";
+import { ask, toast } from "../dom.ts";
+import { FEEDBACK_REASONS, money, parseMoney } from "../format.ts";
+
+interface Listingish {
+  listingId: number;
+  price: number | null;
+  verdict: string | null;
+  tooMuch: boolean;
+  targetPrice: number | null;
+  vote?: 1 | -1 | null;
+}
+
+/** Save or pass: the same verdict again clears it. */
+export async function setVerdict(ctx: Ctx, l: Listingish, verdict: "saved" | "passed" | "bought") {
+  const next = l.verdict === verdict ? null : verdict;
+  const r = await ctx.run(ctx.call("mark_listing", { listingId: l.listingId, verdict: next }));
+  if (r) ctx.changed();
+}
+
+/** "$": too much, with an optional target price (empty means too much with no target). */
+export async function tooMuch(ctx: Ctx, l: Listingish) {
+  const v = await ask({
+    title: l.tooMuch ? "Still too much?" : "Too much?",
+    message:
+      l.price !== null
+        ? `It's ${money(l.price)}. Give the price you'd pay, and Dealscope tells you when it gets there.`
+        : undefined,
+    fields: [
+      {
+        name: "target",
+        label: "Your target price (optional)",
+        type: "number",
+        value: l.targetPrice === null ? "" : String(l.targetPrice),
+      },
+      ...(l.tooMuch
+        ? [{ name: "clear", label: "It's not too much any more", type: "checkbox" as const }]
+        : []),
+    ],
+    ok: "Save",
+  });
+  if (!v) return;
+  const target = parseMoney(v.target);
+  if (target instanceof Error) return toast(target.message, { kind: "error" });
+  const input =
+    v.clear === true
+      ? { listingId: l.listingId, tooMuch: false, targetPrice: null }
+      : { listingId: l.listingId, tooMuch: true, targetPrice: target };
+  if (await ctx.run(ctx.call("mark_listing", input))) ctx.changed();
+}
+
+/** 👍: the same vote again clears your feedback. */
+export async function thumbsUp(ctx: Ctx, l: Listingish) {
+  const r =
+    l.vote === 1
+      ? await ctx.run(ctx.call("clear_feedback", { listingId: l.listingId }))
+      : await ctx.run(ctx.call("give_feedback", { listingId: l.listingId, vote: 1 }));
+  if (r) ctx.changed();
+}
+
+/** 👎 opens the reason tags; "too expensive" asks for a target price (design §13). */
+export async function thumbsDown(
+  ctx: Ctx,
+  l: Listingish,
+  current?: { reasons: string[]; note: string | null },
+) {
+  if (l.vote === -1 && !current) {
+    if (await ctx.run(ctx.call("clear_feedback", { listingId: l.listingId }))) ctx.changed();
+    return;
+  }
+  const v = await ask({
+    title: "What's wrong with it?",
+    message:
+      "Personal reasons stay yours. Facts (damaged, for parts, a scam, sold) warn friends too.",
+    fields: [
+      {
+        name: "reasons",
+        label: "Reasons",
+        type: "checkboxes",
+        value: current?.reasons ?? [],
+        options: FEEDBACK_REASONS.map((r) => ({ value: r.value, label: r.label })),
+      },
+      {
+        name: "target",
+        label: "What would you pay?",
+        type: "number",
+        value: l.targetPrice === null ? "" : String(l.targetPrice),
+        showIf: { field: "reasons", value: "too_expensive" },
+      },
+      { name: "note", label: "Note (optional)", type: "textarea", value: current?.note ?? "" },
+    ],
+    ok: "👎 Save",
+  });
+  if (!v) return;
+  const reasons = (
+    Array.isArray(v.reasons) ? v.reasons : []
+  ) as OpInput<"give_feedback">["reasons"];
+  const target = parseMoney(v.target);
+  if (target instanceof Error) return toast(target.message, { kind: "error" });
+  const note = typeof v.note === "string" && v.note.trim() ? v.note.trim() : null;
+  const r = await ctx.run(
+    ctx.call("give_feedback", {
+      listingId: l.listingId,
+      vote: -1,
+      ...(reasons?.length ? { reasons } : {}),
+      note,
+      ...(reasons?.includes("too_expensive") && target !== null ? { targetPrice: target } : {}),
+    }),
+  );
+  if (r) ctx.changed();
+}
+
+/** ✕ hides a listing in one search, with Undo in the toast. */
+export async function hide(ctx: Ctx, searchId: number, listingIds: number[]) {
+  const r = await ctx.run(ctx.call("hide_listing", { searchId, listingIds }));
+  if (!r) return;
+  ctx.changed();
+  toast(
+    listingIds.length === 1
+      ? "Hidden in this search."
+      : `${listingIds.length} hidden in this search.`,
+    {
+      action: {
+        label: "Undo",
+        run: async () => {
+          if (await ctx.run(ctx.call("unhide_listing", { searchId, listingIds }))) ctx.changed();
+        },
+      },
+    },
+  );
+}
+
+export async function unhide(ctx: Ctx, searchId: number, listingIds: number[]) {
+  if (await ctx.run(ctx.call("unhide_listing", { searchId, listingIds }))) ctx.changed();
+}
+
+/** "Want this kind": a want from this listing's model and values. */
+export async function wantThisKind(ctx: Ctx, listingId: number) {
+  const r = await ctx.run(ctx.call("want_from_listing", { listingId }));
+  if (!r) return;
+  toast(
+    r.temporary
+      ? `Want "${r.want.name}" created. The catalog doesn't know this product, so it matches on words.`
+      : `Want "${r.want.name}" created: ${r.matches} matching.`,
+  );
+  ctx.changed({ view: false });
+  ctx.go(`#/want/${r.want.id}`);
+}
+
+/** "Bought it", with the price paid; sharing it (anonymously) is optional (design §13). */
+export async function boughtIt(ctx: Ctx, l: { listingId: number; price: number | null }) {
+  const v = await ask({
+    title: "Bought it",
+    fields: [
+      {
+        name: "price",
+        label: "Price you paid",
+        type: "number",
+        value: l.price === null ? "" : String(l.price),
+        required: true,
+      },
+      {
+        name: "share",
+        label: "Share the price (without your name) so friends' comparables learn from it",
+        type: "checkbox",
+        value: true,
+      },
+    ],
+    ok: "Record it",
+  });
+  if (!v) return;
+  const price = parseMoney(v.price);
+  if (price === null || price instanceof Error)
+    return toast("Give the price you paid.", { kind: "error" });
+  const r = await ctx.run(
+    ctx.call("record_purchase", { listingId: l.listingId, price, share: v.share === true }),
+    "Recorded. It's marked bought.",
+  );
+  if (r) ctx.changed();
+}
+
+/** Add listings to a comparison: a new one (named) or an existing one. */
+export async function addToComparison(ctx: Ctx, listingIds: number[]): Promise<boolean> {
+  const list = await ctx.run(ctx.call("list_comparisons", { limit: 100 }));
+  if (!list) return false;
+  const v = await ask({
+    title:
+      listingIds.length === 1 ? "Compare this listing" : `Compare ${listingIds.length} listings`,
+    fields: [
+      {
+        name: "to",
+        label: "Add to",
+        type: "select",
+        value: "",
+        options: [
+          { value: "", label: "A new comparison…" },
+          ...list.items.map((c) => ({
+            value: String(c.id),
+            label: `${c.name} (${c.listings.length})`,
+          })),
+        ],
+      },
+      {
+        name: "name",
+        label: "Name for the new comparison",
+        placeholder: "e.g. Fenix 8 options",
+        showIf: { field: "to", value: "" },
+      },
+    ],
+    ok: "Add",
+  });
+  if (!v) return false;
+  if (v.to) {
+    const r = await ctx.run(
+      ctx.call("update_comparison", { comparisonId: Number(v.to), add: listingIds }),
+      "Added to the comparison.",
+    );
+    if (r) ctx.changed({ view: false });
+    return !!r;
+  }
+  const name = typeof v.name === "string" && v.name.trim() ? v.name.trim() : "Comparison";
+  const r = await ctx.run(ctx.call("create_comparison", { name, listingIds }));
+  if (!r) return false;
+  ctx.changed({ view: false });
+  ctx.go(`#/compare/${r.id}`);
+  return true;
+}

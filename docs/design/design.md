@@ -134,12 +134,15 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
   - One write connection in the main thread. Its calls are synchronous and fast at this scale.
   - Heavy jobs (catalog mining, reclassification) run in a **Bun Worker** with its own read-only connection, and send their writes back to the main writer.
   - Migrations are numbered SQL files embedded in the executable, with a `schema_version` table recording which have run.
+  - After migrating, startup compares the database's schema with what the migrations build on an empty database, and refuses to start if they differ, listing each missing or different table, column and index.
 - **HTTP client:** the built-in `fetch`, with a per-source wrapper for concurrency limits, delays, timeouts and backoff.
 - **HTML parsing:** **cheerio**, plus regex for embedded JSON (JSON-LD, Next.js data).
 - **Frontend:** TypeScript modules with **no framework**, bundled by Bun at build time and embedded in the executable.
   - Build DOM with a small `h()` helper; never use `innerHTML` with data.
   - Keep `safeUrl`, and the no-cache headers on the UI files.
-  - The UI imports its types from the shared Zod schemas.
+  - The UI imports its types from the shared Zod schemas, through the registry: `OpInput<"name">` and `OpOutput<"name">`, type-only, so no server code reaches the bundle. The page names each operation's route in its boot data, so the client keeps no copy of them.
+  - The page is served with a strict Content-Security-Policy: same-origin scripts, styles, images and calls only, no inline scripts or styles, no framing. Marketplace photos come through the image proxy.
+  - The bundle is built by a Bun macro when the executable is compiled (and at start-up when running from source), so there's no separate build step.
 - **Config files:** `Bun.TOML.parse` reads `config.toml`; a small pure-JS TOML library (for example `smol-toml`) writes it when the owner edits settings.
 - **Passwords:** `Bun.password` (argon2id).
 - **Configuration:** instance settings live in `config.toml` in the Dealscope home folder (§4.4), editable by the owner from the Admin page and through MCP (except secrets). Each user's own settings live in the database (§4.5).
@@ -161,7 +164,7 @@ db/          repositories, migrations                                           
 services/    runs, scheduler, searches, wants, listings, comps, agent, activity            ← domain + sources + db
 ops/         the operation registry                                                        ← services
 api/ mcp/    adapters built from ops/                                                      ← ops only
-static/      web UI; talks to /api only
+ui/          web UI; talks to /api only (types, type-only, from ops/)
 ```
 
 Adapters never import each other, and never touch `db/` or `sources/` directly.
@@ -890,7 +893,7 @@ About 60 operations as 60 tools would be unwieldy for an agent: long tool lists 
 | `get_context` | Start of every conversation (§10.3) |
 | `find_deals` | "Did you find anything good for me?" (§10.1) |
 | `whats_changed` | Catch up since a cursor |
-| `get_results` | Ranked results for a search or want, with filters |
+| `get_results` | Ranked results for a search or want (or, with neither, your marked listings), with filters |
 | `get_listing` | Everything about one listing, including pricing, suggested offer and seller questions; `include_photos` returns images |
 | `give_feedback` | 👍/👎 with reasons, Claude's main way to record judgments |
 
@@ -931,8 +934,8 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 |---|---|
 | Context | `get_context`: preferences, wants with best matches, saved and passed listings with notes, targets, recent searches with counts, source health, pending suggestions |
 | Searches | `list_searches`, `create_search` (saved or scratch), `update_search` (rename, query, params, schedule, archive, promote scratch), `delete_search`, `run_search`, `run_all`, `list_runs` |
-| Results | `get_results` (a search or a want), with filters (`new_only`, `dropped_only`, `hide_passed`, `hide_too_much`, `saved_only`, `include_hidden`, `include_gone`; hidden and gone listings are left out unless asked for), sort (score, price ↑↓, biggest drop), `group_by_product`, `limit`, `cursor`, `fields` |
-| Wants | `list_wants`, `create_want` (model or series plus constraints, or a temporary want with a text filter), `update_want` (constraints, scope, target, status, generated queries, schedule), `delete_want`, `run_want`, `get_want_matches` (by level), `want_from_listing`, `want_from_search` (a scratch search's words become a want; §7.1) |
+| Results | `get_results` (a search, a want, or neither: the listings you marked, for the Saved view), with filters (`new_only`, `dropped_only`, `hide_passed`, `hide_too_much`, `saved_only`, `include_hidden`, `include_gone`; hidden and gone listings are left out unless asked for), sort (score, price ↑↓, biggest drop), `group_by_product`, `limit`, `cursor`, `fields` |
+| Wants | `list_wants` (each with its match counts by level), `create_want` (model or series plus constraints, or a temporary want with a text filter), `update_want` (constraints, scope, target, status, generated queries, schedule), `delete_want`, `run_want`, `get_want_matches` (by level), `want_from_listing`, `want_from_search` (a scratch search's words become a want; §7.1) |
 | Listings | `get_listing` (history, checks, notes, marks, classification with claims and disputes, condition signals, feedback including friend warnings, want matches, comparable range), `get_listing_details` (fetches if stale), `mark_listing`, `hide_listing` / `unhide_listing`, `add_note`, `delete_note` |
 | Feedback and claims | `give_feedback` (👍/👎 plus reasons), `clear_feedback`, `add_claim` (model or axis value, with evidence), `withdraw_claim`, `resolve_attribute` (owner) |
 | Market knowledge | `add_market_observations` (one or many), `list_market_observations`, `update_market_observation`, `delete_market_observation`, `add_model_note`, `list_model_notes`, `update_model_note`, `retire_model_note`, `record_purchase` ("Bought it"), `list_purchases` |
@@ -1012,7 +1015,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 | Too much, target met | +15 |
 | Passed / not interested | −50 |
 | Your 👍 | +10 |
-| Your 👎 without a reason | −40 |
+| Your 👎 | at least −40: its reasons' own adjustments when they cost more, otherwise topped up to −40. A 👎 only for "too expensive" stops counting once the price meets your target. |
 | Your "wrong product" | becomes a mismatch for your wants; −30 outside a want's view |
 | Damaged, for parts or bad condition (your feedback, or a condition signal) | −30 |
 | Your "scam" | −60, plus a warning |
@@ -1061,76 +1064,78 @@ Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since firs
 
 The UI is split into TypeScript modules: `api.ts`, `dom.ts`, `views/search.ts`, `views/want.ts`, `views/listing-drawer.ts`, `views/preferences.ts`, `views/activity.ts`, `views/sources.ts`, `views/settings.ts`, `views/catalog.ts`, `views/admin.ts`.
 
+Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/preferences`, `#/activity`, `#/catalog`, `#/catalog/7`, `#/sources`, `#/settings`, `#/admin`); the home page is "What changed". Every operation is called from the UI except `get_context` (Claude's one-call summary), `suggest_preference` (Claude's to make; you answer suggestions) and `get_want_matches` (the want page uses `get_results`, which adds the listing data); a test keeps it that way.
+
 ### Core features
-- [ ] Sidebar with saved searches, Saved, Comparisons, Preferences.
-- [ ] New search bar with operator hint ("e.g. garmin fenix -band +sapphire").
+- [x] Sidebar with saved searches, Saved, Comparisons, Preferences.
+- [x] New search bar with operator hint ("e.g. garmin fenix -band +sapphire").
 - Results table:
-  - [ ] 72 px thumbnails through the image proxy.
-  - [ ] Title badges: new, gone, not in latest results, ↓ $X this run, too much, at or under your $X.
-  - [ ] Price with drop or rise tag.
-  - [ ] Score with "was N" and the reasons on hover.
-- [ ] Price column header cycles: low→high, high→low, biggest drop.
+  - [x] 72 px thumbnails through the image proxy.
+  - [x] Title badges: new, gone, not in latest results, ↓ $X this run, too much, at or under your $X.
+  - [x] Price with drop or rise tag.
+  - [x] Score with "was N" and the reasons on hover.
+- [x] Price column header cycles: low→high, high→low, biggest drop.
 - Filters:
-  - [ ] Price dropped
-  - [ ] Hide too much
-  - [ ] Hide passed
-  - [ ] Saved only
-  - [ ] New only (N)
-  - [ ] Dropped this run (N)
-  - [ ] Show hidden (N)
+  - [x] Price dropped
+  - [x] Hide too much
+  - [x] Hide passed
+  - [x] Saved only
+  - [x] New only (N)
+  - [x] Dropped this run (N)
+  - [x] Show hidden (N)
 - Row actions:
-  - [ ] Save or pass
-  - [ ] "$" too much
-  - [ ] ✕ hide in this search
+  - [x] Save or pass
+  - [x] "$" too much
+  - [x] ✕ hide in this search
 - Drawer:
-  - [ ] Opens on row click; clicking the same row again closes it.
-  - [ ] Price target section.
-  - [ ] Price history list with summary.
-  - [ ] Availability ("still up", "sold or removed").
-  - [ ] Notes from you and the agent.
-- [ ] Refresh button runs the search in place, keeps hides, and shows a toast: new, drops, at target, sold or removed.
-- [ ] Delete search, with confirmation.
-- [ ] Header: "removed by -/+ filters: N" and "refreshed X ago".
-- [ ] Preferences page: textarea, Ctrl/Cmd+S to save, "last updated by agent/you", and unsaved edits survive the reload on window focus.
+  - [x] Opens on row click; clicking the same row again closes it.
+  - [x] Price target section.
+  - [x] Price history list with summary.
+  - [x] Availability ("still up", "sold or removed").
+  - [x] Notes from you and the agent.
+- [x] Refresh button runs the search in place, keeps hides, and shows a toast: new, drops, at target, sold or removed.
+- [x] Delete search, with confirmation.
+- [x] Header: "removed by -/+ filters: N" and "refreshed X ago".
+- [x] Preferences page: textarea, Ctrl/Cmd+S to save, "last updated by agent/you", and unsaved edits survive the reload on window focus.
 
 ### More features
-- [ ] **Wants** group in the sidebar, above searches. Each shows its match count, and "created by Claude" where it applies.
-- [ ] **Want view:**
+- [x] **Wants** group in the sidebar, above searches. Each shows its match count, and "created by Claude" where it applies.
+- [x] **Want view:**
   - spec chips you can edit
   - target price
   - matches grouped as match, likely and mismatch (mismatch collapsed)
   - the comparable range with its source labels
   - the generated queries, editable
-- [ ] **"Group by model"** toggle on searches, with a count and price range per catalog model.
-- [ ] **"Want this kind"** action on any listing.
-- [ ] **Drawer additions:**
+- [x] **"Group by model"** toggle on searches, with a count and price range per catalog model.
+- [x] **"Want this kind"** action on any listing.
+- [x] **Drawer additions:**
   - classification: model and axis values, each with its source (rules, Claude, you, a friend), a "disputed" badge with every claim and its evidence, and controls to add or withdraw your claim
   - condition signals
   - feedback: your 👍/👎 with reason tags, Claude's take, and friend warnings
   - want matches
   - the comparable range
   - full details and photos
-- [ ] **Scratch searches** shown in a collapsed "Claude's scratch" group, with a Promote action.
-- [ ] **Activity view:** who did what, newest first, with Undo.
-- [ ] **Suggestions:** pending preference suggestions with Accept and Dismiss.
-- [ ] **Sign-in page**, and an **invite acceptance page** for choosing a username and password.
-- [ ] **Account page:** change password, personal access tokens (create, name, revoke), connected apps (OAuth grants), sign out of other sessions.
-- [ ] **Settings page:** home city (autocomplete) and radius in miles, default schedule, and a **Sources** section: one row per source the owner enabled, each with on/off, an optional location and radius, and the options generated from the source's settings schema; Craigslist adds the region picker with nearby regions suggested.
-- [ ] **Source settings on searches and wants:** an "Options" panel to override the source settings for that search or want, and the effective-settings summary line in the header.
-- [ ] **Admin page (owner):** users (disable, reset link), invites (create, copy link, revoke), usage per user, request budget per source, quotas, instance settings.
-- [ ] Shared values show who set them ("set by Sam's Claude").
-- [ ] **Feedback buttons** on every row (👍/👎); 👎 opens the reason tags, and "too expensive" asks for a target price.
-- [ ] **eBay results in their own section**, visually separate from other sources, showing each listing's age.
-- [ ] **Drawer pricing panel:** comparable range with its source labels, the estimated sale price with range and confidence, the suggested offer, retail ceiling and trade-in floor, timing advice, and questions to ask the seller.
-- [ ] **"Bought it"** action with the price paid, sharing optional.
-- [ ] **"Add market info"** forms on want and model pages, for each observation kind and note kind; the model page lists notes and recent observations with who reported them.
-- [ ] **Seller notes** in the drawer: personal, with a "private" label.
-- [ ] **Catalog page:** browse models with their axes, values, aliases and status; "look up a model" (mines eBay now). Owner extras: the new-models list with Reject and Merge, Split, and the catalog check report.
-- [ ] Schedule control on each search and want: manual, or every N hours.
-- [ ] Sources page: health status, last error, and a "test now" button.
-- [ ] "What changed" view built from the change log.
-- [ ] Run history per search: runs, per-source counts, errors.
-- [ ] **"Source" link** in the footer to the running version's repository (AGPL §13).
+- [x] **Scratch searches** shown in a collapsed "Claude's scratch" group, with a Promote action.
+- [x] **Activity view:** who did what, newest first, with Undo.
+- [x] **Suggestions:** pending preference suggestions with Accept and Dismiss.
+- [ ] **Sign-in page**, and an **invite acceptance page** for choosing a username and password. *(Milestone 11, with sign-in.)*
+- [ ] **Account page:** change password, personal access tokens (create, name, revoke), connected apps (OAuth grants), sign out of other sessions. *(Milestone 11, with sign-in.)*
+- [x] **Settings page:** home city (autocomplete) and radius in miles, default schedule, and a **Sources** section: one row per source the owner enabled, each with on/off, an optional location and radius, and the options generated from the source's settings schema; Craigslist adds the region picker with nearby regions suggested.
+- [x] **Source settings on searches and wants:** an "Options" panel to override the source settings for that search or want, and the effective-settings summary line in the header.
+- [x] **Admin page (owner):** users (disable, reset link), invites (create, copy link, revoke), usage per user, request budget per source, quotas, instance settings. *(Built: instance settings. Users, invites, usage, request budgets and quotas arrive with sign-in, milestone 11.)*
+- Shared values don't name who set them: per §7.4 the drawer says "you", "your Claude", "a friend" or "someone's Claude".
+- [x] **Feedback buttons** on every row (👍/👎); 👎 opens the reason tags, and "too expensive" asks for a target price.
+- [x] **eBay results in their own section**, visually separate from other sources, showing each listing's age.
+- [x] **Drawer pricing panel:** comparable range with its source labels, the estimated sale price with range and confidence, the suggested offer, retail ceiling and trade-in floor, timing advice, and questions to ask the seller.
+- [x] **"Bought it"** action with the price paid, sharing optional.
+- [x] **"Add market info"** forms on want and model pages, for each observation kind and note kind; the model page lists notes and recent observations with who reported them.
+- [x] **Seller notes** in the drawer: personal, with a "private" label.
+- [x] **Catalog page:** browse models with their axes, values, aliases and status; "look up a model" (mines eBay now). Owner extras: the new-models list with Reject and Merge, Split, and the catalog check report.
+- [x] Schedule control on each search and want: manual, or every N hours. *(Saved now; the scheduler that acts on it is milestone 10.)*
+- [x] Sources page: health status, last error, and a "test now" button.
+- [x] "What changed" view built from the change log.
+- [x] Run history per search: runs, per-source counts, errors.
+- [x] **"Source" link** in the footer to the running version's repository (AGPL §13).
 
 ## 14. Open-source readiness
 

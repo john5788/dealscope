@@ -105,6 +105,8 @@ export const ResultItemOut = z.object({
   location: z.string().nullable(),
   price: z.number().nullable(),
   firstPrice: z.number().nullable(),
+  previousPrice: z.number().nullable(),
+  firstSeenAt: z.string(),
   new: z.boolean(),
   missing: z.boolean(),
   stillUp: z.boolean(),
@@ -120,8 +122,11 @@ export const ResultItemOut = z.object({
   modelId: z.number().nullable(),
   model: z.string().nullable(),
   score: z.number(),
+  baseScore: z.number(),
   reasons: z.array(z.string()),
   warnings: z.array(z.string()),
+  vote: z.union([z.literal(1), z.literal(-1)]).nullable(),
+  noteCount: z.number(),
 });
 
 export const MarkOut = z

@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Pure formatting and labelling for the views: prices, ages, badges, tags, sort cycling. No DOM,
+// so these are tested on their own.
+import type { OpOutput } from "./api.ts";
+
+export type ResultItem = OpOutput<"get_results">["items"][number];
+export type ResultSort = "score" | "price_asc" | "price_desc" | "biggest_drop";
+
+export function money(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return "—";
+  const whole = Number.isInteger(n);
+  return `$${n.toLocaleString("en-US", {
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: whole ? 0 : 2,
+  })}`;
+}
+
+/** "just now", "5 min ago", "3 h ago", "4 d ago". */
+export function ago(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return "never";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  const s = Math.max(0, (now - t) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 48 * 3600) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+}
+
+/** A listing's age for the eBay section: "3 h", "12 d". */
+export function age(iso: string | null | undefined, now = Date.now()): string {
+  const a = ago(iso, now);
+  return a === "just now" ? "new" : a.replace(/ ago$/, "");
+}
+
+export function scheduleLabel(minutes: number | null | undefined): string {
+  if (!minutes) return "Manual";
+  if (minutes % 60 === 0) return `Every ${minutes / 60} h`;
+  return `Every ${minutes} min`;
+}
+
+/** The schedule choices offered: manual, or every N hours (design §13). */
+export const SCHEDULES: { value: string; label: string }[] = [
+  { value: "", label: "Manual" },
+  ...[1, 2, 4, 6, 12, 24, 48, 168].map((h) => ({
+    value: String(h * 60),
+    label: h === 168 ? "Every week" : `Every ${h} h`,
+  })),
+];
+
+const SOURCE_NAMES: Record<string, string> = {
+  facebook: "Facebook",
+  craigslist: "Craigslist",
+  offerup: "OfferUp",
+  ebay: "eBay",
+};
+export const sourceLabel = (name: string): string => SOURCE_NAMES[name] ?? name;
+
+export interface Badge {
+  text: string;
+  kind: "new" | "gone" | "missing" | "up" | "drop" | "toomuch" | "target" | "warn";
+  title?: string;
+}
+
+/** The title badges (design §13): new, gone, not in latest results, ↓ $X this run, too much, at or under your $X. */
+export function badges(i: ResultItem): Badge[] {
+  const out: Badge[] = [];
+  if (i.new) out.push({ text: "new", kind: "new", title: "Found by the latest refresh" });
+  if (i.gone) out.push({ text: "gone", kind: "gone", title: "Sold or removed" });
+  else if (i.missing && i.stillUp)
+    out.push({
+      text: "still up",
+      kind: "up",
+      title: "Not in the latest results, but its page is still up",
+    });
+  else if (i.missing)
+    out.push({
+      text: "not in latest results",
+      kind: "missing",
+      title: "The latest refresh didn't return it",
+    });
+  if (i.droppedThisRun && i.previousPrice !== null && i.price !== null)
+    out.push({ text: `↓ ${money(i.previousPrice - i.price)} this run`, kind: "drop" });
+  if (i.targetMet && i.targetPrice !== null)
+    out.push({ text: `at or under your ${money(i.targetPrice)}`, kind: "target" });
+  else if (i.tooMuch) out.push({ text: "too much", kind: "toomuch" });
+  return out;
+}
+
+/** The tag beside the price: the change from the price before (this run, in a search). */
+export function priceTag(i: ResultItem): { text: string; kind: "drop" | "rise" } | null {
+  if (i.price === null || i.previousPrice === null || i.price === i.previousPrice) return null;
+  const d = i.price - i.previousPrice;
+  return d < 0 ? { text: `↓ ${money(-d)}`, kind: "drop" } : { text: `↑ ${money(d)}`, kind: "rise" };
+}
+
+/** The score, and "was N" when your own adjustments moved it (design §13). */
+export function scoreParts(i: ResultItem): { score: number; was: number | null; title: string } {
+  const score = Math.round(i.score);
+  const base = Math.round(i.baseScore);
+  const lines = [...i.reasons, ...i.warnings.map((w) => `⚠ ${w}`)];
+  return { score, was: base !== score ? base : null, title: lines.join("\n") };
+}
+
+/** The price column header cycles: low→high, high→low, biggest drop, then back to score. */
+export function nextPriceSort(s: ResultSort): ResultSort {
+  const order: ResultSort[] = ["price_asc", "price_desc", "biggest_drop"];
+  const i = order.indexOf(s);
+  return i < 0 ? "price_asc" : (order[i + 1] ?? "score");
+}
+
+export function priceHeader(s: ResultSort): string {
+  return (
+    {
+      price_asc: "Price ↑",
+      price_desc: "Price ↓",
+      biggest_drop: "Price (biggest drop)",
+      score: "Price",
+    } as const
+  )[s];
+}
+
+/** The toast after a refresh: new, drops, at target, sold or removed (design §13). */
+export function refreshSummary(items: readonly ResultItem[], goneByCheck: number): string {
+  const n = items.filter((i) => i.new).length;
+  const drops = items.filter((i) => i.droppedThisRun).length;
+  const target = items.filter((i) => i.targetMet && (i.new || i.droppedThisRun)).length;
+  const parts = [
+    `${n} new`,
+    `${drops} ${drops === 1 ? "drop" : "drops"}`,
+    `${target} at target`,
+    `${goneByCheck} sold or removed`,
+  ];
+  return `Refreshed: ${parts.join(", ")}.`;
+}
+
+/** "removed by -/+ filters: N": listings the search's operators dropped in its latest run. */
+export function filteredByOperators(sourceResults: readonly unknown[]): number {
+  let n = 0;
+  for (const r of sourceResults) {
+    const v = (r as { filteredByQuery?: unknown }).filteredByQuery;
+    if (typeof v === "number") n += v;
+  }
+  return n;
+}
+
+export const FEEDBACK_REASONS: { value: string; label: string; factual: boolean }[] = [
+  { value: "too_expensive", label: "Too expensive", factual: false },
+  { value: "not_my_spec", label: "Not my spec", factual: false },
+  { value: "too_far", label: "Too far", factual: false },
+  { value: "not_interested", label: "Not interested", factual: false },
+  { value: "wrong_product", label: "Wrong product", factual: true },
+  { value: "damaged", label: "Damaged", factual: true },
+  { value: "for_parts", label: "For parts", factual: true },
+  { value: "bad_condition", label: "Bad condition", factual: true },
+  { value: "scam", label: "Looks like a scam", factual: true },
+  { value: "sold", label: "Already sold", factual: true },
+];
+export const reasonLabel = (r: string): string =>
+  FEEDBACK_REASONS.find((x) => x.value === r)?.label ?? r.replaceAll("_", " ");
+
+export const OBSERVATION_KINDS: {
+  value: string;
+  label: string;
+  priced: "one" | "range" | "count" | "none";
+}[] = [
+  { value: "sold", label: "Sold price", priced: "one" },
+  { value: "offer_accepted", label: "Offer accepted", priced: "one" },
+  { value: "retail", label: "Retail price", priced: "one" },
+  { value: "asking_elsewhere", label: "Asking price elsewhere", priced: "one" },
+  { value: "trade_in", label: "Trade-in value", priced: "one" },
+  { value: "bound", label: "Sells between", priced: "range" },
+  { value: "velocity", label: "How fast it sells", priced: "count" },
+  { value: "supply", label: "How many are for sale", priced: "count" },
+  { value: "event", label: "Market event (new model, sale…)", priced: "none" },
+  { value: "regional", label: "Regional difference", priced: "none" },
+];
+export const observationLabel = (k: string): string =>
+  OBSERVATION_KINDS.find((x) => x.value === k)?.label ?? k;
+
+export const NOTE_KINDS: { value: string; label: string }[] = [
+  { value: "valid_combo", label: "Which combinations exist" },
+  { value: "identify", label: "How to identify it" },
+  { value: "issue", label: "Known issue (ask the seller)" },
+  { value: "value_factor", label: "What changes its value" },
+  { value: "scam_pattern", label: "Scam pattern" },
+];
+export const noteKindLabel = (k: string): string =>
+  NOTE_KINDS.find((x) => x.value === k)?.label ?? k;
+
+/** Where a listing's value came from (design §13: rules, Claude, you, a friend). */
+export function fromLabel(from: string | null): string {
+  if (!from) return "";
+  return (
+    (
+      {
+        you: "you",
+        owner: "the owner",
+        people: "a friend",
+        agent: "Claude",
+        rules: "rules",
+      } as Record<string, string>
+    )[from] ?? from
+  );
+}
+
+/** Who made a claim: yours by name, other people's without saying who (design §7.4). */
+export function claimSource(source: string, mine: boolean): string {
+  if (mine) return source === "agent" ? "your Claude" : "you";
+  return (
+    (
+      { rules: "rules", agent: "someone's Claude", user: "a friend", owner: "the owner" } as Record<
+        string,
+        string
+      >
+    )[source] ?? source
+  );
+}
+
+const CHANGE_LABELS: Record<string, string> = {
+  new: "New listing",
+  price_drop: "Price dropped",
+  price_rise: "Price went up",
+  gone: "Sold or removed",
+  back: "Back up",
+  target_met: "At or under your target",
+  want_match: "Matches a want",
+};
+export function changeLabel(c: {
+  kind: string;
+  oldValue: number | null;
+  newValue: number | null;
+}): string {
+  const base = CHANGE_LABELS[c.kind] ?? c.kind.replaceAll("_", " ");
+  if (
+    (c.kind === "price_drop" || c.kind === "price_rise") &&
+    c.oldValue !== null &&
+    c.newValue !== null
+  )
+    return `${base}: ${money(c.oldValue)} → ${money(c.newValue)}`;
+  return base;
+}
+
+const OP_LABELS: Record<string, string> = {
+  create_search: "Created a search",
+  update_search: "Changed a search",
+  delete_search: "Deleted a search",
+  run_search: "Ran a search",
+  run_all: "Ran everything",
+  create_want: "Created a want",
+  update_want: "Changed a want",
+  delete_want: "Deleted a want",
+  run_want: "Ran a want",
+  want_from_listing: "Made a want from a listing",
+  want_from_search: "Made a want from a search",
+  mark_listing: "Marked a listing",
+  hide_listing: "Hid listings",
+  unhide_listing: "Unhid listings",
+  add_note: "Added a note",
+  delete_note: "Deleted a note",
+  give_feedback: "Gave feedback",
+  clear_feedback: "Cleared feedback",
+  add_claim: "Said what a listing is",
+  withdraw_claim: "Withdrew a claim",
+  resolve_attribute: "Settled a disputed value",
+  update_preferences: "Edited preferences",
+  suggest_preference: "Suggested a preference",
+  resolve_suggestion: "Answered a suggestion",
+  update_settings: "Changed settings",
+  update_instance_settings: "Changed instance settings",
+  undo: "Undid a change",
+};
+export const opLabel = (op: string): string =>
+  OP_LABELS[op] ?? op.charAt(0).toUpperCase() + op.slice(1).replaceAll("_", " ");
+
+export const actorLabel = (actor: string, via: string | null): string =>
+  actor === "agent" ? `Claude${via && via !== "local" ? ` (${via})` : ""}` : "You";
+
+/** Parse a money field: "" is null, otherwise a non-negative number or an error message. */
+export function parseMoney(s: string | boolean | string[] | undefined): number | null | Error {
+  if (typeof s !== "string" || s.trim() === "") return null;
+  const n = Number(s.replace(/[$,\s]/g, ""));
+  return Number.isFinite(n) && n >= 0 ? n : new Error(`"${s}" isn't a price`);
+}

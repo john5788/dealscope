@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The Hono app (design §4): host check, JSON-only writes, /health and the UI.
+// The Hono app (design §4): host check, JSON-only writes, /health, the REST API and the web UI.
 import { Hono } from "hono";
 import { mountRest, type RestOptions } from "./api/rest.ts";
-import placeholderImport from "./ui/index.html" with { type: "text" };
+import appCss from "./ui/app.css" with { type: "text" };
+import pageImport from "./ui/index.html" with { type: "text" };
+import { bundleUi } from "./ui-bundle.ts" with { type: "macro" };
 
 /** The image cache (services/images.ts), described structurally so the app stays an adapter. */
 export interface ImageProxy {
@@ -22,9 +24,34 @@ export interface AppOptions {
 }
 
 // With { type: "text" } the import is the file's text; @types/bun still types *.html as an HTMLBundle.
-const placeholderHtml = placeholderImport as unknown as string;
+const pageHtml = pageImport as unknown as string;
+// Inlined at build time by the macro (src/ui-bundle.ts).
+const appJs: string = bundleUi();
 
 const NO_CACHE = "no-store, no-cache, must-revalidate";
+
+// The UI is same-origin only: its script and stylesheet, photos through /api/image, calls to /api.
+const PAGE_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+/** JSON that's safe inside a <script> element: nothing in it can close the tag. */
+function scriptJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replaceAll("<", "\\u003c")
+    .replaceAll(">", "\\u003e")
+    .replaceAll("&", "\\u0026")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
 
 /** The hostname part of a Host header, lowercased; IPv6 keeps its brackets. null if malformed. */
 export function hostnameOf(hostHeader: string | undefined): string | null {
@@ -94,13 +121,38 @@ export function createApp(opts: AppOptions): Hono {
 
   if (opts.api) mountRest(app, opts.api);
 
-  const page = placeholderHtml
+  // The page names each operation's route, so the UI's client needs no copy of them, and who is
+  // calling (null until they sign in, milestone 11).
+  const routes = Object.fromEntries(
+    (opts.api?.ops ?? []).map((o) => [o.name, [o.rest.method, o.rest.path]]),
+  );
+  const page = pageHtml
     .replaceAll("{{VERSION}}", escapeHtml(opts.version))
     .replaceAll("{{SOURCE_URL}}", escapeHtml(opts.sourceUrl));
   app.get("/", (c) => {
+    const caller = opts.api?.caller(c) ?? null;
+    const boot = {
+      version: opts.version,
+      sourceUrl: opts.sourceUrl,
+      me: caller ? { role: caller.role } : null,
+      ops: routes,
+    };
     c.header("Cache-Control", NO_CACHE);
-    return c.html(page);
+    c.header("Content-Security-Policy", PAGE_CSP);
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("Referrer-Policy", "no-referrer");
+    return c.html(page.replace('"__BOOT__"', () => scriptJson(boot)));
   });
+  const asset = (body: string, type: string) => () =>
+    new Response(body, {
+      headers: {
+        "Content-Type": type,
+        "Cache-Control": NO_CACHE,
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+  app.get("/app.js", asset(appJs, "text/javascript; charset=utf-8"));
+  app.get("/app.css", asset(appCss, "text/css; charset=utf-8"));
 
   app.notFound((c) => c.json({ error: "not found" }, 404));
   return app;

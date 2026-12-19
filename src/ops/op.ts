@@ -47,13 +47,14 @@ export interface UndoContext {
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
-export interface OpDef<I = unknown, O = unknown> {
+/** I is the parsed input, O the output, II the input as a caller writes it (before defaults). */
+export interface OpDef<I = unknown, O = unknown, II = unknown> {
   name: string;
   /** One line, for people: shown in the UI's help and the API list. */
   summary: string;
   /** For an agent (design §9.1): when to use it, what it returns. Defaults to the summary. */
   description?: string;
-  input: z.ZodType<I>;
+  input: z.ZodType<I, II>;
   output: z.ZodType<O>;
   rest: { method: Method; path: string };
   /** The MCP tool (and action) it's presented as (design §9.1); built in milestone 9. */
@@ -79,7 +80,10 @@ export class OpError extends Error {
   }
 }
 
-export function op<I, O>(def: OpDef<I, O>): OpDef<I, O> {
+/** Declare an operation; its name stays a literal type, so the UI's client is typed per operation. */
+export function op<const N extends string, I, O, II>(
+  def: OpDef<I, O, II> & { name: N },
+): OpDef<I, O, II> & { name: N } {
   return def;
 }
 
