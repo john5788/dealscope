@@ -161,6 +161,8 @@ const TABLE: Row[] = [
   ["want_from_search", (i) => ({ searchId: i.a.scratch }), (i) => ({ searchId: i.b.search })],
   ["get_listing", (i) => ({ listingId: i.bListing })],
   ["get_listing_details", (i) => ({ listingId: i.bListing })],
+  ["get_listing_photos", (i) => ({ listingId: i.bListing })],
+  ["find_deals", () => ({})],
   ["mark_listing", (i) => ({ listingId: i.bListing, verdict: "saved" })],
   [
     "hide_listing",
@@ -473,6 +475,11 @@ for (const direction of ["a member against the owner", "the owner against a memb
       const w = opsWorld();
       const [A, B] =
         direction === "a member against the owner" ? [w.friend, w.owner] : [w.owner, w.friend];
+      w.env.images = {
+        get: async () => {
+          throw new Error("no photos in this test");
+        },
+      };
       const ids = await seed(w, A, B);
       const leaks: string[] = [];
       const changed: string[] = [];

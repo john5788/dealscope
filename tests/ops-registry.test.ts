@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The operation registry's shape (design §9): every operation declared once, reachable as a REST
-// route, presented as an MCP tool or action, with a permission and, for writes, an undo decision.
+// route (except the MCP-only ones), presented as an MCP tool, action or flag, with a permission and,
+// for writes, an undo decision.
 import { describe, expect, test } from "bun:test";
-import { OPS } from "../src/ops/registry.ts";
+import { MCP_ONLY, OPS } from "../src/ops/registry.ts";
 
-// Design §9.2, less what later milestones bring: find_deals and get_listing_photos (MCP-only,
-// milestone 9); account, tokens, connected apps and the admin's users, invites, password resets
-// and usage (sign-in, milestone 11). want_from_search is the scratch-to-want step from §7.1.
+// Design §9.2, less what milestone 11 brings with sign-in: account, tokens, connected apps and the
+// admin's users, invites, password resets and usage. want_from_search is the scratch-to-want step
+// from §7.1.
 const EXPECTED = `
 get_context whats_changed
 list_searches create_search update_search delete_search run_search run_all list_runs get_results
@@ -20,6 +21,7 @@ catalog_report get_comparables
 list_comparisons create_comparison update_comparison delete_comparison
 get_preferences update_preferences suggest_preference list_suggestions resolve_suggestion
 list_activity undo
+find_deals get_listing_photos
 list_sources test_source get_settings update_settings find_places list_craigslist_regions
 get_instance_settings update_instance_settings
 `
@@ -33,10 +35,15 @@ describe("the registry", () => {
     expect([...names].sort()).toEqual([...EXPECTED].sort());
   });
 
+  test("only find_deals and photos are MCP-only (design §9)", () => {
+    expect(MCP_ONLY).toEqual(["find_deals", "get_listing_photos"]);
+  });
+
   test("REST routes are unique, under /api, and their path parameters are input fields", () => {
-    const routes = OPS.map((o) => `${o.rest.method} ${o.rest.path}`);
+    const withRoutes = OPS.flatMap((o) => (o.rest ? [{ ...o, rest: o.rest }] : []));
+    const routes = withRoutes.map((o) => `${o.rest.method} ${o.rest.path}`);
     expect(new Set(routes).size).toBe(routes.length);
-    for (const o of OPS) {
+    for (const o of withRoutes) {
       expect(o.rest.path.startsWith("/api/")).toBe(true);
       const shape = (o.input as unknown as { shape?: Record<string, unknown> }).shape ?? {};
       for (const [, param] of o.rest.path.matchAll(/:([A-Za-z]+)/g)) {
@@ -52,7 +59,7 @@ describe("the registry", () => {
   test("reads are GETs; writes are not, and each says how it's undone or that it can't be", () => {
     for (const o of OPS) {
       if (o.writes) {
-        expect({ op: o.name, method: o.rest.method === "GET" }).toEqual({
+        expect({ op: o.name, method: o.rest?.method === "GET" }).toEqual({
           op: o.name,
           method: false,
         });
@@ -71,7 +78,7 @@ describe("the registry", () => {
     for (const o of OPS.filter((x) => x.mcp.tool === "admin")) expect(o.permission).toBe("owner");
     // Resource tools have actions; workflow tools are one operation each.
     const byTool = new Map<string, string[]>();
-    for (const o of OPS)
+    for (const o of OPS.filter((x) => !x.mcp.flag))
       byTool.set(o.mcp.tool, [...(byTool.get(o.mcp.tool) ?? []), o.mcp.action ?? ""]);
     for (const [tool, actions] of byTool) {
       if (actions.includes("")) expect({ tool, actions }).toEqual({ tool, actions: [""] });

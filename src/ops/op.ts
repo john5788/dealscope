@@ -56,9 +56,13 @@ export interface OpDef<I = unknown, O = unknown, II = unknown> {
   description?: string;
   input: z.ZodType<I, II>;
   output: z.ZodType<O>;
-  rest: { method: Method; path: string };
-  /** The MCP tool (and action) it's presented as (design §9.1); built in milestone 9. */
-  mcp: { tool: string; action?: string };
+  /** The REST route; null for the few MCP-only operations (design §9: find_deals, photos). */
+  rest: { method: Method; path: string } | null;
+  /**
+   * The MCP tool it's presented as (design §9.1): a workflow tool of its own, an action of a
+   * resource tool, or a flag on another tool (get_listing's includePhotos), which calls it too.
+   */
+  mcp: { tool: string; action?: string; flag?: string };
   permission: Permission;
   writes: boolean;
   /** The handler awaits the network (runs, checks, lookups), so it can't be one transaction. */

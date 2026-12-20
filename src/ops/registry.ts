@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The operation registry (design §9): every user-facing capability, declared once. The REST
-// adapter (api/) and the MCP adapter (mcp/, milestone 9) are both built from this list.
+// adapter (api/) and the MCP adapter (mcp/) are both built from this list.
 import { z } from "zod";
 import { activityFor, markActivityUndone, undoable } from "../services/activity.ts";
 import { ServiceError } from "../services/errors.ts";
 import { ADMIN_OPS } from "./admin.ts";
+import { AGENT_OPS } from "./agent.ts";
 import { CATALOG_OPS } from "./catalog.ts";
 import { FEEDBACK_OPS } from "./feedback.ts";
 import { LISTING_OPS } from "./listings.ts";
@@ -98,6 +99,7 @@ export const OPS: readonly OpDef<never, unknown>[] = [
   ...FEEDBACK_OPS,
   ...MARKET_OPS,
   ...CATALOG_OPS,
+  ...AGENT_OPS,
   listActivityOp,
   undoOp,
   ...ADMIN_OPS,
@@ -113,6 +115,7 @@ type Declared =
   | (typeof FEEDBACK_OPS)[number]
   | (typeof MARKET_OPS)[number]
   | (typeof CATALOG_OPS)[number]
+  | (typeof AGENT_OPS)[number]
   | typeof listActivityOp
   | typeof undoOp
   | (typeof ADMIN_OPS)[number];
@@ -138,5 +141,5 @@ export function getOp(name: string): OpDef<never, unknown> | undefined {
  */
 export const REST_ONLY: readonly string[] = [];
 
-/** Operations only MCP offers (design §9): find_deals and photos as images (milestone 9). */
-export const MCP_ONLY: readonly string[] = [];
+/** Operations only MCP offers (design §9): find_deals and photos as images. They have no route. */
+export const MCP_ONLY: readonly string[] = OPS.filter((o) => o.rest === null).map((o) => o.name);

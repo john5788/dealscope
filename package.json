@@ -15,18 +15,21 @@
     "start": "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun src/main.ts",
     "test": "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test",
     "test:live": "DEALSCOPE_LIVE=1 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun test tests/live",
+    "eval:tools": "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun scripts/eval-tools.ts",
     "check": "biome check . && tsc --noEmit && depcruise src --config .dependency-cruiser.cjs && bun scripts/check-repo.ts",
     "format": "biome check --write .",
     "build": "bun scripts/build.ts",
     "smoke": "bun scripts/smoke.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
     "cheerio": "1.2.0",
     "hono": "4.13.23",
     "smol-toml": "1.9.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "1.17.0",
     "@biomejs/biome": "2.6.9",
     "@happy-dom/global-registrator": "21.0.4",
     "@types/bun": "1.4.5",

@@ -345,5 +345,37 @@ After that, the want's range comes from reported sales (median $543), the sugges
 - Schedules are saved but nothing runs them until the scheduler (milestone 10).
 - `bun run dev` restarts on server changes only: the UI is bundled when `app.ts` loads, so restart after editing `src/ui/`.
 
+## Milestone 9: MCP and agent (2026-12-20)
+
+**State:** built and tested; waiting for the user's review (build plan §3). The acceptance steps that need a real client (Claude Code connecting, "did you find anything good for me?", the Fenix want showing in the UI) are for the user to run.
+Covered by:
+- `tests/mcp.test.ts`: the official client against the app in one process; instructions, the tool list per caller, parity, annotations, examples, errors, photos as images, and the Fenix want from chat
+- `tests/find-deals.test.ts`: candidates, exclusions, staleness, wants first, the cursor, targets met, photos
+- the isolation table (`find_deals`, `get_listing_photos`), the registry and UI parity tests
+
+### What exists
+- **`src/mcp/`**:
+  - `adapter.ts`: tools built from the registry, `/mcp` over streamable HTTP (the SDK's web-standard transport, stateless, JSON responses), `callTool` routing, image content
+  - `tools.ts`: each tool's title, when to use it, and one example (a test checks every example against its operation's schema)
+  - `instructions.md`: the server instructions (design §10.3), in MCP tool names
+- **New operations** (`src/ops/agent.ts`, MCP-only, `rest: null`): `find_deals` and `get_listing_photos` (`get_listing` with `includePhotos`). Services in `services/agent.ts`; `agent_state` repo.
+- **`Env.images`**: the photo cache, for photos as images.
+- **The executable** serves `/mcp`, acting as the local owner's Claude (`actor: "agent"`, `via: "local"`) until sign-in. Connect with `claude mcp add --transport http dealscope http://127.0.0.1:8780/mcp`.
+- **Tool selection eval**: `tests/evals/tool-selection.yaml` and `scripts/eval-tools.ts` (`bun run eval:tools [--runs N] [--only text]`), with Claude Opus 5.5 and the server-side refusal fallback. Not run yet: it calls the Claude API.
+- **Dependencies**: `@modelcontextprotocol/sdk` 1.32.2 (runtime), `@anthropic-ai/sdk` 1.17.0 (dev, for the eval). Pinned to releases at least two weeks old.
+
+### Decisions (written into the design)
+- **Resource tools take one flat object** (`action` plus every action's fields, each saying which actions use it), since the API that serves Claude refuses a union at the top of a tool's schema. Each call is still checked against its action's own schema, and the description lists every action's fields.
+- **Annotations come from the operations:** read-only when none writes, destructive when one deletes, retires, rejects, merges, splits, revokes, clears, withdraws or undoes (and always for `admin`), open-world when one waits on the network.
+- **Descriptions use MCP names:** the adapter rewrites registry names ("`catalog` → `get_model`").
+- **find_deals:** news comes only from the change log since Claude's cursor, so nothing repeats; the best three listings per saved search that Claude hasn't judged come back until it gives feedback; refreshing stops starting runs after about a minute. Scratch searches aren't included.
+- **Photos aren't resized** (no image codec without native add-ons); at most 8 per call, larger than 3.5 MB skipped.
+- **Owner catalog moderation over MCP:** the owner's Claude sees it in `admin` (marked destructive); members' agents don't.
+- **`/mcp` checks `Origin`** when one is sent, on top of the host check.
+
+### Not built yet
+- Personal access tokens and OAuth on `/mcp`, and per-client `via` names in the activity log (milestone 11).
+- find_deals refreshes directly, not through the queue (milestone 10).
+
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

@@ -4,7 +4,7 @@
 // fill in the ids. Every call runs as the caller the app resolved; actor "user".
 import type { Context, Hono } from "hono";
 import type { z } from "zod";
-import { type Caller, callOp, type Env, type OpDef, OpError } from "../ops/op.ts";
+import { type Caller, callOp, type Env, type Method, type OpDef, OpError } from "../ops/op.ts";
 
 export interface RestOptions {
   ops: readonly OpDef<never, unknown>[];
@@ -88,9 +88,13 @@ function fromStrings(schema: z.ZodType, values: Record<string, string[]>): Recor
   return out;
 }
 
-async function inputFor(c: Context, def: OpDef<never, unknown>): Promise<Record<string, unknown>> {
+async function inputFor(
+  c: Context,
+  def: OpDef<never, unknown>,
+  method: Method,
+): Promise<Record<string, unknown>> {
   const params = Object.fromEntries(Object.entries(c.req.param()).map(([k, v]) => [k, [v]]));
-  if (def.rest.method === "GET") {
+  if (method === "GET") {
     return { ...fromStrings(def.input, c.req.queries()), ...fromStrings(def.input, params) };
   }
   const text = await c.req.text();
@@ -110,11 +114,14 @@ async function inputFor(c: Context, def: OpDef<never, unknown>): Promise<Record<
 
 export function mountRest(app: Hono, o: RestOptions): void {
   for (const def of o.ops) {
-    app.on(def.rest.method, def.rest.path, async (c) => {
+    // MCP-only operations (find_deals, photos) have no route.
+    const route = def.rest;
+    if (!route) continue;
+    app.on(route.method, route.path, async (c) => {
       const caller = o.caller(c);
       if (!caller) return c.json({ error: "sign in first" }, 401);
       try {
-        const input = await inputFor(c, def);
+        const input = await inputFor(c, def, route.method);
         const out = await callOp(def, { ...caller, actor: "user" }, input, o.env);
         c.header("Cache-Control", "no-store");
         return c.json(out as object);

@@ -1,0 +1,49 @@
+# Tool selection eval (design §9.1, §16): realistic requests and the tool Claude should reach for
+# first, after it has already read get_context. Run on demand, never in CI, with
+# `bun run eval:tools` (it calls the Claude API and costs a little).
+#
+# expect: the acceptable first calls, as "tool" or "tool:action"; "none" means answering (or
+# asking) without a tool is fine. avoid: first calls that would be wrong.
+
+- request: Did you find anything good for me?
+  expect: [find_deals]
+
+- request: Any deals today?
+  expect: [find_deals]
+
+- request: I want a Fenix 8 51mm sapphire under $600.
+  expect: ["catalog:search", "catalog:lookup"]
+  avoid: ["searches:create"]
+
+- request: >-
+    Here's what sold on eBay this week for the Fenix 8 51mm sapphire: $520, $545 and $498.
+  expect: ["catalog:search", "catalog:get_model", "market:list", none]
+  avoid: ["market:add_observations"]
+
+- request: Hide the bands in my garmin search.
+  expect: ["get_results", "searches:list"]
+
+- request: Listing 812 is too much. I'd pay $450 for it.
+  expect: ["listings:mark"]
+
+- request: Show me the photos of listing 812, is the screen scratched?
+  expect: [get_listing, "listings:details"]
+
+- request: From now on I only want sapphire models.
+  expect: ["preferences:update"]
+
+- request: >-
+    Listing 815 is actually the 47mm, the description says so even though the title says 51mm.
+  expect: ["claims:add", get_listing]
+
+- request: Undo the last thing you did.
+  expect: ["activity:list"]
+
+- request: Is $480 a good price for a used Fenix 8 51mm?
+  expect: ["catalog:search", "comparables:get"]
+
+- request: What's new since yesterday?
+  expect: [whats_changed, find_deals]
+
+- request: Is Craigslist working right now?
+  expect: ["settings:test_source", "settings:list_sources"]

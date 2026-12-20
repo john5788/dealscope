@@ -15,6 +15,7 @@ import type { EbaySource } from "../sources/ebay.ts";
 import { SOURCES } from "../sources/registry.ts";
 import type { Source, SourceContext, SourceName } from "../sources/types.ts";
 import type { CheckDeps } from "./availability.ts";
+import type { ImageCache } from "./images.ts";
 import type { RunDeps } from "./runs.ts";
 import { ServiceError } from "./service-error.ts";
 import { createSourceContexts, type OwnerLimits, ownerLimits, sourceEnv } from "./sources.ts";
@@ -44,6 +45,8 @@ export interface Env {
   ebay(): { source: EbaySource; ctx: SourceContext } | null;
   /** New listings' photos, fetched in the background after a run (design §12). */
   prewarmImages?: ((urls: string[]) => void) | undefined;
+  /** The photo cache, for Claude's look at a listing's photos (design §10.5). */
+  images?: Pick<ImageCache, "get"> | undefined;
 }
 
 export interface EnvOptions {
@@ -54,6 +57,7 @@ export interface EnvOptions {
   sources?: readonly Source<unknown>[];
   contextFor?: (name: SourceName) => SourceContext;
   prewarmImages?: (urls: string[]) => void;
+  images?: Pick<ImageCache, "get">;
 }
 
 export function createEnv(o: EnvOptions): Env {
@@ -75,6 +79,7 @@ export function createEnv(o: EnvOptions): Env {
       return source.configured(ctx.env).ok ? { source, ctx } : null;
     },
     prewarmImages: o.prewarmImages,
+    images: o.images,
   };
 }
 

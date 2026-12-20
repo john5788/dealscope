@@ -98,6 +98,7 @@ function main(argv: string[]): number | undefined {
     const store = fileInstanceStore(home, process.env, config);
     const env = createEnv({
       db,
+      images,
       instance: store,
       secrets: config.secrets,
       // New listings' thumbnails, fetched in the background after each run (design §12).
@@ -123,6 +124,21 @@ function main(argv: string[]): number | undefined {
         },
         onError: (err, op) =>
           log.error(`operation ${op} failed`, {
+            error: err instanceof Error ? (err.stack ?? err.message) : String(err),
+          }),
+      },
+      // Claude Code and the desktop app connect here (design §4). Until sign-in, on loopback,
+      // every call is the owner's own Claude.
+      mcp: {
+        ops: OPS,
+        env,
+        version: VERSION,
+        caller: () => {
+          const owner = localOwner(db);
+          return owner ? { ...owner, actor: "agent", via: "local" } : null;
+        },
+        onError: (err, op) =>
+          log.error(`MCP call ${op} failed`, {
             error: err instanceof Error ? (err.stack ?? err.message) : String(err),
           }),
       },

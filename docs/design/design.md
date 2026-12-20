@@ -130,6 +130,7 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
 - **MCP:** the official TypeScript SDK (`@modelcontextprotocol/sdk`) in **streamable HTTP** mode, mounted at `/mcp` on the same server, using a fetch-style (web-standard) transport or adapter so it fits Hono.
   - Claude Code connects with `claude mcp add --transport http dealscope <url>/mcp`, where the URL is `http://127.0.0.1:8780` locally or your server's HTTPS address. The Claude desktop app connects the same way. claude.ai on the web and phone connects from Anthropic's cloud, so it needs the server's public HTTPS address and OAuth (§4.2).
   - There's no separate MCP process and no shared-file database.
+  - Stateless: each request gets a fresh server for its caller, so the tool list follows who is calling. A request carrying an `Origin` header must name a trusted host.
 - **Database:** **`bun:sqlite`** (built in), WAL mode, behind a small repository layer, with no ORM.
   - One write connection in the main thread. Its calls are synchronous and fast at this scale.
   - Heavy jobs (catalog mining, reclassification) run in a **Bun Worker** with its own read-only connection, and send their writes back to the main writer.
@@ -875,7 +876,7 @@ op({
   - `GET /api/image` and the static files
   - security steps that must stay with the person: sign-in, accepting an invite, changing a password, creating a token
 
-  MCP-only operations are fine: `find_deals`, and returning photos as images.
+  MCP-only operations are fine: `find_deals`, and returning photos as images (`get_listing_photos`). They declare no REST route.
 - **Isolation test:** for every operation, with two users, A's call never returns or changes B's personal data. Owner operations reject members.
   - It runs both ways (a member against the owner, the owner against a member), calls each operation with A's own ids and, where it takes ids, with B's, and fails when an operation has no row in it.
   - Two things are facts, not personal data: shared market knowledge, which the owner moderates (§7.9), and change-log rows that shared facts produce for B (a price change, or a friend's claim bringing a listing into B's want, §5.1). B's existing rows must stay as they were.
@@ -897,7 +898,7 @@ About 60 operations as 60 tools would be unwieldy for an agent: long tool lists 
 | `get_listing` | Everything about one listing, including pricing, suggested offer and seller questions; `include_photos` returns images |
 | `give_feedback` | 👍/👎 with reasons, Claude's main way to record judgments |
 
-**Resource tools**, one per area, with an `action` parameter. The input schema is a tagged union, one variant per action, generated from the registry so each action keeps its own typed fields and validation errors:
+**Resource tools**, one per area, with an `action` parameter, generated from the registry. Each action keeps its own typed fields and validation errors: the tool's description lists every action with its fields, and each call is checked against its action's own schema. The input schema itself is one flat object (`action` plus every action's fields, each saying which actions use it), because the API that serves Claude refuses a union at the top of a tool's schema:
 
 | Tool | Actions |
 |---|---|
@@ -914,13 +915,14 @@ About 60 operations as 60 tools would be unwieldy for an agent: long tool lists 
 | `settings` | list_sources, test_source, get, update, account, list_tokens, revoke_token, list_connected_apps, revoke_connected_app |
 | `admin` (owner sessions only) | users, invites, status, password reset, usage, instance settings, catalog merge, split, reject, report |
 
-That's 18 tools for members (19 for the owner), covering every operation.
+That's 17 tools for members (18 for the owner), covering every operation. `get_listing` takes `includePhotos` (with `maxPhotos` and `photoOffset`), which also runs `get_listing_photos` and returns the photos as image content.
 
 **Design rules for the MCP surface:**
 - **Descriptions are written for the model:** when to use the tool, what it returns, and one example. The server instructions (§10.3) name the workflow tools first.
 - **Compact output by default.** Lists return a short summary row per item with `fields`, `limit` and `cursor`; the details come from `get_listing`. Large pages are the main cost driver for an agent.
 - **Errors explain how to fix the call** ("unknown model; use `catalog` with action `lookup`"), so the agent can recover by itself.
-- **Tool annotations** mark read-only vs destructive tools (`readOnlyHint`, `destructiveHint`), so clients can auto-approve reads and ask before deletes.
+- **Tool annotations** mark read-only vs destructive tools (`readOnlyHint`, `destructiveHint`), so clients can auto-approve reads and ask before deletes. They're derived from the tool's operations: read-only when none writes; destructive when one deletes, retires, rejects, merges, splits, revokes, clears, withdraws or undoes, and always for `admin`; `openWorldHint` when one waits on the marketplaces.
+- **Operation names in descriptions** are shown the way Claude sees them ("`catalog` → `get_model`"), translated by the adapter.
 - **The tool list depends on who's signed in.** `admin` appears only for the owner.
 - **Measure, then adjust.** A small eval set of realistic requests ("anything good?", "I want a Fenix 8 51mm under $600", "here's a screenshot of sold prices", "hide the bands in my garmin search") checks that Claude picks the right tools. Promote a resource action to its own workflow tool if Claude often misses it.
 
@@ -940,7 +942,7 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 | Feedback and claims | `give_feedback` (👍/👎 plus reasons), `clear_feedback`, `add_claim` (model or axis value, with evidence), `withdraw_claim`, `resolve_attribute` (owner) |
 | Market knowledge | `add_market_observations` (one or many), `list_market_observations`, `update_market_observation`, `delete_market_observation`, `add_model_note`, `list_model_notes`, `update_model_note`, `retire_model_note`, `record_purchase` ("Bought it"), `list_purchases` |
 | Catalog and comps | `search_catalog`, `get_model` (axes, values, aliases, MPNs, status), `request_catalog_lookup` (mine a phrase now), `list_new_models`, `reject_model` (owner), `merge_models` (owner), `split_model` (owner), `catalog_report` (owner), `get_comparables` (for a listing, want, or model plus constraints: sources, estimated sale price, bounds, suggested offer) |
-| Agent | `find_deals` (MCP), `get_listing_photos` (MCP, returns image content). Claude's judgments use `give_feedback` and `add_claim`. |
+| Agent | `find_deals` (MCP), `get_listing_photos` (MCP, through `get_listing` with `includePhotos`; returns image content). Claude's judgments use `give_feedback` and `add_claim`. |
 | Comparisons | `list_comparisons`, `create_comparison`, `update_comparison` (add or remove items, notes, rename), `delete_comparison` |
 | Changes | `whats_changed` (since a cursor; returns the new cursor) |
 | Preferences | `get_preferences`, `update_preferences` (replace or append), `suggest_preference`, `list_suggestions`, `resolve_suggestion` |
@@ -954,10 +956,12 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 ### 10.1 "Did you find anything good for me?"
 
 When you ask, Claude calls **`find_deals`** once. Server-side, it:
-1. refreshes active wants and saved searches whose last run is older than a threshold (default 2 h), politely, through the normal queue
+1. refreshes active wants and saved searches whose last run is older than a threshold (default 2 h), politely, one after another (through the queue once the scheduler exists), and stops starting new runs after about a minute so the call returns in time; it says which searches it didn't get to
 2. collects candidates: new or likely want matches, new and dropped listings, top-ranked listings Claude hasn't given feedback on, targets met. It excludes passed, gone, thumbs-downed and scam-flagged listings, and marks friend warnings.
 3. attaches each candidate's comparable range, want match level and score reasons
 4. returns a compact shortlist, wants first and then broad searches, plus the new change-log cursor
+
+What counts as news is what the change log says happened since Claude last asked (the cursor in `agent_state`), so nothing is reported twice. The best few listings in each saved search that Claude hasn't given feedback on keep coming back until it does.
 
 Claude then fetches details and photos only for promising candidates, resolves "likely" matches, records its take with `give_feedback` and any facts with `add_claim` (with evidence), and answers. The MCP server **instructions** describe this routine.
 
@@ -989,11 +993,11 @@ The MCP server's instructions text should tell the agent to:
 - The agent can hide, mark, give feedback, add claims and archive, all through the activity log with undo.
 - It can delete only its own scratch searches. Deleting saved searches or wants requires you, in the UI or by asking explicitly.
 - Claude's feedback and claims affect ranking only through visible reasons ("Claude: likely 47mm, not 51mm"). They never act silently.
-- The agent can't merge, split or reject catalog models; those are owner operations.
+- A member's agent can't merge, split or reject catalog models; those are owner operations. The owner's own Claude sees them in the `admin` tool, which is marked destructive so clients ask first, and the instructions say to use it only when the owner asks.
 
 ### 10.5 Photos
 
-`get_listing_photos` returns cached photos as MCP image content, a few per call, resized, so Claude can check condition, lens type, size or model.
+`get_listing_photos` returns cached photos as MCP image content, a few per call (4 by default, at most 8), so Claude can check condition, lens type, size or model. They aren't resized: that would need an image codec, and there are no native add-ons. Photos over 3.5 MB are skipped and named. Without fetched details there's only the thumbnail, and the result says to fetch the details first.
 
 ## 11. Ranking
 
@@ -1169,7 +1173,7 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
 
 ```
 dealscope/
-  package.json              # name "dealscope"; scripts: dev, test, test:live, check, build
+  package.json              # name "dealscope"; scripts: dev, test, test:live, check, build, eval:tools
   bunfig.toml               # package cache inside the project
   tsconfig.json  biome.json  .dependency-cruiser.cjs
   README.md  CONTRIBUTING.md  LICENSE
@@ -1218,7 +1222,9 @@ dealscope/
     auth/                   # users, invites, sessions, personal access tokens, OAuth for /mcp, permissions
     ops/registry.ts         # the operation list (§9)
     api/adapter.ts          # REST built from ops
-    mcp/adapter.ts          # MCP tools built from ops (§9.1) + instructions + MCP-only tools
+    mcp/adapter.ts          # MCP tools built from ops (§9.1), served at /mcp
+    mcp/tools.ts            # each tool's title, when to use it, one example
+    mcp/instructions.md     # the server instructions (§10.3)
     images.ts               # image proxy and cache
     ui/                     # index.html, app.css, *.ts views; bundled and embedded at build time
   tests/
@@ -1281,7 +1287,7 @@ dealscope/
 - **find_deals:** candidate selection, the staleness threshold, passed and gone listings excluded, and cursor handling.
 - **Activity:** every agent write is logged, and undo restores the before state.
 - **Parity:** every operation is reachable through REST and through an MCP tool or tool action, apart from the listed exceptions. The `admin` tool is listed only for owner sessions.
-- **Tool selection eval:** a small set of realistic requests, run against Claude through MCP, checks that the right tools and actions get chosen. Run it on demand, not in CI.
+- **Tool selection eval:** a small set of realistic requests, run against Claude with the MCP tools and instructions, checks that the right tools and actions get chosen first (`tests/evals/tool-selection.yaml`, `bun run eval:tools`). Run it on demand, not in CI.
 - **Auth:**
   - The app refuses to start on a non-loopback address without sign-in configured.
   - Every route, including `/api/image` and `/mcp`, rejects unauthenticated requests when exposed.

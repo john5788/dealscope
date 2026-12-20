@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Claude's own operations (design §9.2 "Agent", §10): find_deals and a listing's photos. Both are
+// MCP-only: the UI has its own pages for what changed, and shows photos through /api/image.
+import { z } from "zod";
+import {
+  FIND_DEALS_DEFAULTS,
+  type FindDealsResult,
+  findDeals,
+  type ListingPhotos,
+  listingPhotos,
+  MAX_PHOTOS,
+} from "../services/agent.ts";
+import { Id, op, typed } from "./op.ts";
+
+export const findDealsOp = op({
+  name: "find_deals",
+  summary: "Find what's worth a look now: Claude's answer to “anything good for me?”",
+  description: [
+    'The one call for "did you find anything good for me?" (or "any deals?", "anything new?").',
+    "It refreshes saved searches and active wants not run in the last 2 hours (stopping after about a minute), then returns a ranked shortlist since you last asked: new and likely want matches, new and dropped listings, targets met, and the best listings Claude hasn't reviewed yet.",
+    "Passed, gone, hidden, thumbs-downed and scam-flagged listings are left out. Your wants' matches come first, then saved searches.",
+    "Each deal has why it's listed, the score's reasons, warnings, the want match level, the comparable range and which kind it is (sold or estimated from asking prices), a suggested offer and seller questions.",
+    "Then look closer at the promising ones with get_listing (includePhotos for condition), and record your take with give_feedback.",
+    "Example: {} or {refresh: false} to skip refreshing.",
+  ].join(" "),
+  input: z
+    .object({
+      refresh: z
+        .boolean()
+        .optional()
+        .describe("Run stale searches first (default true). False answers from what's stored."),
+      maxAgeHours: z
+        .number()
+        .min(0.25)
+        .max(72)
+        .optional()
+        .describe("A search counts as stale after this many hours (default 2)."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(50)
+        .optional()
+        .describe("Most deals to return (default 20)."),
+    })
+    .strict(),
+  output: typed<FindDealsResult>(),
+  rest: null,
+  mcp: { tool: "find_deals" },
+  permission: "member",
+  // It runs searches and moves Claude's change-log cursor on; neither can be undone.
+  writes: true,
+  async: true,
+  undo: "never",
+  async handler(ctx, i) {
+    const r = await findDeals(ctx.env, ctx.caller.userId, {
+      ...(i.refresh !== undefined ? { refresh: i.refresh } : {}),
+      maxAgeHours: i.maxAgeHours ?? FIND_DEALS_DEFAULTS.maxAgeHours,
+      ...(i.limit !== undefined ? { limit: i.limit } : {}),
+    });
+    ctx.log({
+      target: "agent:find_deals",
+      after: { refreshed: r.refreshed.length, deals: r.deals.length, cursor: r.cursor },
+    });
+    return r;
+  },
+});
+
+export const getListingPhotosOp = op({
+  name: "get_listing_photos",
+  summary: "A listing's photos, as images Claude can look at",
+  description:
+    "Returns up to maxPhotos of the listing's photos as images, so you can check condition, size, lens or model. Without fetched details there's only the thumbnail: fetch them with listings → details first.",
+  input: z
+    .object({
+      listingId: Id,
+      maxPhotos: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_PHOTOS)
+        .optional()
+        .describe(`How many photos (default 4, at most ${MAX_PHOTOS}).`),
+      photoOffset: z
+        .number()
+        .int()
+        .min(0)
+        .optional()
+        .describe("Skip this many photos first, to see the rest."),
+    })
+    .strict(),
+  output: typed<ListingPhotos>(),
+  rest: null,
+  mcp: { tool: "get_listing", flag: "includePhotos" },
+  permission: "member",
+  writes: false,
+  async: true,
+  handler: (ctx, i) =>
+    listingPhotos(ctx.env, i.listingId, { max: i.maxPhotos ?? 4, offset: i.photoOffset ?? 0 }),
+});
+
+export const AGENT_OPS = [findDealsOp, getListingPhotosOp] as const;

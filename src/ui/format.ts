@@ -247,6 +247,7 @@ const OP_LABELS: Record<string, string> = {
   delete_search: "Deleted a search",
   run_search: "Ran a search",
   run_all: "Ran everything",
+  find_deals: "Looked for deals",
   create_want: "Created a want",
   update_want: "Changed a want",
   delete_want: "Deleted a want",

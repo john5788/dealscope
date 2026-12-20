@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The Hono app (design §4): host check, JSON-only writes, /health, the REST API and the web UI.
+// The Hono app (design §4): host check, JSON-only writes, /health, the REST API, MCP at /mcp and
+// the web UI.
 import { Hono } from "hono";
 import { mountRest, type RestOptions } from "./api/rest.ts";
+import { type McpOptions, mountMcp } from "./mcp/adapter.ts";
 import appCss from "./ui/app.css" with { type: "text" };
 import pageImport from "./ui/index.html" with { type: "text" };
 import { bundleUi } from "./ui-bundle.ts" with { type: "macro" };
@@ -21,6 +23,8 @@ export interface AppOptions {
   images?: ImageProxy;
   /** The operations as REST routes under /api (design §9). */
   api?: RestOptions;
+  /** The operations as MCP tools at /mcp (design §9.1). */
+  mcp?: McpOptions;
 }
 
 // With { type: "text" } the import is the file's text; @types/bun still types *.html as an HTMLBundle.
@@ -120,11 +124,26 @@ export function createApp(opts: AppOptions): Hono {
   }
 
   if (opts.api) mountRest(app, opts.api);
+  if (opts.mcp) {
+    // A browser page elsewhere can't drive /mcp: a request that names its origin must name ours.
+    app.use("/mcp", async (c, next) => {
+      const origin = c.req.header("origin");
+      if (origin) {
+        let host: string | null = null;
+        try {
+          host = new URL(origin).hostname.toLowerCase();
+        } catch {}
+        if (!host || !trusted().has(host)) return c.json({ error: "origin not allowed" }, 403);
+      }
+      await next();
+    });
+    mountMcp(app, opts.mcp);
+  }
 
   // The page names each operation's route, so the UI's client needs no copy of them, and who is
   // calling (null until they sign in, milestone 11).
   const routes = Object.fromEntries(
-    (opts.api?.ops ?? []).map((o) => [o.name, [o.rest.method, o.rest.path]]),
+    (opts.api?.ops ?? []).flatMap((o) => (o.rest ? [[o.name, [o.rest.method, o.rest.path]]] : [])),
   );
   const page = pageHtml
     .replaceAll("{{VERSION}}", escapeHtml(opts.version))

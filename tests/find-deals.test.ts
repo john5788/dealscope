@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// find_deals (design §10.1, §16): candidate selection, the staleness threshold, passed, hidden,
+// thumbs-downed and scam-flagged listings left out, wants first, and the cursor. And photos as
+// images (design §10.5).
+import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
+import { getAgentState } from "../src/db/repo/agent-state.ts";
+import { putDetails } from "../src/db/repo/listings.ts";
+import { CURSOR_KEY, type FindDealsResult, type ListingPhotos } from "../src/services/agent.ts";
+import { T0 } from "./helpers/db.ts";
+import { item, page } from "./helpers/fake-source.ts";
+import { opsWorld } from "./helpers/ops.ts";
+import { makeTempDir } from "./helpers/tmp.ts";
+
+const HOUR = 3600_000;
+
+async function world() {
+  const w = opsWorld({ sources: [] });
+  w.env.sources = [w.facebook];
+  w.facebook.script = [
+    page(item("a", 300), item("b", 250), item("c", 400), item("d", 500), item("e", 350)),
+  ];
+  const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin fenix" });
+  await w.call("run_search", w.owner, { searchId: s.id });
+  const r = await w.call<{ items: { listingId: number; title: string }[] }>(
+    "get_results",
+    w.owner,
+    {
+      searchId: s.id,
+    },
+  );
+  const id = (x: string) => {
+    const it = r.items.find((i) => i.title === `Garmin Fenix ${x}`);
+    if (!it) throw new Error(`no ${x}`);
+    return it.listingId;
+  };
+  const deals = (input: Record<string, unknown> = {}) =>
+    w.call<FindDealsResult>("find_deals", w.ownerAgent, input);
+  return { w, s, id, deals };
+}
+
+const titles = (r: FindDealsResult) => r.deals.map((d) => d.title.replace("Garmin Fenix ", ""));
+
+describe("find_deals", () => {
+  test("new listings come back with why; passed, hidden, 👎 and scam-flagged ones don't", async () => {
+    const { w, s, id, deals } = await world();
+    await w.call("mark_listing", w.owner, { listingId: id("b"), verdict: "passed" });
+    await w.call("hide_listing", w.owner, { searchId: s.id, listingIds: [id("c")] });
+    await w.call("give_feedback", w.owner, { listingId: id("d"), vote: -1 });
+    await w.call("give_feedback", w.ownerAgent, {
+      listingId: id("e"),
+      vote: -1,
+      reasons: ["scam"],
+      note: "stock photos, price far too low",
+    });
+    const r = await deals();
+    expect(r.refreshed).toEqual([]);
+    expect(titles(r)).toEqual(["a"]);
+    expect(r.deals[0]).toMatchObject({
+      search: { id: s.id, name: "garmin fenix" },
+      want: null,
+      price: 300,
+      reviewedByClaude: false,
+    });
+    expect(r.deals[0]?.why).toEqual(["new", "Claude hasn't reviewed it yet"]);
+    expect(r.deals[0]?.reasons.length).toBeGreaterThan(0);
+  });
+
+  test("the cursor: news comes once; unreviewed listings stay until Claude gives feedback", async () => {
+    const { w, id, deals } = await world();
+    const first = await deals();
+    expect(first.previousCursor).toBe(0);
+    expect(first.cursor).toBeGreaterThan(0);
+    expect(getAgentState(w.db, w.owner.userId, CURSOR_KEY)).toBe(String(first.cursor));
+    expect(first.deals.every((d) => d.why.includes("new"))).toBe(true);
+
+    // Nothing changed: the best three Claude hasn't reviewed come back, without "new".
+    const second = await deals();
+    expect(second.previousCursor).toBe(first.cursor);
+    expect(second.deals).toHaveLength(3);
+    expect(second.deals.every((d) => d.why.join() === "Claude hasn't reviewed it yet")).toBe(true);
+
+    for (const d of second.deals)
+      await w.call("give_feedback", w.ownerAgent, {
+        listingId: d.listingId,
+        vote: 1,
+        note: "fine",
+      });
+    // Claude judged the best ones and nothing changed: nothing to show.
+    expect((await deals()).deals).toEqual([]);
+    expect(id("a")).toBeGreaterThan(0);
+  });
+
+  test("a target met is news, even on a listing Claude already judged", async () => {
+    const { w, s, id, deals } = await world();
+    await w.call("give_feedback", w.ownerAgent, { listingId: id("a"), vote: 1, note: "clean" });
+    await w.call("mark_listing", w.owner, { listingId: id("a"), targetPrice: 280 });
+    await deals();
+    w.facebook.script.push(
+      page(item("a", 270), item("b", 250), item("c", 400), item("d", 500), item("e", 350)),
+    );
+    await w.call("run_search", w.owner, { searchId: s.id });
+    const r = await deals({ refresh: false });
+    const a = r.deals.find((d) => d.listingId === id("a"));
+    expect(a?.why).toEqual(["price dropped $30", "at or under your $280 target"]);
+    expect(a?.reviewedByClaude).toBe(true);
+  });
+
+  test("stale searches are refreshed first, and the drops show; refresh: false skips that", async () => {
+    const { w, s, deals } = await world();
+    await deals();
+    w.facebook.script.push(
+      page(item("a", 260), item("b", 250), item("c", 400), item("d", 500), item("e", 350)),
+    );
+    // Just run: nothing is stale.
+    expect((await deals({ refresh: true })).refreshed).toEqual([]);
+    // Three hours later the search is stale (the threshold is 2 hours).
+    w.env.now = () => new Date(Date.parse(T0) + 3 * HOUR);
+    expect((await deals({ refresh: false })).refreshed).toEqual([]);
+    const r = await deals();
+    expect(r.refreshed).toEqual([
+      { searchId: s.id, name: "garmin fenix", status: "ok", error: null },
+    ]);
+    const a = r.deals.find((d) => d.title === "Garmin Fenix a");
+    expect(a?.why).toContain("price dropped $40");
+    expect(a?.price).toBe(260);
+  });
+
+  test("your wants' matches come first", async () => {
+    const { w, deals } = await world();
+    const want = await w.call<{ want: { id: number; name: string } }>("create_want", w.owner, {
+      spec: "garmin fenix",
+    });
+    w.facebook.script.push(page(item("a", 300), item("f", 280)));
+    await w.call("run_want", w.owner, { wantId: want.want.id });
+    const r = await deals({ refresh: false });
+    expect(r.deals[0]?.want).toMatchObject({ id: want.want.id });
+    const firstSearch = r.deals.findIndex((d) => d.want === null);
+    expect(r.deals.slice(0, firstSearch).every((d) => d.want !== null)).toBe(true);
+    // A listing appears once, under the want.
+    const ids = r.deals.map((d) => d.listingId);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  test("the limit, with how many more there were", async () => {
+    const { deals } = await world();
+    const r = await deals({ limit: 2 });
+    expect(r.deals).toHaveLength(2);
+    expect(r.more).toBe(3);
+  });
+
+  test("it's Claude's call in the activity log, and can't be undone", async () => {
+    const { w, deals } = await world();
+    await deals();
+    const log = await w.call<{ items: { op: string; actor: string; undoable: boolean }[] }>(
+      "list_activity",
+      w.owner,
+      { limit: 1 },
+    );
+    expect(log.items[0]).toMatchObject({ op: "find_deals", actor: "agent", undoable: false });
+  });
+});
+
+describe("get_listing_photos", () => {
+  async function withPhotos() {
+    const { w, id } = await world();
+    const dir = makeTempDir("photos");
+    const files: Record<string, string> = {};
+    const fake = async (url: string) => {
+      const name = url.split("/").pop() ?? "x";
+      const path = join(dir, `${name}.jpg`);
+      if (!(url in files)) {
+        await Bun.write(
+          path,
+          url.includes("huge") ? new Uint8Array(4 * 1024 * 1024) : `jpeg:${url}`,
+        );
+        files[url] = path;
+      }
+      return { path, contentType: "image/jpeg" };
+    };
+    w.env.images = { get: fake };
+    const photos = (listingId: number, more: Record<string, unknown> = {}) =>
+      w.call<ListingPhotos>("get_listing_photos", w.ownerAgent, { listingId, ...more });
+    return { w, id, photos };
+  }
+
+  test("without details there's only the thumbnail, and it says how to get the rest", async () => {
+    const { w, id, photos } = await withPhotos();
+    w.db.run("UPDATE listings SET image_url = ? WHERE id = ?", [
+      "https://scontent.fbcdn.net/thumb-a",
+      id("a"),
+    ]);
+    const p = await photos(id("a"));
+    expect(p.total).toBe(1);
+    expect(p.images.map((i) => i.url)).toEqual(["https://scontent.fbcdn.net/thumb-a"]);
+    expect(Buffer.from(p.images[0]?.data ?? "", "base64").toString()).toBe(
+      "jpeg:https://scontent.fbcdn.net/thumb-a",
+    );
+    expect(p.note).toContain("listings → details");
+  });
+
+  test("the details' photos, a few at a time; too large ones are skipped and said so", async () => {
+    const { w, id, photos } = await withPhotos();
+    putDetails(
+      w.db,
+      id("a"),
+      {
+        description: "Like new",
+        photos: [1, 2, 3]
+          .map((n) => `https://scontent.fbcdn.net/p${n}`)
+          .concat("https://scontent.fbcdn.net/huge"),
+        postedAt: null,
+      },
+      T0,
+    );
+    const first = await photos(id("a"), { maxPhotos: 2 });
+    expect(first).toMatchObject({ total: 4, note: null, skipped: [] });
+    expect(first.images.map((i) => i.url.split("/").pop())).toEqual(["p1", "p2"]);
+    const rest = await photos(id("a"), { maxPhotos: 4, photoOffset: 2 });
+    expect(rest.images.map((i) => i.url.split("/").pop())).toEqual(["p3"]);
+    expect(rest.skipped).toEqual([
+      { url: "https://scontent.fbcdn.net/huge", reason: "larger than 3.5 MB" },
+    ]);
+  });
+});

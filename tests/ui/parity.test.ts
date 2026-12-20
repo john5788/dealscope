@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // UI parity (build plan §1, design §9): every operation the registry offers is reachable from the
-// web UI, except the few listed here with the reason. Claude reaches all of them over MCP.
+// web UI, except the few listed here with the reason and the MCP-only ones. Claude reaches all of
+// them over MCP.
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,7 +32,10 @@ describe("UI parity", () => {
   const called = new Set([...code.matchAll(/\bcall\(\s*"([a-z_]+)"/g)].map((m) => m[1]));
 
   test("every operation is called from the UI, or listed here with a reason", () => {
-    const missing = OPS.map((o) => o.name).filter((n) => !called.has(n) && !(n in NOT_IN_UI));
+    // MCP-only operations (find_deals, photos) have no route for the UI to call.
+    const missing = OPS.filter((o) => o.rest)
+      .map((o) => o.name)
+      .filter((n) => !called.has(n) && !(n in NOT_IN_UI));
     expect(missing).toEqual([]);
   });
 
