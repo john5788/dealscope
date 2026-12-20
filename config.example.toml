@@ -12,6 +12,13 @@ port = 8780
 # are refused, which also protects against DNS rebinding. Add your domain when running on a server.
 trusted_hosts = ["localhost", "127.0.0.1", "[::1]"]
 
+[scheduler]
+# Off by default: searches and wants run only when someone asks (the UI or Claude), and nothing
+# reaches the marketplaces or eBay in the background. With enabled = true, searches and wants
+# with a schedule run on it, and catalog lookups that runs ask for are mined in the background.
+# Expired scratch searches are deleted either way. Changing this needs a restart.
+enabled = false
+
 # Sources. Each can be turned off for everyone with enabled = false. The page limits cap how many
 # requests one search run makes to a site; users can ask for fewer, never more.
 

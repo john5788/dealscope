@@ -7,6 +7,7 @@ import { insertChange } from "../db/repo/changes.ts";
 import { listingsClaimedAs } from "../db/repo/claims.ts";
 import { listingsClassifiedAs } from "../db/repo/classifications.ts";
 import { listingChecks, listingObservations, removeOrphanListings } from "../db/repo/listings.ts";
+import { listRuns } from "../db/repo/runs.ts";
 import { type Actor, insertSearch, listSearches, updateSearch } from "../db/repo/searches.ts";
 import {
   activeWants,
@@ -34,6 +35,7 @@ import {
 import { titleTokens } from "../domain/normalize.ts";
 import { parseQuery } from "../domain/query-syntax.ts";
 import type { RankingWeights } from "../domain/ranking.ts";
+import { wantDue } from "../domain/schedule.ts";
 import { type SearchParams, SearchParamsSchema } from "../domain/source-settings.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { scoreListings } from "./ranking.ts";
@@ -531,6 +533,17 @@ export function restoreWantFields(db: Database, userId: number, before: WantRow,
 }
 
 /** The want's active generated searches. */
+/**
+ * When the scheduler next runs an active want with a schedule (design §12); null otherwise, and
+ * whenever the scheduler is off.
+ */
+export function wantNextRun(db: Database, w: WantRow, scheduling: boolean): string | null {
+  if (!scheduling || w.status !== "active" || !w.scheduleMinutes) return null;
+  const lasts = wantSearchIds(db, w.userId, w.id).map((id) => listRuns(db, id).at(-1) ?? null);
+  const due = wantDue(w.id, w.scheduleMinutes, lasts);
+  return due.getTime() === 0 ? w.createdAt : due.toISOString();
+}
+
 export function wantSearchIds(db: Database, userId: number, wantId: number): number[] {
   return listSearches(db, userId, { wantId }).map((s) => s.id);
 }

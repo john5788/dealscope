@@ -16,7 +16,9 @@ import { SOURCES } from "../sources/registry.ts";
 import type { Source, SourceContext, SourceName } from "../sources/types.ts";
 import type { CheckDeps } from "./availability.ts";
 import type { ImageCache } from "./images.ts";
-import type { RunDeps } from "./runs.ts";
+import type { LookupQueue } from "./lookups.ts";
+import { createRunQueue, MAX_CONCURRENT_RUNS, type RunQueue } from "./queue.ts";
+import { executeRun, type RunDeps } from "./runs.ts";
 import { ServiceError } from "./service-error.ts";
 import { createSourceContexts, type OwnerLimits, ownerLimits, sourceEnv } from "./sources.ts";
 
@@ -41,12 +43,18 @@ export interface Env {
   instance: InstanceStore;
   ownerLimits(): OwnerLimits;
   rankingWeights(): RankingWeights;
+  /** Whether the scheduler is on for this instance (config.toml; needs a restart to change). */
+  scheduling(): boolean;
   /** The eBay source, when it's on and has production keys; null otherwise. */
   ebay(): { source: EbaySource; ctx: SourceContext } | null;
   /** New listings' photos, fetched in the background after a run (design §12). */
   prewarmImages?: ((urls: string[]) => void) | undefined;
   /** The photo cache, for Claude's look at a listing's photos (design §10.5). */
   images?: Pick<ImageCache, "get"> | undefined;
+  /** Every run goes through this queue (design §12). */
+  queue: RunQueue;
+  /** Catalog lookups in the background; without it, runs' lookup requests are dropped. */
+  lookups?: Pick<LookupQueue, "request"> | undefined;
 }
 
 export interface EnvOptions {
@@ -58,13 +66,15 @@ export interface EnvOptions {
   contextFor?: (name: SourceName) => SourceContext;
   prewarmImages?: (urls: string[]) => void;
   images?: Pick<ImageCache, "get">;
+  /** Runs at once; default 2 (design §12). */
+  runConcurrency?: number;
 }
 
 export function createEnv(o: EnvOptions): Env {
   const config = () => ({ instance: o.instance.get(), secrets: o.secrets });
   const contextFor = o.contextFor ?? createSourceContexts(() => sourceEnv(config()));
   const sources = o.sources ?? Object.values(SOURCES);
-  return {
+  const env: Env = {
     db: o.db,
     now: o.now ?? (() => new Date()),
     sources,
@@ -72,6 +82,7 @@ export function createEnv(o: EnvOptions): Env {
     instance: o.instance,
     ownerLimits: () => ownerLimits(config()),
     rankingWeights: () => rankingWeights(o.instance.get()),
+    scheduling: () => o.instance.get().scheduler.enabled,
     ebay() {
       const source = sources.find((s) => s.name === "ebay") as EbaySource | undefined;
       if (!source || !o.instance.get().sources.ebay.enabled) return null;
@@ -80,7 +91,12 @@ export function createEnv(o: EnvOptions): Env {
     },
     prewarmImages: o.prewarmImages,
     images: o.images,
+    // Reads the environment when each run starts, so later changes (sources, lookups) apply.
+    queue: createRunQueue((job) => executeRun(runDeps(env), job), {
+      concurrency: o.runConcurrency ?? MAX_CONCURRENT_RUNS,
+    }),
   };
+  return env;
 }
 
 /** A config held in memory (tests, and anywhere config.toml isn't the store). */
@@ -113,6 +129,9 @@ export function runDeps(env: Env): RunDeps {
     owner: env.ownerLimits(),
     now: env.now,
     ...(env.prewarmImages ? { prewarmImages: env.prewarmImages } : {}),
+    ...(env.lookups
+      ? { requestCatalogLookup: (phrase: string) => env.lookups?.request(phrase) ?? false }
+      : {}),
   };
 }
 

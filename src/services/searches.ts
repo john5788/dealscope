@@ -24,9 +24,10 @@ import {
 import { listWants } from "../db/repo/wants.ts";
 import { isGone, latestRun, searchListingStates } from "../domain/derive.ts";
 import { parseQuery } from "../domain/query-syntax.ts";
+import { searchDue } from "../domain/schedule.ts";
 import { type SearchParams, SearchParamsSchema } from "../domain/source-settings.ts";
-import { type Env, runDeps } from "./env.ts";
-import { executeRun, type RunResult } from "./runs.ts";
+import type { Env } from "./env.ts";
+import type { RunResult } from "./runs.ts";
 import { createWant, type WantCreated } from "./wants.ts";
 
 export type { RunRow, SearchRow };
@@ -128,10 +129,24 @@ export interface SearchSummary {
   createdAt: string;
   archivedAt: string | null;
   latestRun: { id: number; seq: number; status: string; finishedAt: string | null } | null;
+  /**
+   * When the scheduler next runs this saved search (it may be in the past: due now); null when it
+   * has no schedule or the scheduler is off. A want's searches run on the want's schedule.
+   */
+  nextRunAt: string | null;
   counts: { total: number; new: number; missing: number; gone: number };
 }
 
-export function summarizeSearch(db: Database, s: SearchRow): SearchSummary {
+/** When a scheduled thing is due, for showing: never run means due since it was created. */
+export function shownDue(due: Date, createdAt: string): string {
+  return due.getTime() === 0 ? createdAt : due.toISOString();
+}
+
+/**
+ * A search with its latest run and counts. `scheduling`: whether the instance's scheduler is on;
+ * off, nothing has a next run.
+ */
+export function summarizeSearch(db: Database, s: SearchRow, scheduling: boolean): SearchSummary {
   const runs = listRuns(db, s.id);
   const latest = latestRun(runs);
   const observations = searchObservations(db, s.id);
@@ -157,6 +172,10 @@ export function summarizeSearch(db: Database, s: SearchRow): SearchSummary {
     latestRun: latest
       ? { id: latest.id, seq: latest.seq, status: latest.status, finishedAt: latest.finishedAt }
       : null,
+    nextRunAt:
+      scheduling && s.kind === "saved" && !s.archived_at && s.schedule_minutes
+        ? shownDue(searchDue(s.id, s.schedule_minutes, runs.at(-1) ?? null), s.created_at)
+        : null,
     counts: {
       total: states.length,
       new: states.filter((x) => x.new).length,
@@ -169,9 +188,10 @@ export function summarizeSearch(db: Database, s: SearchRow): SearchSummary {
 export function searchSummaries(
   db: Database,
   userId: number,
+  scheduling: boolean,
   opts: { kind?: SearchKind; includeArchived?: boolean } = {},
 ): SearchSummary[] {
-  return listSearches(db, userId, opts).map((s) => summarizeSearch(db, s));
+  return listSearches(db, userId, opts).map((s) => summarizeSearch(db, s, scheduling));
 }
 
 export function requireSearch(db: Database, userId: number, searchId: number): SearchRow {
@@ -277,7 +297,10 @@ export function searchRuns(db: Database, userId: number, searchId: number): RunR
 
 // ----------------------------------------------------------------------------------------- runs
 
-/** Run one of the user's searches now (run_search). The scheduler's queue comes in milestone 10. */
+/**
+ * Run one of the user's searches now (run_search), through the queue (design §12): it waits its
+ * turn, and joins the search's run if one is already queued or running.
+ */
 export async function runSearchNow(
   env: Env,
   userId: number,
@@ -285,29 +308,29 @@ export async function runSearchNow(
   trigger: RunTrigger,
 ): Promise<RunResult> {
   requireSearch(env.db, userId, searchId);
-  return executeRun(runDeps(env), { userId, searchId, trigger });
+  return env.queue.run({ userId, searchId, trigger });
 }
 
-/** Run several searches one after another, politely; a failure doesn't stop the rest. */
+/** Run several searches through the queue, which paces them; a failure doesn't stop the rest. */
 export async function runSearchesNow(
   env: Env,
   userId: number,
   searchIds: readonly number[],
   trigger: RunTrigger,
 ): Promise<{ searchId: number; result: RunResult | null; error: string | null }[]> {
-  const out: { searchId: number; result: RunResult | null; error: string | null }[] = [];
-  for (const searchId of searchIds) {
-    try {
-      out.push({
-        searchId,
-        result: await runSearchNow(env, userId, searchId, trigger),
-        error: null,
-      });
-    } catch (err) {
-      out.push({ searchId, result: null, error: err instanceof Error ? err.message : String(err) });
-    }
-  }
-  return out;
+  return Promise.all(
+    searchIds.map(async (searchId) => {
+      try {
+        return {
+          searchId,
+          result: await runSearchNow(env, userId, searchId, trigger),
+          error: null,
+        };
+      } catch (err) {
+        return { searchId, result: null, error: err instanceof Error ? err.message : String(err) };
+      }
+    }),
+  );
 }
 
 /** run_all: every saved search, and the searches of every active want. */

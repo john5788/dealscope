@@ -540,6 +540,7 @@ type SourcePage = {
 - The run executor handles paging, limits, timeouts and error isolation, so sources stay simple.
 - A source throws `SourceBlocked` (403, challenge or login wall) or `SourceError`. The executor records these in `source_health` and carries on with the other sources. The run's status becomes `partial`.
 - Rate limits: one concurrent request per source, at least 1–2 s between pages, and exponential backoff on errors. After 3 blocked runs in a row, set the source to `blocked` and stop scheduling it until a manual source test succeeds (the Sources page's "test now").
+- **Health backoff for scheduled runs:** a failing (`degraded`) source is left out of scheduled runs for 1 h after its last error, doubling with each failure in a row, up to 24 h; a `blocked` one is left out until a test succeeds. The run reports it as `skipped`, which, like a source that's off, doesn't make the run partial and doesn't touch health. Runs someone asks for (UI, Claude) still try every source, and any success clears the record. The Sources page says when scheduled runs will try a source again. When no source is usable at all, the scheduler queues nothing.
 - **Each user's home location** and radius live in their user settings (§6.3). There are no built-in defaults for anyone's location. Each source maps the location to its own format: coordinates for Facebook, a location cookie for OfferUp, regions and a ZIP for Craigslist, a ZIP for eBay shipping.
 
 ### 6.2 Source notes
@@ -631,6 +632,8 @@ There are **no hand-curated product lists**. The catalog is learned from eBay's 
 8. **Sets maturity.** A model is `provisional` until it has enough supporting listings over time (default: 15 listings across at least 2 samples), then `established`. Provisional models work, but they're labeled, and wants on them treat matches more cautiously (likely, never match). Since no per-model counts are stored (§7.7), "across 2 samples" is checked as: the model already existed before this sample, and this sample's support plus the local listings classified to it reach 15. A want on a provisional model asks for another sample.
 
 **New models are found automatically.** Both spikes surfaced models nobody had added: Fenix 9 Pro, a7 V, a7R VI, R6 Mark III. When eBay barely knows a model yet, recurring unmatched phrases in FB, Craigslist and OfferUp titles ("fenix 8 pro 2" in 14 listings) create a **low-confidence provisional model**: the same model-like words after the same known model in at least 5 marketplace listings. eBay sampling for that phrase is retried later, and the model firms up as evidence arrives.
+
+**Lookups in the background.** A run asks for a lookup of its query when most of what came back matched no model, and of each model it just found in titles; a new want on a provisional model asks for one, and the daily maintenance asks again for provisional models that active wants point at. These go to a background queue: one lookup at a time, 10 s apart, at most 20 waiting. A phrase sampled in the last 7 days isn't sampled again, and one whose lookup failed waits an hour. `request_catalog_lookup` (someone asking) runs at once, without these limits.
 
 **What never creates a model:** a user's search text, a want spec, or an agent's guess. Those can only point at existing models or **request mining** for a phrase (`request_catalog_lookup`), which runs the pipeline above. If the evidence isn't there, nothing is created, and the user gets a temporary family-level want with a text filter (`+"pro 2"`) so the hunt can start anyway.
 
@@ -956,7 +959,7 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 ### 10.1 "Did you find anything good for me?"
 
 When you ask, Claude calls **`find_deals`** once. Server-side, it:
-1. refreshes active wants and saved searches whose last run is older than a threshold (default 2 h), politely, one after another (through the queue once the scheduler exists), and stops starting new runs after about a minute so the call returns in time; it says which searches it didn't get to
+1. refreshes active wants and saved searches whose last run is older than a threshold (default 2 h), politely, one after another through the run queue (joining a run already going), and stops starting new runs after about a minute so the call returns in time; it says which searches it didn't get to
 2. collects candidates: new or likely want matches, new and dropped listings, top-ranked listings Claude hasn't given feedback on, targets met. It excludes passed, gone, thumbs-downed and scam-flagged listings, and marks friend warnings.
 3. attaches each candidate's comparable range, want match level and score reasons
 4. returns a compact shortlist, wants first and then broad searches, plus the new change-log cursor
@@ -1037,14 +1040,16 @@ Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since firs
 
 ## 12. Runs, the scheduler and availability
 
-- **Scheduler:** a timer loop inside the daemon.
-  - Every 60 s it finds saved searches and wants whose schedule has passed since their last run, adds ±10% jitter, and queues them. A want queues all its generated searches.
-  - At most one run per search at a time.
-  - Runs execute one after another, or at most 2 at once overall, to stay polite.
+- **Scheduler:** a timer loop inside the daemon. **Off by default**, so nothing reaches the marketplaces or eBay unless someone asks; the owner turns it on with `[scheduler] enabled = true` in `config.toml` (needs a restart). While it's off, schedules can still be set and are kept, but nothing runs them, no search or want shows a next run, and the UI says the scheduler is off (`get_settings` returns `schedulerEnabled`). Background catalog lookups (§7.2) also run only while it's on.
+  - Every 60 s it finds saved searches and active wants whose schedule has passed since their last run (of any status), adds ±10% jitter, and queues them, most overdue first. The jitter is fixed per search and run, so a due time doesn't move between ticks. A want counts as old as its least recently run search, and queues all its generated searches; a search that never ran is due at once. Scratch searches, archived searches and paused or found wants aren't scheduled.
+  - At most one run per search at a time: asking for a search that's queued or running joins that run.
+  - Runs execute one after another, or at most 2 at once overall, to stay polite. Runs someone is waiting for (UI, Claude, `find_deals`) start before scheduled ones; a waiting scheduled run that someone asks for moves up and takes their trigger.
+  - After a want's scheduled runs, its live eBay asking prices are refreshed if they've expired.
+  - Each search and want shows when it next runs (`nextRunAt`).
   - **Fair across users:** the queue takes runs round-robin by user, so one person's many searches can't starve the others.
   - **Shared request budget:** each source has an hourly and daily request budget for the whole instance, set by the owner. When it's used up, scheduled runs wait; manual runs say so. Usage per user shows in the admin page.
   - Quotas from §4.5 are enforced when searches and wants are created or rescheduled.
-  - On startup it catches up on overdue searches at a gentle pace. It never bursts.
+  - On startup it catches up on overdue searches at a gentle pace. It never bursts: the first tick is 30 s after startup, and while 2 scheduled runs are waiting in the queue it adds no more, so at most 2 run and 2 wait; the rest stay due for later ticks.
 - **Default schedule:** manual only. New searches and wants suggest every 6 h, which you can change in the UI or through MCP.
 - **Run steps:**
   1. Create the run, with the next `seq`.
@@ -1056,10 +1061,10 @@ Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since firs
   7. **Availability pass:** take up to 10 of this search's *missing* listings, oldest-seen first (skipping hidden and already-gone ones), and check them with sources that can, are on and are set up. Listings confirmed gone feed `local_sold` comparables and the calibration factor (which is re-learned). It runs right after the run's transaction, because checks go to the network, so its `gone` rows follow the run's other changes. "Already sold" feedback checks that listing at once.
   8. Write `changes` rows: new, price drop or rise, target met, want match, gone, back.
   9. Finish the run with its status and per-source results. Steps 5, 6, 8 and 9 are one transaction, so a run's observations appear only with its final status.
-- **Run status:** `failed` if no source returned a page (the run then writes nothing, and the previous good run stays the latest); `partial` if any source hit an error or a block; otherwise `ok`. A source that is turned off or not set up (no location, no regions, no eBay keys) is reported in the run's results but doesn't make the run partial, and doesn't touch source health.
+- **Run status:** `failed` if no source returned a page (the run then writes nothing, and the previous good run stays the latest); `partial` if any source hit an error or a block; otherwise `ok`. A source that is turned off or not set up (no location, no regions, no eBay keys), or that a scheduled run skipped because it's failing (§6.1), is reported in the run's results but doesn't make the run partial, and doesn't touch source health.
 - Runs left `running` when the process stops are marked `failed` at the next startup.
 - Manual runs (UI, agent) go through the same queue and return when the run finishes, or return the run id if they're async.
-- **Scratch cleanup:** daily, delete expired scratch searches and their orphaned data.
+- **Scratch cleanup:** at startup and daily, delete expired scratch searches (including ones turned into wants) and their orphaned data. This is local, so it happens whether the scheduler is on or off.
 - **Image pre-warm:** after a run, fetch thumbnails for new listings in the background, one at a time, to beat Facebook's link expiry.
 - **Image pruning:** at startup and daily. Delete images not shown in N days (default 30): serving a cached photo updates its file time, which records when it was last shown. Keep images for listings that have marks, notes, feedback or comparisons, or that match a want, at any age. Photos of listings that no longer exist go; leftover `.part` files older than an hour go; files that aren't the cache's are left alone.
 - **eBay summaries:** expired asking-price summaries are deleted at startup and hourly (§7.7).
@@ -1135,7 +1140,7 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
 - [x] **"Add market info"** forms on want and model pages, for each observation kind and note kind; the model page lists notes and recent observations with who reported them.
 - [x] **Seller notes** in the drawer: personal, with a "private" label.
 - [x] **Catalog page:** browse models with their axes, values, aliases and status; "look up a model" (mines eBay now). Owner extras: the new-models list with Reject and Merge, Split, and the catalog check report.
-- [x] Schedule control on each search and want: manual, or every N hours. *(Saved now; the scheduler that acts on it is milestone 10.)*
+- [x] Schedule control on each search and want: manual, or every N hours. The search page shows the next run ("Every 6 h, next in 3 h"); the want page too.
 - [x] Sources page: health status, last error, and a "test now" button.
 - [x] "What changed" view built from the change log.
 - [x] Run history per search: runs, per-source counts, errors.
@@ -1214,7 +1219,9 @@ dealscope/
       http.ts               # fetch wrapper: per-source limits, delays, backoff
     services/
       runs.ts               # RunExecutor + classification + availability pass + change log
-      scheduler.ts
+      queue.ts              # the run queue: one run per search, 2 at once, people before the schedule
+      scheduler.ts          # due searches and wants, catch-up, scratch cleanup
+      lookups.ts            # catalog lookups in the background
       searches.ts  wants.ts  listings.ts  comps.ts  context.ts
       preferences.ts  agent.ts (find_deals)  activity.ts  settings.ts
       market.ts             # market observations, model notes, purchases (§7.9)
@@ -1283,7 +1290,7 @@ dealscope/
   - a partial failure gives status `partial` and records source health
   - extraction and matching after a run
   - the availability pass and the change log rows
-- **Scheduler:** a fake clock; jitter bounds; no overlapping runs per search; wants queue all their searches; gentle catch-up after downtime.
+- **Scheduler:** a fake clock; jitter bounds; no overlapping runs per search; wants queue all their searches; gentle catch-up after downtime; manual runs ahead of scheduled ones; health backoff; scratch cleanup; background lookups and their cooldown.
 - **find_deals:** candidate selection, the staleness threshold, passed and gone listings excluded, and cursor handling.
 - **Activity:** every agent write is logged, and undo restores the before state.
 - **Parity:** every operation is reachable through REST and through an MCP tool or tool action, apart from the listed exceptions. The `admin` tool is listed only for owner sessions.

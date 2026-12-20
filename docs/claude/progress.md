@@ -347,7 +347,7 @@ After that, the want's range comes from reported sales (median $543), the sugges
 
 ## Milestone 9: MCP and agent (2026-12-20)
 
-**State:** built and tested; waiting for the user's review (build plan §3). The acceptance steps that need a real client (Claude Code connecting, "did you find anything good for me?", the Fenix want showing in the UI) are for the user to run.
+**State:** built, tested and committed by the user. The acceptance steps that need a real client (Claude Code connecting, "did you find anything good for me?", the Fenix want showing in the UI) are for the user to run.
 Covered by:
 - `tests/mcp.test.ts`: the official client against the app in one process; instructions, the tool list per caller, parity, annotations, examples, errors, photos as images, and the Fenix want from chat
 - `tests/find-deals.test.ts`: candidates, exclusions, staleness, wants first, the cursor, targets met, photos
@@ -375,7 +375,34 @@ Covered by:
 
 ### Not built yet
 - Personal access tokens and OAuth on `/mcp`, and per-client `via` names in the activity log (milestone 11).
-- find_deals refreshes directly, not through the queue (milestone 10).
+- ~~find_deals refreshes directly, not through the queue~~: it uses the queue since milestone 10.
+
+## Milestone 10: Scheduler (2026-12-20)
+
+**State:** built and tested. No review stop (build plan §3).
+Covered by `tests/scheduler.test.ts`: jitter bounds, backoff, the queue (concurrency, joining, manual first, promotion, closing), due searches and wants, catch-up pacing, a manual run joining a scheduled one, skipped sources, nothing queued with no usable source, the off switch, scratch cleanup, background lookups (dedupe, cooldown, retry, from a run). `tests/run-catalog.test.ts` checks that discovered models ask for a lookup.
+
+### What exists
+- **`services/queue.ts`**: every run goes through `env.queue` (built by `createEnv`). One run per search (asking again joins it), 2 at once, people before the schedule; a waiting scheduled run someone asks for moves up and takes their trigger. `close()` at shutdown refuses what's waiting.
+- **`services/scheduler.ts`**: `tick()` every 60 s (first one 30 s after start) queues due saved searches and active wants, most overdue first, adding none while 2 scheduled runs wait. `maintenance()` at startup and daily: expired scratch searches deleted with orphaned listings; provisional models of active wants get a lookup. After a want's scheduled runs, `comparablesFor` refreshes expired asking prices.
+- **`services/lookups.ts`**: the background lookup queue (one at a time, 10 s apart, 20 waiting at most, 7-day cooldown per phrase from `catalog_samples`, 1 h after a failure). Fed by runs (`catalogLookup`, discovered models), want creation on a provisional model, and maintenance. `RunResult.catalogLookupQueued` says whether a run's phrase was queued; the UI's toast says so instead of offering the lookup.
+- **`domain/schedule.ts`**: `nextDue` with fixed jitter, `searchDue`, `wantDue`, `sourceHold` (backoff).
+- **Run executor**: scheduled runs skip held sources (status `skipped`, not partial, health untouched).
+- **Shown**: `nextRunAt` on searches and wants (search and want pages: "Every 6 h, next in 3 h"); `health.scheduledRunsSkip` on `list_sources` (Sources page).
+- **Config**: `[scheduler] enabled`, **off by default** (the user's call: no background traffic out of the box); restart to change. Off, nothing is scheduled, runs' lookup requests are dropped, `nextRunAt` is null, and the UI shows "scheduler off" next to schedules (`get_settings.schedulerEnabled`). Scratch cleanup runs either way; manual runs still go through the queue. `env.scheduling()` reads it.
+- **Repo**: `db/repo/schedule.ts` (system queries across users, marked so), `lastSampleAt`.
+
+### Decisions (written into the design)
+- **Runs someone waits for go first**, and `run_all` / `run_want` queue everything at once (the queue paces them, 2 at a time) instead of one after another.
+- **Catch-up pacing** is the same rule all the time, not a startup mode: at most 2 scheduled runs waiting. A tick can therefore start 2 and queue 2.
+- **A want is as old as its least recently run search** and then runs all of them; a never-run search (a new generated query) makes it due at once.
+- **Health backoff**: 1 h after a failure, doubling per failure in a row, 24 h at most; blocked until a test succeeds. Only scheduled runs hold back; a manual run's success clears it.
+- **Background lookups** have a 7-day cooldown per phrase; `request_catalog_lookup` ignores it.
+- **Expired scratch searches go even if they were turned into wants** (archived); the want stays, only its undo can no longer bring the scratch search back.
+
+### Not built yet
+- Round-robin across users, the shared request budget and quotas (milestone 11).
+- Async run ids for manual runs: operations still wait for the run to finish.
 
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

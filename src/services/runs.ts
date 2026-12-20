@@ -26,9 +26,10 @@ import { listingTargets } from "../db/repo/marks.ts";
 import { finishRun, type RunTrigger, startRun } from "../db/repo/runs.ts";
 import { getSearch } from "../db/repo/searches.ts";
 import { getUserSettings, getUserSourceLayers, type UserSettings } from "../db/repo/settings.ts";
-import { recordSourceFailure, recordSourceOk } from "../db/repo/source-health.ts";
+import { getSourceHealth, recordSourceFailure, recordSourceOk } from "../db/repo/source-health.ts";
 import { crossedTarget, isGone, priceChange } from "../domain/derive.ts";
 import { matchesTitle, type ParsedQuery, parseQuery } from "../domain/query-syntax.ts";
+import { type SourceHold, sourceHold } from "../domain/schedule.ts";
 import {
   type EffectiveSourceSettings,
   mergeSourceSettings,
@@ -62,8 +63,11 @@ export interface RunDeps {
   contextFor: (name: SourceName) => SourceContext;
   owner: OwnerLimits;
   now?: () => Date;
-  /** Called after the run when most of its listings matched no catalog model (design §12 step 6). */
-  requestCatalogLookup?: (phrase: string) => void;
+  /**
+   * Asks the background queue to mine a phrase: after a run whose listings mostly matched no
+   * catalog model (design §12 step 6), and for models the run found in titles (design §7.2).
+   */
+  requestCatalogLookup?: (phrase: string) => boolean;
   /** Step 7, on by default. */
   availabilityPass?: boolean;
   /** Given new listings' photo URLs after the run, to fetch in the background (design §12). */
@@ -76,7 +80,8 @@ export const LOOKUP_UNCLASSIFIED_SHARE = 0.5;
 
 export interface SourceRunResult {
   source: SourceName;
-  status: "ok" | "error" | "blocked" | "not_configured" | "disabled";
+  /** skipped: a scheduled run left out a failing or blocked source (design §6.1). */
+  status: "ok" | "error" | "blocked" | "not_configured" | "disabled" | "skipped";
   /** Every page came back without an error: absence from this source's results means something. */
   complete: boolean;
   pages: number;
@@ -117,6 +122,8 @@ export interface RunResult {
   discovered: string[];
   /** The phrase passed to requestCatalogLookup, if the run suggested one. */
   catalogLookup: string | null;
+  /** Whether that phrase was queued for mining in the background (not when sampled lately). */
+  catalogLookupQueued: boolean;
   /** What the availability pass found (step 7); zeros when it didn't run. */
   availability: CheckTally;
 }
@@ -171,6 +178,7 @@ async function runSource(
   deps: RunDeps,
   query: ParsedQuery,
   settings: () => EffectiveSourceSettings<unknown>,
+  hold: SourceHold | null,
 ): Promise<{ result: SourceRunResult; listings: RawListing[] }> {
   const result = emptyResult(source.name);
   let eff: EffectiveSourceSettings<unknown>;
@@ -200,6 +208,11 @@ async function runSource(
   if (!configured.ok) {
     result.status = "not_configured";
     result.error = configured.reason ?? `${source.displayName} is not configured`;
+    return { result, listings: [] };
+  }
+  if (hold) {
+    result.status = "skipped";
+    result.error = `${source.displayName} ${hold.reason}`;
     return { result, listings: [] };
   }
 
@@ -367,6 +380,7 @@ export async function executeRun(
       wantMatches: 0,
       discovered: [],
       catalogLookup: null,
+      catalogLookupQueued: false,
       availability: { checked: 0, live: 0, gone: 0, unknown: 0 },
     };
   };
@@ -382,11 +396,20 @@ export async function executeRun(
     }
     const user = getUserSettings(db, req.userId);
     const layers = getUserSourceLayers(db, req.userId);
+    // Scheduled runs leave out failing and blocked sources; manual runs try every source.
+    const holdFor = (name: SourceName) =>
+      req.trigger === "schedule" ? sourceHold(getSourceHealth(db, name), clock()) : null;
 
     // Sources are different sites, so they run side by side; each one pages on its own.
     const outcomes = await Promise.all(
       deps.sources.map((s) =>
-        runSource(s, deps, query, () => effectiveFor(s, deps, user, layers.get(s.name), params)),
+        runSource(
+          s,
+          deps,
+          query,
+          () => effectiveFor(s, deps, user, layers.get(s.name), params),
+          holdFor(s.name),
+        ),
       ),
     );
     const results = outcomes.map((o) => o.result);
@@ -468,10 +491,16 @@ export async function executeRun(
         wantMatches,
         discovered: discovered.map((d) => d.key),
         catalogLookup,
+        catalogLookupQueued: false,
         availability: { checked: 0, live: 0, gone: 0, unknown: 0 },
       };
     })();
-    if (result.catalogLookup) deps.requestCatalogLookup?.(result.catalogLookup);
+    // Mining requests for the background queue: the query, when most of what came back matched no
+    // model, and models just found in marketplace titles, which eBay should confirm (design §7.2).
+    if (result.catalogLookup) {
+      result.catalogLookupQueued = deps.requestCatalogLookup?.(result.catalogLookup) ?? false;
+    }
+    for (const key of result.discovered) deps.requestCatalogLookup?.(key.split("|").join(" "));
     if (deps.prewarmImages) {
       const fresh = newListingImages(db, req.userId, runId);
       if (fresh.length) deps.prewarmImages(fresh);

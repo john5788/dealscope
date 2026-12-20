@@ -12,6 +12,8 @@ import { createLogger, rotateLogs } from "./log.ts";
 import { OPS } from "./ops/registry.ts";
 import { createEnv } from "./services/env.ts";
 import { createImageCache } from "./services/images.ts";
+import { createLookupQueue } from "./services/lookups.ts";
+import { createScheduler } from "./services/scheduler.ts";
 import { ensureOwner, localOwner, recoverInterruptedRuns } from "./services/setup.ts";
 import { COMMIT, COMPILED, SOURCE_URL, VERSION } from "./version.ts";
 
@@ -108,6 +110,32 @@ function main(argv: string[]): number | undefined {
           .catch((err: unknown) => log.warn("image pre-warm failed", { error: String(err) }));
       },
     });
+
+    // The scheduler and the background catalog lookups (design §7.2, §12).
+    const scheduling = instance.scheduler.enabled;
+    const lookups = createLookupQueue({
+      deps: () => ({ db, ebay: env.ebay(), now: env.now }),
+      now: env.now,
+      onDone: (r) =>
+        log.info("catalog lookup done", {
+          query: r.query,
+          method: r.method,
+          created: r.created.length,
+          established: r.established.length,
+        }),
+      onError: (phrase, err) => log.warn("catalog lookup failed", { phrase, error: String(err) }),
+    });
+    if (scheduling) env.lookups = lookups;
+    // Started either way: its daily cleanup of expired scratch searches is local. Runs on a
+    // schedule happen only when it's turned on.
+    const scheduler = createScheduler(env, { log, enabled: () => scheduling });
+    scheduler.start();
+    if (!scheduling) {
+      log.info(
+        "the scheduler is off ([scheduler] enabled in config.toml): searches run only when asked",
+      );
+    }
+
     const app = createApp({
       version: VERSION,
       commit: COMMIT,
@@ -156,6 +184,10 @@ function main(argv: string[]): number | undefined {
       if (stopping) return;
       stopping = true;
       log.info(`stopping (${signal})`);
+      scheduler.stop();
+      lookups.close();
+      // Runs still going are marked failed at the next start (design §12).
+      env.queue.close();
       void server.stop(true).finally(() => {
         db.close();
         process.exit(0);

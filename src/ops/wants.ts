@@ -18,6 +18,7 @@ import {
   wantFromListing,
   wantMatchCounts,
   wantModel,
+  wantNextRun,
   wantQueries,
   wantResults,
   wantSearchIds,
@@ -52,6 +53,7 @@ function wantOut(ctx: OpContext, w: WantRow): z.infer<typeof WantOut> {
     params: SearchParamsSchema.parse(JSON.parse(w.paramsJson)),
     status: w.status,
     scheduleMinutes: w.scheduleMinutes,
+    nextRunAt: wantNextRun(db, w, ctx.env.scheduling()),
     createdBy: w.createdBy,
     createdAt: w.createdAt,
     updatedAt: w.updatedAt,
@@ -71,11 +73,12 @@ const CreatedOut = z.object({
   temporary: z.boolean(),
   /** want_match changes written for listings already in the pool. */
   matches: z.number(),
-  /** A phrase to look up in the catalog (request_catalog_lookup) when the model is still provisional. */
+  /** When the model is still provisional: the phrase queued for another catalog sample. */
   lookup: z.string().nullable(),
 });
 
 function created(ctx: OpContext, c: WantCreated) {
+  if (c.lookup) ctx.env.lookups?.request(c.lookup);
   ctx.log({ target: target(c.wantId), after: { id: c.wantId, queries: c.queries } });
   return {
     want: wantOut(ctx, requireWant(ctx, c.wantId)),
@@ -345,6 +348,7 @@ export const wantFromSearchOp = op({
   },
   handler(ctx, i) {
     const c = scratchToWant(ctx.env.db, ctx.caller.userId, i.searchId, ctx.caller.actor, ctx.at);
+    if (c.lookup) ctx.env.lookups?.request(c.lookup);
     ctx.log({ target: target(c.wantId), after: { id: c.wantId, searchId: i.searchId } });
     return {
       want: wantOut(ctx, requireWant(ctx, c.wantId)),

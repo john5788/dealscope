@@ -89,12 +89,14 @@ describe("step 6", () => {
     expect(keyOf(listingId("p1"))).toBe("garmin|fenix|8 pro");
 
     cl.script = [page(...titles)];
-    const second = await executeRun(fakeDeps(db, [cl]), {
-      userId: me,
-      searchId: search(me, "fenix 8"),
-      trigger: "ui",
-    });
+    const asked: string[] = [];
+    const second = await executeRun(
+      fakeDeps(db, [cl], { requestCatalogLookup: (p) => asked.push(p) > 0 }),
+      { userId: me, searchId: search(me, "fenix 8"), trigger: "ui" },
+    );
     expect(second.discovered).toEqual(["garmin|fenix|8 pro 2"]);
+    // eBay is asked to confirm it (design §7.2).
+    expect(asked).toEqual(["garmin fenix 8 pro 2"]);
     expect(getModelByKey(db, "garmin|fenix|8 pro 2")).toMatchObject({
       status: "provisional",
       displayName: "Garmin Fenix 8 Pro 2",
@@ -107,12 +109,14 @@ describe("step 6", () => {
     cl.script = [
       page(...Array.from({ length: 10 }, (_, i) => item(`z${i}`, 100, `Acme Zap 4 #${i}`))),
     ];
-    const r = await executeRun(fakeDeps(db, [cl], { requestCatalogLookup: (p) => asked.push(p) }), {
+    const deps = fakeDeps(db, [cl], { requestCatalogLookup: (p) => asked.push(p) > 0 });
+    const r = await executeRun(deps, {
       userId: me,
       searchId: search(me, "acme zap -broken"),
       trigger: "ui",
     });
     expect(r.catalogLookup).toBe("acme zap");
+    expect(r.catalogLookupQueued).toBe(true);
     expect(asked).toEqual(["acme zap"]);
 
     cl.script = [

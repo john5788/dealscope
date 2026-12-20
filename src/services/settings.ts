@@ -17,6 +17,7 @@ import { getSourceHealth, recordSourceOk } from "../db/repo/source-health.ts";
 import { getReference, putReference } from "../db/repo/source-reference.ts";
 import { nearest } from "../domain/location.ts";
 import { findPlaces, type Place, placeFromZip } from "../domain/places.ts";
+import { sourceHold } from "../domain/schedule.ts";
 import { type SourceLayer, SourceLayerSchema } from "../domain/source-settings.ts";
 import { type CraigslistRegion, fetchRegions } from "../sources/craigslist.ts";
 import { isSourceName } from "../sources/registry.ts";
@@ -29,6 +30,8 @@ export interface SettingsView {
   home: Place | null;
   radiusMiles: number | null;
   defaultScheduleMinutes: number | null;
+  /** Whether this instance runs schedules at all; off, schedules are kept but nothing runs them. */
+  schedulerEnabled: boolean;
   /** Your defaults per source; a source you never changed is on, with no overrides. */
   sources: Record<string, { enabled: boolean; settings: Omit<SourceLayer, "enabled"> }>;
 }
@@ -45,6 +48,7 @@ export function getSettings(env: Env, userId: number): SettingsView {
     home: s.home,
     radiusMiles: s.radiusMiles,
     defaultScheduleMinutes: getDefaultSchedule(env.db, userId),
+    schedulerEnabled: env.scheduling(),
     sources,
   };
 }
@@ -165,6 +169,8 @@ export interface SourceInfo {
     lastErrorAt: string | null;
     lastError: string | null;
     consecutiveFailures: number;
+    /** Scheduled runs are leaving it out (design §6.1); until null: until a test succeeds. */
+    scheduledRunsSkip: { until: string | null; reason: string } | null;
   } | null;
   /** The source's own options as JSON Schema, with labels, for the settings form (design §6.3). */
   settingsSchema: unknown;
@@ -190,6 +196,7 @@ export function listSources(env: Env, userId: number): SourceInfo[] {
             lastErrorAt: h.last_error_at,
             lastError: h.last_error,
             consecutiveFailures: h.consecutive_failures,
+            scheduledRunsSkip: sourceHold(h, env.now()),
           }
         : null,
       settingsSchema: z.toJSONSchema(s.settings, { io: "input", unrepresentable: "any" }),

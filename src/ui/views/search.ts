@@ -13,7 +13,7 @@ import {
   type ResultSort,
   refreshSummary,
   SCHEDULES,
-  scheduleLabel,
+  scheduleWithNext,
   sourceLabel,
 } from "../format.ts";
 import { resultsTable, selectionBar, type TableHost } from "./results-table.ts";
@@ -363,7 +363,11 @@ export function searchView(ctx: Ctx, searchId: number): View {
       toast(r.status === "ok" ? summary : `${summary} Some sources failed: see Run history.`, {
         kind: r.status === "failed" ? "error" : "info",
       });
-      if (r.catalogLookup) {
+      if (r.catalogLookup && r.catalogLookupQueued) {
+        toast(
+          `Most results matched no catalog model, so Dealscope is looking up "${r.catalogLookup}" in the background.`,
+        );
+      } else if (r.catalogLookup) {
         toast(
           `Most results matched no catalog model. Look up "${r.catalogLookup}" in the catalog?`,
           {
@@ -423,7 +427,11 @@ export function searchView(ctx: Ctx, searchId: number): View {
         { class: "meta muted" },
         s.latestRun ? `refreshed ${ago(s.latestRun.finishedAt)}` : "never refreshed",
         ` · removed by -/+ filters: ${filtered}`,
-        ` · ${scheduleLabel(s.scheduleMinutes)}`,
+        // A saved search with a schedule and no next run: the scheduler is off.
+        ` · ${scheduleWithNext(
+          s.scheduleMinutes,
+          s.kind === "saved" && !s.archivedAt && !s.nextRunAt ? "off" : s.nextRunAt,
+        )}`,
       ),
       eff && h("p", { class: "meta muted effective" }, eff),
       h(

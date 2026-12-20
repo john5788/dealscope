@@ -5,7 +5,15 @@
 import type { OpInput, OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { ask, confirmBox, fill, h, toast } from "../dom.ts";
-import { money, parseMoney, type ResultItem, type ResultSort, SCHEDULES } from "../format.ts";
+import {
+  money,
+  parseMoney,
+  type ResultItem,
+  type ResultSort,
+  SCHEDULER_OFF,
+  SCHEDULES,
+  scheduleWithNext,
+} from "../format.ts";
 import { marketPanel } from "./market.ts";
 import { resultsTable, selectionBar, type TableHost } from "./results-table.ts";
 import { paramsEditor } from "./source-options.ts";
@@ -302,6 +310,17 @@ export function wantView(ctx: Ctx, wantId: number): View {
               ),
             ),
           ),
+          w.nextRunAt &&
+            h(
+              "span",
+              { class: "muted small" },
+              scheduleWithNext(w.scheduleMinutes, w.nextRunAt).replace(/^[^,]*, /, ""),
+            ),
+          // An active want with a schedule and no next run: the scheduler is off.
+          !w.nextRunAt &&
+            w.status === "active" &&
+            w.scheduleMinutes &&
+            h("span", { class: "muted small" }, SCHEDULER_OFF),
           h(
             "button",
             {

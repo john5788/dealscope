@@ -4,7 +4,7 @@
 import type { OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { fill, h } from "../dom.ts";
-import { ago, sourceLabel } from "../format.ts";
+import { ago, sourceLabel, until } from "../format.ts";
 
 type Test = OpOutput<"test_source">;
 
@@ -85,6 +85,14 @@ export function sourcesView(ctx: Ctx): View {
               hs.consecutiveFailures > 0 && ` · ${hs.consecutiveFailures} failures in a row`,
             ),
           hs?.lastError && h("p", { class: "error small" }, hs.lastError),
+          hs?.scheduledRunsSkip &&
+            h(
+              "p",
+              { class: "warn small" },
+              hs.scheduledRunsSkip.until
+                ? `Scheduled runs skip it for now; they try it again ${until(hs.scheduledRunsSkip.until)}. Refreshing by hand still tries it.`
+                : "Scheduled runs skip it until a test succeeds. Refreshing by hand still tries it.",
+            ),
           h("div", { class: "toolbar" }, q, btn),
           last && testResult(last),
         );

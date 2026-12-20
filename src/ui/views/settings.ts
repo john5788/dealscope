@@ -103,6 +103,12 @@ export function settingsView(ctx: Ctx): View {
               { class: "field" },
               h("span", null, "Default schedule for new searches and wants"),
               schedule,
+              !s.schedulerEnabled &&
+                h(
+                  "small",
+                  { class: "muted" },
+                  "The scheduler is off on this instance, so schedules are kept but nothing runs them; searches run only when you or Claude ask. The owner turns it on with [scheduler] enabled = true in config.toml.",
+                ),
             ),
           ),
         ),

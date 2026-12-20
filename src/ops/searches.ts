@@ -47,7 +47,7 @@ export const listSearches = op({
   writes: false,
   handler: (ctx, i) =>
     page(
-      searchSummaries(ctx.env.db, ctx.caller.userId, {
+      searchSummaries(ctx.env.db, ctx.caller.userId, ctx.env.scheduling(), {
         ...(i.kind ? { kind: i.kind } : {}),
         ...(i.includeArchived ? { includeArchived: true } : {}),
       }).filter((s) => i.kind !== undefined || s.kind !== "want"),
@@ -93,7 +93,7 @@ export const createSearchOp = op({
       ctx.at,
     );
     ctx.log({ target: target(s.id), after: { id: s.id, name: s.name } });
-    return summarizeSearch(ctx.env.db, s);
+    return summarizeSearch(ctx.env.db, s, ctx.env.scheduling());
   },
 });
 
@@ -127,7 +127,7 @@ export const updateSearchOp = op({
       ctx.at,
     );
     ctx.log({ target: target(searchId), before, after: edit });
-    return summarizeSearch(ctx.env.db, after);
+    return summarizeSearch(ctx.env.db, after, ctx.env.scheduling());
   },
 });
 
@@ -157,7 +157,7 @@ export const runSearchOp = op({
   name: "run_search",
   summary: "Run a search now",
   description:
-    "Searches every enabled marketplace now and returns when the run finishes: what each source returned, how many changes it found, and a catalogLookup phrase when most results matched no catalog model.",
+    "Searches every enabled marketplace now and returns when the run finishes: what each source returned and how many changes it found. If the search is already queued or running, this waits for that run. When most results matched no catalog model, catalogLookup is the phrase, and catalogLookupQueued says whether it's being mined in the background.",
   input: z.object({ searchId: Id }).strict(),
   output: RunOut,
   rest: { method: "POST", path: "/api/searches/:searchId/run" },

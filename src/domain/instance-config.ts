@@ -63,9 +63,16 @@ export const RankingOverridesSchema = z
   .object(Object.fromEntries(WEIGHT_NAMES.map((k) => [k, z.number().finite().optional()])))
   .strict() as unknown as z.ZodType<Partial<Record<WeightName, number>>>;
 
+/**
+ * The scheduler (design §12). Off by default: searches run only when someone asks, and nothing
+ * reaches the marketplaces or eBay in the background. Needs a restart.
+ */
+const SchedulerSchema = z.object({ enabled: z.boolean().default(false) }).strict();
+
 export const InstanceConfigSchema = z
   .object({
     server: ServerSchema.prefault({}),
+    scheduler: SchedulerSchema.prefault({}),
     sources: SourcesSchema.prefault({}),
     ranking: RankingOverridesSchema.default({}),
   })

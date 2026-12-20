@@ -166,6 +166,17 @@ export function recordSample(
   return row.id;
 }
 
+/** When a query was last sampled, if ever. */
+export function lastSampleAt(db: Database, query: string): string | null {
+  return (
+    db
+      .query<{ at: string | null }, [string]>(
+        "SELECT max(fetched_at) AS at FROM catalog_samples WHERE query = ?",
+      )
+      .get(query)?.at ?? null
+  );
+}
+
 export function aliasesOf(db: Database, modelId: number): string[] {
   return db
     .query<{ alias: string }, [number]>(

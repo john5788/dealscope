@@ -38,6 +38,8 @@ export const SearchOut = z.object({
   createdAt: z.string(),
   archivedAt: z.string().nullable(),
   latestRun: RunSummary.nullable(),
+  /** When the scheduler next runs this saved search; in the past means due now. */
+  nextRunAt: z.string().nullable(),
   counts: z.object({ total: z.number(), new: z.number(), missing: z.number(), gone: z.number() }),
 });
 
@@ -66,8 +68,10 @@ export const RunOut = z.object({
   changes: z.number(),
   wantMatches: z.number(),
   discovered: z.array(z.string()),
-  /** A phrase worth a catalog lookup (request_catalog_lookup), when most results matched no model. */
+  /** When most results matched no model: a phrase worth a catalog lookup. */
   catalogLookup: z.string().nullable(),
+  /** Whether it was queued; false when it was sampled in the last week or lookups are off. */
+  catalogLookupQueued: z.boolean(),
   availability: z.object({
     checked: z.number(),
     live: z.number(),
@@ -90,6 +94,8 @@ export const WantOut = z.object({
   params: SearchParamsSchema,
   status: z.enum(["active", "paused", "found"]),
   scheduleMinutes: z.number().nullable(),
+  /** When the scheduler next runs the want's searches (active wants with a schedule). */
+  nextRunAt: z.string().nullable(),
   createdBy: Actor,
   createdAt: z.string(),
   updatedAt: z.string(),

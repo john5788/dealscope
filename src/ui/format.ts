@@ -27,6 +27,37 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
   return `${Math.floor(s / 86400)} d ago`;
 }
 
+/** A time ahead: "in 5 min", "in 3 h", "in 2 d"; "now" once it has passed. */
+export function until(iso: string | null | undefined, now = Date.now()): string {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  const s = (t - now) / 1000;
+  if (s < 60) return "now";
+  if (s < 3600) return `in ${Math.floor(s / 60)} min`;
+  if (s < 48 * 3600) return `in ${Math.floor(s / 3600)} h`;
+  return `in ${Math.floor(s / 86400)} d`;
+}
+
+/** The note for a schedule that won't run because the instance's scheduler is off. */
+export const SCHEDULER_OFF = "scheduler off";
+
+/**
+ * A schedule with its next run: "Every 6 h, next in 3 h". `nextRunAt` "off": the thing would be
+ * scheduled, but the instance's scheduler is off.
+ */
+export function scheduleWithNext(
+  minutes: number | null | undefined,
+  nextRunAt: string | null | undefined,
+  now = Date.now(),
+): string {
+  const label = scheduleLabel(minutes);
+  if (minutes && nextRunAt === "off") return `${label} (${SCHEDULER_OFF})`;
+  if (!minutes || !nextRunAt) return label;
+  const when = until(nextRunAt, now);
+  return when === "now" ? `${label}, due now` : `${label}, next ${when}`;
+}
+
 /** A listing's age for the eBay section: "3 h", "12 d". */
 export function age(iso: string | null | undefined, now = Date.now()): string {
   const a = ago(iso, now);
