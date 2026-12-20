@@ -38,6 +38,11 @@ export interface HttpOptions {
   maxBytes?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /**
+   * Called before every request, retries included: counts it against the instance's request
+   * budget, and throws SourceBudgetExhausted when that's used up (design §12).
+   */
+  onRequest?: () => void;
 }
 
 const CHALLENGE_MARKERS = [
@@ -70,6 +75,7 @@ export function createHttpClient(opts: HttpOptions): HttpClient {
   const once = async (req: HttpRequest): Promise<HttpResponse> => {
     const wait = lastStart + minInterval - now();
     if (wait > 0) await sleep(wait);
+    opts.onRequest?.();
     lastStart = now();
     const init: RequestInit = {
       method: req.method ?? "GET",

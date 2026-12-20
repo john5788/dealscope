@@ -42,6 +42,7 @@ import {
   type RawListing,
   type Source,
   SourceBlocked,
+  SourceBudgetExhausted,
   type SourceContext,
   type SourceName,
   SourceNotConfigured,
@@ -49,6 +50,7 @@ import {
 import { availabilityPass, type CheckTally } from "./availability.ts";
 import { classifyListings, discoverFromLeftovers, reclassifyStale } from "./classification.ts";
 import type { OwnerLimits } from "./sources.ts";
+import { actingFor } from "./usage.ts";
 import { noteWantMatches } from "./wants.ts";
 
 /** Results asked of a source per page; each source also applies its own maximum. */
@@ -72,6 +74,8 @@ export interface RunDeps {
   availabilityPass?: boolean;
   /** Given new listings' photo URLs after the run, to fetch in the background (design §12). */
   prewarmImages?: (urls: string[]) => void;
+  /** Why a source's shared request budget stops it now, or null (design §12). */
+  budget?: (name: SourceName) => string | null;
 }
 
 /** A run of at least this many listings, mostly unclassified, suggests a catalog lookup. */
@@ -179,6 +183,7 @@ async function runSource(
   query: ParsedQuery,
   settings: () => EffectiveSourceSettings<unknown>,
   hold: SourceHold | null,
+  budget: string | null,
 ): Promise<{ result: SourceRunResult; listings: RawListing[] }> {
   const result = emptyResult(source.name);
   let eff: EffectiveSourceSettings<unknown>;
@@ -208,6 +213,11 @@ async function runSource(
   if (!configured.ok) {
     result.status = "not_configured";
     result.error = configured.reason ?? `${source.displayName} is not configured`;
+    return { result, listings: [] };
+  }
+  if (budget) {
+    result.status = "skipped";
+    result.error = budget;
     return { result, listings: [] };
   }
   if (hold) {
@@ -241,6 +251,7 @@ async function runSource(
     result.complete = true;
   } catch (err) {
     if (err instanceof SourceNotConfigured && result.pages === 0) result.status = "not_configured";
+    else if (err instanceof SourceBudgetExhausted) result.status = "skipped";
     else if (err instanceof SourceBlocked) result.status = "blocked";
     else result.status = "error";
     result.error = message(err);
@@ -356,7 +367,15 @@ function writeChanges(
 }
 
 /** Run a search now. The caller passes the user it acts for; the search must be theirs. */
-export async function executeRun(
+export function executeRun(
+  deps: RunDeps,
+  req: { userId: number; searchId: number; trigger: RunTrigger },
+): Promise<RunResult> {
+  // Requests the run makes count as its user's (design §12).
+  return actingFor(req.userId, () => run(deps, req));
+}
+
+async function run(
   deps: RunDeps,
   req: { userId: number; searchId: number; trigger: RunTrigger },
 ): Promise<RunResult> {
@@ -409,6 +428,7 @@ export async function executeRun(
           query,
           () => effectiveFor(s, deps, user, layers.get(s.name), params),
           holdFor(s.name),
+          deps.budget?.(s.name) ?? null,
         ),
       ),
     );

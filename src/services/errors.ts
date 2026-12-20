@@ -3,7 +3,12 @@
 // call). Anything not listed here is a bug: the adapters report it as an internal error.
 import { ZodError } from "zod";
 import { RunInProgressError } from "../db/repo/runs.ts";
-import { SourceBlocked, SourceError, SourceNotConfigured } from "../sources/types.ts";
+import {
+  SourceBlocked,
+  SourceBudgetExhausted,
+  SourceError,
+  SourceNotConfigured,
+} from "../sources/types.ts";
 import { CatalogError } from "./catalog-admin.ts";
 import { ClaimError } from "./claims.ts";
 import { FeedbackError } from "./feedback.ts";
@@ -49,6 +54,8 @@ export function userFacing(err: unknown): UserFacingError | null {
       message: err.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "),
     };
   }
+  // The instance's own limit, not the site failing.
+  if (err instanceof SourceBudgetExhausted) return { status: 409, message: err.message };
   if (
     err instanceof SourceNotConfigured ||
     err instanceof SourceBlocked ||

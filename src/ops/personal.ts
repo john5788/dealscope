@@ -22,6 +22,7 @@ import {
   updatePreferences,
   withdrawSuggestion,
 } from "../services/preferences.ts";
+import { checkSchedule } from "../services/quotas.ts";
 import {
   craigslistRegions,
   getSettings,
@@ -433,6 +434,7 @@ export const updateSettingsOp = op({
   undo: (ctx, e) =>
     restoreSettings(ctx.env.db, ctx.caller.userId, e.before as SettingsSnapshot, ctx.at),
   handler(ctx, i) {
+    checkSchedule(ctx.env, ctx.caller, i.defaultScheduleMinutes);
     const edit = Object.fromEntries(Object.entries(i).filter(([, v]) => v !== undefined));
     const { before, after } = updateSettings(ctx.env, ctx.caller.userId, edit, ctx.at);
     // The home's coordinates are personal: the activity row keeps the place, as undo needs it.

@@ -21,6 +21,13 @@ import { createRunQueue, MAX_CONCURRENT_RUNS, type RunQueue } from "./queue.ts";
 import { executeRun, type RunDeps } from "./runs.ts";
 import { ServiceError } from "./service-error.ts";
 import { createSourceContexts, type OwnerLimits, ownerLimits, sourceEnv } from "./sources.ts";
+import {
+  type BudgetLimits,
+  type BudgetState,
+  budgetMessage,
+  budgetState,
+  meterRequest,
+} from "./usage.ts";
 
 /** config.toml, as the owner sees and edits it. */
 export interface InstanceStore {
@@ -45,6 +52,8 @@ export interface Env {
   rankingWeights(): RankingWeights;
   /** Whether the scheduler is on for this instance (config.toml; needs a restart to change). */
   scheduling(): boolean;
+  /** A source's shared request budget, used and left (design §12). */
+  budget(name: SourceName): BudgetState;
   /** The eBay source, when it's on and has production keys; null otherwise. */
   ebay(): { source: EbaySource; ctx: SourceContext } | null;
   /** New listings' photos, fetched in the background after a run (design §12). */
@@ -72,17 +81,28 @@ export interface EnvOptions {
 
 export function createEnv(o: EnvOptions): Env {
   const config = () => ({ instance: o.instance.get(), secrets: o.secrets });
-  const contextFor = o.contextFor ?? createSourceContexts(() => sourceEnv(config()));
+  const limits = (name: SourceName): BudgetLimits => {
+    const s = o.instance.get().sources[name];
+    return { hourly: s.hourly_requests, daily: s.daily_requests };
+  };
+  const now = o.now ?? (() => new Date());
+  // Every request to a site counts against the instance's budget for it (design §12).
+  const contextFor =
+    o.contextFor ??
+    createSourceContexts(() => sourceEnv(config()), {
+      onRequest: (name) => meterRequest(o.db, name, limits(name), now()),
+    });
   const sources = o.sources ?? Object.values(SOURCES);
   const env: Env = {
     db: o.db,
-    now: o.now ?? (() => new Date()),
+    now,
     sources,
     contextFor,
     instance: o.instance,
     ownerLimits: () => ownerLimits(config()),
     rankingWeights: () => rankingWeights(o.instance.get()),
     scheduling: () => o.instance.get().scheduler.enabled,
+    budget: (name) => budgetState(o.db, name, limits(name), now()),
     ebay() {
       const source = sources.find((s) => s.name === "ebay") as EbaySource | undefined;
       if (!source || !o.instance.get().sources.ebay.enabled) return null;
@@ -128,6 +148,11 @@ export function runDeps(env: Env): RunDeps {
     contextFor: env.contextFor,
     owner: env.ownerLimits(),
     now: env.now,
+    budget: (name) => {
+      const b = env.budget(name);
+      const display = env.sources.find((s) => s.name === name)?.displayName ?? name;
+      return budgetMessage(b, display);
+    },
     ...(env.prewarmImages ? { prewarmImages: env.prewarmImages } : {}),
     ...(env.lookups
       ? { requestCatalogLookup: (phrase: string) => env.lookups?.request(phrase) ?? false }

@@ -105,13 +105,17 @@ export function dueItems(env: Env): DueItem[] {
   return out.sort((a, b) => a.dueAt.localeCompare(b.dueAt) || a.id - b.id);
 }
 
-/** Sources scheduled runs could use now: on for the instance and not held back. */
+/**
+ * Sources scheduled runs could use now: on for the instance, not held back after failures, and
+ * with request budget left (design §12: when it's used up, scheduled runs wait).
+ */
 export function usableSources(env: Env): string[] {
   const owner = env.ownerLimits();
   const now = env.now();
   return env.sources
     .filter((s) => owner[s.name]?.enabled !== false)
     .filter((s) => !sourceHold(getSourceHealth(env.db, s.name), now))
+    .filter((s) => !env.budget(s.name).exhausted)
     .map((s) => s.name);
 }
 

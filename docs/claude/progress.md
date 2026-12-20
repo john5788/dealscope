@@ -379,7 +379,7 @@ Covered by:
 
 ## Milestone 10: Scheduler (2026-12-20)
 
-**State:** built and tested. No review stop (build plan §3).
+**State:** built and tested; committed by the user. No review stop (build plan §3). The scheduler is off by default (the user's call).
 Covered by `tests/scheduler.test.ts`: jitter bounds, backoff, the queue (concurrency, joining, manual first, promotion, closing), due searches and wants, catch-up pacing, a manual run joining a scheduled one, skipped sources, nothing queued with no usable source, the off switch, scratch cleanup, background lookups (dedupe, cooldown, retry, from a run). `tests/run-catalog.test.ts` checks that discovered models ask for a lookup.
 
 ### What exists
@@ -403,6 +403,42 @@ Covered by `tests/scheduler.test.ts`: jitter bounds, backoff, the queue (concurr
 ### Not built yet
 - Round-robin across users, the shared request budget and quotas (milestone 11).
 - Async run ids for manual runs: operations still wait for the run to finish.
+
+## Milestone 11: Server deployment, users and remote access (2026-12-20)
+
+**State:** built and tested; waiting for the user's review (build plan §3). The acceptance steps need the user's VPS, domain and claude.ai account: running behind HTTPS, the live source tests from the server, a friend accepting an invite, and claude.ai connecting as a custom connector for each person.
+Covered by:
+- `tests/auth.test.ts`: local convenience and when it's refused (proxy headers, other peers, an outside host name, a second user), setting up sign-in, cookies and rate limits, every route needing sign-in when exposed (API, image proxy, `/mcp` with its 401 challenge), tokens (UI-only creation, used on `/api` and `/mcp`, named in activity, revoked at once), invites (need sign-in, once, expire), disabling (sessions, tokens gone at once), reset links, forwarded headers only from the proxy, `Secure` over https
+- `tests/oauth.test.ts`: discovery (401, both metadata documents), registration rules, the whole code flow to real MCP calls, one-use codes, PKCE, unregistered redirects never followed, resource binding, Claude Code's loopback port, refresh rotation with `invalid_grant`, expiry, revocation, disconnecting from the Account page
+- `tests/fairness.test.ts`: round-robin queue, request counting per person, budget exhaustion and reset, scheduled runs waiting, manual runs skipping and saying so, usage for the owner only, quotas, backups
+- `tests/config.test.ts` (exposure), `tests/sources-http.test.ts` (the budget hook), the isolation table (every new operation, both directions, with tokens, grants and resets in the personal snapshot)
+
+### What exists
+- **`src/auth/`** (services layer): `accounts.ts` (argon2id passwords, sessions, `dsp_` tokens, invites, resets, disabling, `signInEnabled` = the owner has a password, `localModeAllowed`), `oauth.ts` (the authorization server), `http.ts` (callers for REST and MCP, the `/auth` and `/oauth` routes, `.well-known`, the MCP 401 challenge, trusted proxies, rate limits).
+- **Repos**: `auth.ts`, `oauth.ts`, `usage.ts`. Migration 0001 gained `password_resets`, `oauth_clients`, `oauth_codes`, `oauth_grants`, `source_requests`.
+- **Operations**: account (`get_account`, `list_tokens`, `revoke_token`, `list_connected_apps`, `revoke_connected_app`, in the `settings` tool) and admin (`list_users`, `set_user_status`, `create_password_reset`, `create_invite`, `list_invites`, `revoke_invite`, `get_usage`).
+- **Config**: `server.trusted_proxies`, `server.public_url` (also `DEALSCOPE_TRUSTED_PROXIES`, `DEALSCOPE_PUBLIC_URL`), `[quotas]`, per-source `hourly_requests` / `daily_requests`. `exposure()` says why an instance is reachable from elsewhere; `assertSafeListenAddress` refuses to start exposed without sign-in, with the SSH-tunnel steps.
+- **Request budget**: the sources' HTTP client calls `onRequest` before every request (retries included); `services/usage.ts` counts it per hour, per source and per person (`AsyncLocalStorage`: runs act for their search's user, operations for the caller, background work as 0) and throws `SourceBudgetExhausted` past the limit. Runs skip an exhausted source (`skipped`, no health change); the scheduler counts exhausted sources as unusable.
+- **Fair queue**: each lane picks the user served longest ago.
+- **Quotas**: `services/quotas.ts`, checked in the create, promote, unarchive and schedule paths (searches, wants, the default schedule).
+- **Housekeeping** (`services/housekeeping.ts`), at startup and daily: `VACUUM INTO` backups (7 kept), expired sessions and OAuth codes, unused OAuth clients, request counts older than 35 days.
+- **UI**: sign-in, invite and reset pages; the OAuth consent screen (`#/authorize`); the Account page; Admin's people, invites, usage and budgets, quotas.
+- **`deploy/`**: `dealscope.service` (hardened systemd unit) and `Caddyfile.example`, with the first-start steps.
+
+### Decisions (written into the design)
+- **Sign-in is on once the owner has a password**, set on the Account page. Before that, local convenience applies; after, everyone signs in, on this computer too.
+- **"Exposed" includes a trusted proxy, an outside host name and a public URL**, not just the listen address: a proxy on the same machine connects from loopback, so local mode would otherwise serve the internet as the owner. Local mode also needs a loopback peer and `Host` and no forwarding headers.
+- **First start on a server**: no setup token or password in `.env`; start with the local defaults, set the password through an SSH tunnel, then expose. Keeps "never exposed without sign-in" literal.
+- **OAuth follows claude.ai's connector docs** (checked December 2026): DCR public clients only (no client ID metadata documents), S256 PKCE, codes for 10 minutes, access tokens 1 h, refresh 30 days rotated with `invalid_grant`, loopback redirects on any port, resource-bound tokens, form-encoded token endpoint. The consent screen lives in the web UI (`/oauth/authorize` redirects to `#/authorize`) and approves with a JSON call, so the JSON-only rule holds for everything but the token and revocation endpoints.
+- **Security steps are routes, not operations** (`/auth/*`, `/oauth/*`): signing in and out, invites, resets, passwords, creating tokens, consent. `REST_ONLY` stays empty.
+- **Budget**: UTC hour and day; every request counts (retries, checks, details, tests, lookups); exhausted sources are skipped by every run and make scheduled runs wait. Defaults: Facebook 120/h 600/day, Craigslist 300/2000, OfferUp 120/600, eBay 500/4000. Tune after the VPS live tests (open question 4).
+- **Quotas are instance-wide for members** (`[quotas]`), editable on the Admin page; no per-person overrides.
+- **Secrets in links stay in the fragment** (`/#/invite/…`, `/#/reset/…`); the activity log never records them.
+- **Users are disabled, never deleted**; the owner can't be disabled.
+
+### Not built yet
+- Per-person quota overrides; email; client ID metadata documents (CIMD) for OAuth.
+- A live run from the VPS (acceptance, the user's).
 
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

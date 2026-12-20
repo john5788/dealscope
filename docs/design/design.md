@@ -176,7 +176,7 @@ Adapters never import each other, and never touch `db/` or `sources/` directly.
 |---|---|---|
 | Listens on | `127.0.0.1:8780` | `0.0.0.0:8780` or a private address, behind a reverse proxy |
 | HTTPS | not needed | the reverse proxy (Caddy or nginx) terminates TLS for your domain |
-| Sign-in | optional while you're the only user | **required**, one account per person: the app refuses to start on a non-loopback address without it |
+| Sign-in | optional while you're the only user | **required**, one account per person: the app refuses to start exposed without it (set your password first, from this computer or through an SSH tunnel) |
 | Claude Code / desktop app | `http://127.0.0.1:8780/mcp` | `https://your-domain/mcp` with a personal access token |
 | claude.ai web and phone | can't reach it | `https://your-domain/mcp` with OAuth |
 
@@ -197,26 +197,35 @@ The code is the same in both modes. Only settings differ.
   - cached in `data/images/` under SHA-256 of host and path (ignoring the query string, because Facebook re-signs the same photo on every search); a failed fetch leaves nothing behind
   - the allowed hosts: `.fbcdn.net` (any subdomain), `images.craigslist.org`, `images.offerup.com`, `i.ebayimg.com`
 
-**When exposed (any non-loopback listen address):**
-- **Web UI sign-in:** each person has a username and password, stored as an argon2id hash (`Bun.password`). The owner account is created on first run.
-  - Session cookie: `HttpOnly`, `Secure`, `SameSite=Strict`.
-  - Rate-limit login attempts.
+**Sign-in is set up once the owner has a password.** The owner account is created on first run without one; setting it on the Account page (with a username) turns sign-in on for everyone, this computer included. Invites need it first, since local convenience ends with a second user.
+
+**Exposed** means reachable from other machines: a non-loopback listen address, a trusted reverse proxy (a proxy on the same machine still connects from loopback), a non-loopback name in `trusted_hosts`, or a `public_url`. An exposed instance refuses to start until sign-in is set up; the message says how (start once with the local defaults, set the password through an SSH tunnel, then restart).
+
+**When exposed, or once sign-in is set up:**
+- **Web UI sign-in:** each person has a username (2 to 32 lowercase letters, digits, dots, dashes, underscores) and a password (at least 10 characters), stored as an argon2id hash (`Bun.password`). An unknown name and a wrong password get the same answer, in the same time.
+  - Session cookie: `HttpOnly`, `SameSite=Strict`, and `Secure` whenever the request came over https (directly or, per the trusted proxy, to it). Sessions last 30 days from their last use. Changing your password signs out your other sessions; the Account page can also sign out everywhere else.
+  - Rate-limited: 5 failed sign-ins per username and 10 per client address in 15 minutes; invite and reset links 20 tries an hour per address.
 - **Personal access tokens** for Claude Code, the desktop app and scripts, sent as `Authorization: Bearer`.
-  - Each user creates and revokes their own in their Account page. Tokens are created only in the UI, never through MCP.
-  - Stored hashed.
+  - Each user creates and revokes their own in their Account page. Tokens are created only in the UI, never through MCP (a token can't make another).
+  - Shown once, stored as a SHA-256 hash; they start with `dsp_`, so they're easy to spot. They work on `/api` (actor `user`) and `/mcp` (actor `agent`).
   - Each token is named, so you can see which client did what in the activity log.
 - **OAuth 2.1 on `/mcp`** for claude.ai custom connectors: authorization code with PKCE, and dynamic client registration as the MCP authorization spec describes.
   - Dealscope acts as its own small authorization server. The "authorize" step is the sign-in page plus a consent screen, so each friend's claude.ai connects as that friend.
-  - Tokens are short-lived and can be refreshed and revoked.
-  - Check claude.ai's current connector documentation when implementing this; don't assume a fixed header token will work there.
-- **Reverse proxy:** trust `X-Forwarded-*` headers only from the configured proxy address.
-- **Local convenience:** on loopback with sign-in turned off, every request acts as the owner. This is refused once a second user exists.
+  - Built to claude.ai's connector documentation (December 2026): `/mcp` answers a request without credentials with 401 and `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/mcp"`; the protected resource metadata (RFC 9728) names `<public_url>/mcp` as the resource and Dealscope as the only authorization server; the authorization server metadata (RFC 8414) is at `/.well-known/oauth-authorization-server`.
+  - Clients register themselves (RFC 7591, `/oauth/register`) as public clients, with https redirect URIs or loopback http ones (Claude Code), which match on any port. Client ID metadata documents aren't supported; claude.ai falls back to registration. Clients that never connect are deleted after a day.
+  - Authorization code with S256 PKCE only; the code works once, for 10 minutes, and tokens are bound to the resource. The consent screen shows the app's name and where it returns to, with a warning when that's only this computer.
+  - Access tokens last an hour; refresh tokens 30 days and rotate on every refresh (a stale one gets `invalid_grant`). The token and revocation endpoints take forms, as RFC 6749 says. Each grant is a "connected app" on the Account page, revocable at once; activity shows the app's name.
+  - `public_url` in `config.toml` gives the address OAuth and invite links use; without it, it's taken from the request (Host, and the scheme the trusted proxy reports).
+- **Reverse proxy:** trust `X-Forwarded-For` and `X-Forwarded-Proto` only from the addresses in `trusted_proxies`; the client's address is the last hop that isn't a proxy.
+- **Local convenience:** with sign-in not set up and only the owner, a request from this computer acts as the owner: the instance isn't exposed, the connection comes from loopback with a loopback `Host`, and it carries no forwarding headers. Refused once a second user exists.
+- **Disabling someone** ends their sessions and revokes their tokens, connected apps and reset links at once.
 
 ### 4.3 Running on a server
 
 - **Install** by putting the release folder in place, for example `/opt/dealscope`, owned by the service user, and run it under a **systemd unit** with `Restart=on-failure` and `--home /opt/dealscope`. Code, data, config and logs all stay in that one folder. The README includes an example unit and an example Caddy config. There's no Docker image.
 - **Firewall:** expose only 443 (and 80 for certificate renewal). Dealscope's own port stays private behind the proxy.
-- **Backups:** a daily SQLite online backup (`.backup`) of `dealscope.db` into `data/backups/`, keeping the last 7 copies. Cached images don't need backing up.
+- **Backups:** a daily SQLite online backup (`VACUUM INTO`, written under a temporary name and then renamed) of `dealscope.db` into `data/backups/dealscope-YYYY-MM-DD.db`, at startup and daily, keeping the last 7; the backups taken before migrations are kept separately. Cached images don't need backing up. The same daily housekeeping drops expired sessions and OAuth codes, and request counts older than 35 days.
+- `deploy/dealscope.service` (a hardened systemd unit) and `deploy/Caddyfile.example` are the examples, with the first-start steps in their comments.
 - **Marketplaces may treat a server differently from a home connection.** A VPS has a datacenter IP address, and Facebook, OfferUp and Craigslist sometimes block or challenge datacenter ranges even at personal volume. Search location is unaffected, because coordinates are sent with each search.
   - Before relying on the server, run the live source tests from it.
   - If a source is blocked there, it shows as blocked in the Sources page. Per §2.6, Dealscope doesn't route around it with proxies.
@@ -247,8 +256,9 @@ dealscope/                  the home folder
 ### 4.5 Users: one owner, a few invited members
 
 - **Roles:** `owner`, the first account, and `member`. The owner can do everything a member can, plus the admin operations.
-- **Invites:** the owner creates an invite link, valid for 7 days and for one use, and sends it themselves; there's no email server. The friend opens it and picks a username and password.
-- **Owner admin:** list users, disable or re-enable them, issue a password-reset link, revoke invites, see usage per user (runs, requests, searches, wants), and set quotas.
+- **Invites:** the owner creates an invite link, valid for 7 days and for one use, and sends it themselves; there's no email server. The friend opens it and picks a username and password. Invites need the owner's own password set first.
+- **Owner admin:** list users, disable or re-enable them (never the owner), issue a password-reset link (one use, 24 hours; a new one replaces the old; using it signs that person out everywhere else), revoke invites, see usage per user (runs, requests, searches, wants), and set quotas. Users are disabled, never deleted.
+- Links (invite, reset) carry their secret in the page's fragment (`/#/invite/…`), so it never reaches server or proxy logs; they're stored only as hashes.
 - **What's personal (has a `user_id`):**
   - searches and wants, with their runs
   - hides, verdicts, targets, notes
@@ -266,10 +276,11 @@ dealscope/                  the home folder
   - **instance**, owner only, in `config.toml`: enabled sources, rate limits, source limits (such as pages per run and Craigslist regions per user), eBay keys, quotas, trusted hosts
   - **user**, in the database: home location and radius, per-source settings, default schedule
   - **per search or want**: overrides of the user's source settings (§6.3)
-- **Quotas**, defaults set by the owner:
+- **Quotas**, for members (the owner has none), in `config.toml`'s `[quotas]` and the Admin page:
   - at most 20 saved searches and 10 wants per member
-  - schedules no more often than every 2 h
+  - schedules no more often than every 2 h (searches, wants, and the default schedule)
   - at most 10 active scratch searches
+  - checked when something is created, promoted, brought back from the archive or rescheduled; a refusal is a 409 that says what to archive or delete
 - **Everything comes from one server address**, so politeness is global, not per user (§12).
 - **SQLite is still enough.** A handful of users is far below its limits.
 
@@ -311,7 +322,14 @@ users(id INTEGER PK, username TEXT UNIQUE, display_name TEXT, password_hash TEXT
 invites(id PK, token_hash TEXT, role TEXT, created_by FK, expires_at, used_by NULL FK, used_at NULL, revoked_at NULL)
 sessions(id PK, user_id FK, token_hash TEXT, created_at, expires_at, last_seen_at)
 api_tokens(id PK, user_id FK, name TEXT, token_hash TEXT, created_at, last_used_at, revoked_at NULL)
-oauth_clients(...) + oauth_grants(user_id FK, client_id, …)  -- as the MCP authorization spec needs
+password_resets(id PK, token_hash TEXT, user_id FK, created_by FK, created_at, expires_at, used_at NULL, revoked_at NULL)
+oauth_clients(id TEXT PK, name TEXT, redirect_uris_json TEXT, created_at, last_used_at)   -- registered clients (RFC 7591)
+oauth_codes(code_hash PK, client_id FK, user_id FK, redirect_uri, code_challenge, scope, resource, expires_at, used_at NULL)
+oauth_grants(id PK, user_id FK, client_id FK, scope, resource,     -- a connected app: its current tokens, rotated
+             access_hash UNIQUE, access_expires_at, refresh_hash UNIQUE, refresh_expires_at,
+             created_at, last_used_at, revoked_at NULL)
+source_requests(hour TEXT, source TEXT, user_id INT, requests INT,  -- the request budget and usage; user 0 = background
+                PRIMARY KEY(hour, source, user_id))
 user_settings(user_id PK FK, home_json TEXT NULL,       -- resolved place (§6.3): label, city, state, zip, lat, lon
               radius_miles REAL NULL, default_schedule_minutes INT NULL, updated_at)
 user_source_settings(user_id FK, source TEXT, enabled BOOLEAN,  -- per-source defaults (§6.3); no row = on if the owner enabled it
@@ -877,7 +895,7 @@ op({
 - **REST conventions:** reads are `GET` with query parameters, typed by the operation's schema (`limit=5`, `includeHidden=true`, `fields=name,query`); writes take a JSON object; path parameters fill in ids. Refusals are 400 (with the field and why), 403, 404 (also for anything belonging to someone else), 409 (a conflict, such as a search already running) and 502 (a marketplace failed); anything unexpected is a plain 500 that's logged, never shown.
 - **Parity test:** every operation is reachable through both adapters: as a REST route, and as an MCP tool or a tool action. The only REST-only exceptions are listed in one place:
   - `GET /api/image` and the static files
-  - security steps that must stay with the person: sign-in, accepting an invite, changing a password, creating a token
+  - security steps that must stay with the person: signing in and out (and out of other sessions), accepting an invite or a reset link, changing a password, creating a token, and the OAuth consent screen. These aren't operations at all: they're routes of their own under `/auth` and `/oauth` (`auth/http.ts`), with OAuth's protocol endpoints and the `/.well-known` metadata.
 
   MCP-only operations are fine: `find_deals`, and returning photos as images (`get_listing_photos`). They declare no REST route.
 - **Isolation test:** for every operation, with two users, A's call never returns or changes B's personal data. Owner operations reject members.
@@ -1046,8 +1064,8 @@ Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since firs
   - Runs execute one after another, or at most 2 at once overall, to stay polite. Runs someone is waiting for (UI, Claude, `find_deals`) start before scheduled ones; a waiting scheduled run that someone asks for moves up and takes their trigger.
   - After a want's scheduled runs, its live eBay asking prices are refreshed if they've expired.
   - Each search and want shows when it next runs (`nextRunAt`).
-  - **Fair across users:** the queue takes runs round-robin by user, so one person's many searches can't starve the others.
-  - **Shared request budget:** each source has an hourly and daily request budget for the whole instance, set by the owner. When it's used up, scheduled runs wait; manual runs say so. Usage per user shows in the admin page.
+  - **Fair across users:** within each lane (runs someone waits for, then scheduled ones), the queue takes runs round-robin by user: the one served longest ago goes next, so one person's many searches can't starve the others.
+  - **Shared request budget:** each source has an hourly and daily request budget for the whole instance (`hourly_requests`, `daily_requests` per source in `config.toml`; 0 means no limit), set by the owner. Every request to the site counts, retries included, whatever made it: runs, availability checks, details, source tests, lookups. The hour and day are UTC. When it's used up, the source is skipped (status `skipped`, with when it resets; it doesn't count against its health): scheduled runs wait (with no source left, the scheduler queues nothing), and runs someone asked for go on without it and say so. A request that hits the limit mid-run stops that source there. Each request is also counted for the person it was for (user 0 for background work); usage per user shows in the admin page.
   - Quotas from §4.5 are enforced when searches and wants are created or rescheduled.
   - On startup it catches up on overdue searches at a gentle pace. It never bursts: the first tick is 30 s after startup, and while 2 scheduled runs are waiting in the queue it adds no more, so at most 2 run and 2 wait; the rest stay due for later ticks.
 - **Default schedule:** manual only. New searches and wants suggest every 6 h, which you can change in the UI or through MCP.
@@ -1128,10 +1146,11 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
 - [x] **Activity view:** who did what, newest first, with Undo.
 - [x] **Suggestions:** pending preference suggestions with Accept and Dismiss.
 - [ ] **Sign-in page**, and an **invite acceptance page** for choosing a username and password. *(Milestone 11, with sign-in.)*
-- [ ] **Account page:** change password, personal access tokens (create, name, revoke), connected apps (OAuth grants), sign out of other sessions. *(Milestone 11, with sign-in.)*
+- [x] **Account page:** set up sign-in (the owner's first password and username) or change password, personal access tokens (create, name, revoke; shown once, with the `claude mcp add` line), connected apps (OAuth grants), sign out of other sessions, sign out.
+- [x] **Sign-in, invite and reset pages**, and the **OAuth consent screen** (`#/authorize`), which opens after sign-in when someone arrives from claude.ai.
 - [x] **Settings page:** home city (autocomplete) and radius in miles, default schedule, and a **Sources** section: one row per source the owner enabled, each with on/off, an optional location and radius, and the options generated from the source's settings schema; Craigslist adds the region picker with nearby regions suggested.
 - [x] **Source settings on searches and wants:** an "Options" panel to override the source settings for that search or want, and the effective-settings summary line in the header.
-- [x] **Admin page (owner):** users (disable, reset link), invites (create, copy link, revoke), usage per user, request budget per source, quotas, instance settings. *(Built: instance settings. Users, invites, usage, request budgets and quotas arrive with sign-in, milestone 11.)*
+- [x] **Admin page (owner):** users (disable, reset link), invites (create, copy link, revoke), usage per user, request budget per source, quotas, instance settings.
 - Shared values don't name who set them: per §7.4 the drawer says "you", "your Claude", "a friend" or "someone's Claude".
 - [x] **Feedback buttons** on every row (👍/👎); 👎 opens the reason tags, and "too expensive" asks for a target price.
 - [x] **eBay results in their own section**, visually separate from other sources, showing each listing's age.
@@ -1222,11 +1241,16 @@ dealscope/
       queue.ts              # the run queue: one run per search, 2 at once, people before the schedule
       scheduler.ts          # due searches and wants, catch-up, scratch cleanup
       lookups.ts            # catalog lookups in the background
+      usage.ts              # request counting per person, the shared request budget
+      quotas.ts  housekeeping.ts (daily backups and pruning)
       searches.ts  wants.ts  listings.ts  comps.ts  context.ts
       preferences.ts  agent.ts (find_deals)  activity.ts  settings.ts
       market.ts             # market observations, model notes, purchases (§7.9)
       admin.ts              # users, invites, usage, quotas, instance settings
-    auth/                   # users, invites, sessions, personal access tokens, OAuth for /mcp, permissions
+    auth/
+      accounts.ts           # passwords, sessions, tokens, invites, resets, disabling; sign-in set up?
+      oauth.ts              # the authorization server for /mcp: registration, codes, grants
+      http.ts               # who's calling; /auth and /oauth routes; .well-known; trusted proxies
     ops/registry.ts         # the operation list (§9)
     api/adapter.ts          # REST built from ops
     mcp/adapter.ts          # MCP tools built from ops (§9.1), served at /mcp
@@ -1296,7 +1320,7 @@ dealscope/
 - **Parity:** every operation is reachable through REST and through an MCP tool or tool action, apart from the listed exceptions. The `admin` tool is listed only for owner sessions.
 - **Tool selection eval:** a small set of realistic requests, run against Claude with the MCP tools and instructions, checks that the right tools and actions get chosen first (`tests/evals/tool-selection.yaml`, `bun run eval:tools`). Run it on demand, not in CI.
 - **Auth:**
-  - The app refuses to start on a non-loopback address without sign-in configured.
+  - The app refuses to start exposed (a non-loopback address, a trusted proxy, an outside host name or a public URL) without sign-in configured.
   - Every route, including `/api/image` and `/mcp`, rejects unauthenticated requests when exposed.
   - Token revocation takes effect immediately.
   - Cover the OAuth flow: PKCE, client registration, refresh, revocation.
@@ -1306,7 +1330,7 @@ dealscope/
   - invites are single-use and expire
   - disabled users lose sessions, tokens and OAuth grants at once
   - local convenience mode is refused once a second user exists
-- **Fairness and budget:** round-robin queueing across users; scheduled runs wait when a source's shared budget is used up; quotas are enforced.
+- **Fairness and budget:** round-robin queueing across users; scheduled runs wait when a source's shared budget is used up, and runs someone asks for skip it and say so; requests count per person, retries included; quotas are enforced; daily backups keep 7.
 - **API and MCP:** an in-process client. The same operation returns the same model through both.
 - **Live checks:** tests marked `live` run one tiny real query per source. They live in `tests/live/` and run only with `bun run test:live`, never in CI. The same check is exposed as `test_source` for the Sources page and the agent.
 - **Tooling:** `bun test`, Biome (lint and format), `tsc --noEmit` (strict), dependency-cruiser.

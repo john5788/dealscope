@@ -10,6 +10,14 @@ export class SourceBlocked extends SourceError {
   override name = "SourceBlocked";
 }
 
+/**
+ * The instance's request budget for this source is used up (design §12). Not the site's fault:
+ * it doesn't count against the source's health.
+ */
+export class SourceBudgetExhausted extends SourceError {
+  override name = "SourceBudgetExhausted";
+}
+
 /** The source can't run as configured (missing keys, no region, no location). */
 export class SourceNotConfigured extends SourceError {
   override name = "SourceNotConfigured";

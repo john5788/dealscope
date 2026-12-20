@@ -1,10 +1,261 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Admin (design §13), the owner's page: instance settings, which apply at once and are written to
-// config.toml (its comments aren't kept). Users, invites, usage and quotas arrive with sign-in.
-import type { OpInput } from "../api.ts";
+// Admin (design §13), the owner's page: people (disable, reset links), invites, usage per person
+// and the request budget per source, and the instance settings (sources and their budgets,
+// quotas, trusted hosts, ranking weights), which apply at once and are written to config.toml
+// (its comments aren't kept).
+import type { OpInput, OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { fill, h } from "../dom.ts";
-import { sourceLabel } from "../format.ts";
+import { ago, sourceLabel } from "../format.ts";
+
+/** A link the server gave as a path (no public_url set) made absolute for copying. */
+const absolute = (link: string) => (link.startsWith("/") ? `${location.origin}${link}` : link);
+
+function linkBox(title: string, link: string, note: string): HTMLElement {
+  return h(
+    "div",
+    { class: "panel" },
+    h("p", null, h("strong", null, title)),
+    h("pre", { class: "secret" }, absolute(link)),
+    h("p", { class: "muted small" }, note),
+  );
+}
+
+function peopleSection(
+  ctx: Ctx,
+  reload: () => Promise<void>,
+): {
+  el: HTMLElement;
+  load: () => Promise<void>;
+} {
+  const el = h("section", null, h("h2", null, "People"));
+  const shown = h("div");
+  const load = async () => {
+    const [users, invites] = await Promise.all([
+      ctx.call("list_users", {}),
+      ctx.call("list_invites", {}),
+    ]);
+    const userRows = users.items.map((u) =>
+      h(
+        "tr",
+        null,
+        h(
+          "td",
+          null,
+          h("strong", null, u.username),
+          u.displayName !== u.username && ` (${u.displayName})`,
+        ),
+        h("td", null, u.role),
+        h("td", { class: `status-${u.status}` }, u.status),
+        h(
+          "td",
+          { class: "muted small" },
+          u.lastLoginAt ? `signed in ${ago(u.lastLoginAt)}` : "never signed in",
+        ),
+        h(
+          "td",
+          null,
+          u.role === "member" &&
+            h(
+              "button",
+              {
+                type: "button",
+                class: ["small", u.status === "active" && "danger"],
+                onclick: async () => {
+                  const status = u.status === "active" ? "disabled" : "active";
+                  const r = await ctx.run(
+                    ctx.call("set_user_status", { userId: u.id, status }),
+                    status === "disabled"
+                      ? `${u.username} is disabled and signed out everywhere.`
+                      : `${u.username} can sign in again.`,
+                  );
+                  if (r) await reload();
+                },
+              },
+              u.status === "active" ? "Disable" : "Re-enable",
+            ),
+          u.status === "active" &&
+            h(
+              "button",
+              {
+                type: "button",
+                class: "small",
+                onclick: async () => {
+                  const r = await ctx.run(ctx.call("create_password_reset", { userId: u.id }));
+                  if (r)
+                    fill(
+                      shown,
+                      linkBox(
+                        `Password-reset link for ${u.username}`,
+                        r.link,
+                        `Send it to them yourself; it works once, until ${new Date(r.expiresAt).toLocaleString()}.`,
+                      ),
+                    );
+                },
+              },
+              "Reset link",
+            ),
+        ),
+      ),
+    );
+    const open = invites.items.filter((i) => i.status === "open");
+    fill(
+      el,
+      h("h2", null, "People"),
+      h(
+        "div",
+        { class: "table-wrap" },
+        h(
+          "table",
+          { class: "compact" },
+          h(
+            "thead",
+            null,
+            h(
+              "tr",
+              null,
+              ["Who", "Role", "Status", "", ""].map((x) => h("th", null, x)),
+            ),
+          ),
+          h("tbody", null, userRows),
+        ),
+      ),
+      h(
+        "div",
+        { class: "toolbar" },
+        h(
+          "button",
+          {
+            type: "button",
+            class: "primary",
+            onclick: async () => {
+              const r = await ctx.run(ctx.call("create_invite", {}));
+              if (!r) return;
+              fill(
+                shown,
+                linkBox(
+                  "Invite link",
+                  r.link,
+                  `Send it to your friend yourself; it works once, until ${new Date(r.invite.expiresAt).toLocaleString()}.`,
+                ),
+              );
+              await reload();
+            },
+          },
+          "Invite someone",
+        ),
+      ),
+      shown,
+      open.length > 0 &&
+        h(
+          "ul",
+          { class: "plain" },
+          open.map((i) =>
+            h(
+              "li",
+              null,
+              `Invite ${i.id}, open until ${new Date(i.expiresAt).toLocaleString()} `,
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "small danger",
+                  onclick: async () => {
+                    const r = await ctx.run(
+                      ctx.call("revoke_invite", { inviteId: i.id }),
+                      "Invite withdrawn.",
+                    );
+                    if (r) await reload();
+                  },
+                },
+                "Withdraw",
+              ),
+            ),
+          ),
+        ),
+    );
+  };
+  return { el, load };
+}
+
+type Usage = OpOutput<"get_usage">;
+
+function usageSection(u: Usage): HTMLElement {
+  const sources = u.budgets.map((b) => b.source);
+  const reqs = (r: Record<string, number>) =>
+    sources
+      .map((s) => (r[s] ? `${sourceLabel(s)} ${r[s]}` : null))
+      .filter(Boolean)
+      .join(", ") || "none";
+  return h(
+    "section",
+    null,
+    h("h2", null, "Usage"),
+    h(
+      "div",
+      { class: "table-wrap" },
+      h(
+        "table",
+        { class: "compact" },
+        h(
+          "thead",
+          null,
+          h(
+            "tr",
+            null,
+            [
+              "Who",
+              "Runs (30 d)",
+              "Requests (24 h)",
+              "Requests (30 d)",
+              "Saved",
+              "Scratch",
+              "Wants",
+            ].map((x) => h("th", null, x)),
+          ),
+        ),
+        h(
+          "tbody",
+          null,
+          u.people.map((p) =>
+            h(
+              "tr",
+              null,
+              h("td", null, p.username),
+              h("td", null, String(p.runs30d)),
+              h("td", null, reqs(p.requests24h)),
+              h("td", null, reqs(p.requests30d)),
+              h("td", null, String(p.savedSearches)),
+              h("td", null, String(p.scratchSearches)),
+              h("td", null, String(p.wants)),
+            ),
+          ),
+        ),
+      ),
+    ),
+    h("h3", null, "Request budget per source"),
+    h(
+      "p",
+      { class: "muted small" },
+      "Shared by everyone here: everything comes from this server's address. When a source's budget is used up, scheduled runs wait and runs you ask for skip it and say so. 0 means no limit; change them under Sources below.",
+    ),
+    h(
+      "ul",
+      { class: "plain" },
+      u.budgets.map((b) =>
+        h(
+          "li",
+          { class: b.exhausted ? "warn" : null },
+          h("strong", null, sourceLabel(b.source)),
+          ` this hour ${b.hourly.used}/${b.hourly.limit || "∞"}, today ${b.daily.used}/${b.daily.limit || "∞"}`,
+          b.exhausted &&
+            b.resetsAt &&
+            ` · used up until ${new Date(b.resetsAt).toLocaleTimeString()}`,
+        ),
+      ),
+    ),
+  );
+}
 
 type Patch = OpInput<"update_instance_settings">;
 
@@ -16,9 +267,18 @@ export function adminView(ctx: Ctx): View {
   }
   let touched = false;
 
+  const people = peopleSection(ctx, () => load());
   async function load() {
-    const s = await ctx.call("get_instance_settings", {});
+    const [s, usage] = await Promise.all([
+      ctx.call("get_instance_settings", {}),
+      ctx.call("get_usage", {}),
+      people.load(),
+    ]);
     const cfg = s.config;
+    const quotas = Object.entries(cfg.quotas).map(([k, v]) => ({
+      k,
+      input: h("input", { type: "number", min: "0", step: "any", value: String(v) }),
+    }));
     const hosts = h("input", {
       type: "text",
       value: (cfg.server.trusted_hosts as string[]).join(", "),
@@ -90,9 +350,11 @@ export function adminView(ctx: Ctx): View {
         h(
           "p",
           { class: "muted" },
-          "Instance settings apply at once and are written to config.toml (its comments aren't kept). The listen address and port change only in the file. Users, invites, usage and quotas arrive with sign-in.",
+          "Settings apply at once and are written to config.toml (its comments aren't kept). The listen address, port, proxies and public address change only in the file.",
         ),
       ),
+      people.el,
+      usageSection(usage),
       h(
         "form",
         {
@@ -107,6 +369,9 @@ export function adminView(ctx: Ctx): View {
               sources: Object.fromEntries(
                 sourceRows.map((r) => [r.name, r.read()]),
               ) as Patch["sources"],
+              quotas: Object.fromEntries(
+                quotas.map((q) => [q.k, Number(q.input.value)]),
+              ) as Patch["quotas"],
               ranking: Object.fromEntries(
                 weights
                   .filter((w) => w.input.value.trim() !== "" || w.set !== undefined)
@@ -141,7 +406,25 @@ export function adminView(ctx: Ctx): View {
           "section",
           null,
           h("h2", null, "Sources"),
+          h(
+            "p",
+            { class: "muted small" },
+            "Hourly and daily requests are the shared request budget (0: no limit).",
+          ),
           sourceRows.map((r) => r.el),
+        ),
+        h(
+          "section",
+          null,
+          h("h2", null, "Quotas"),
+          h("p", { class: "muted small" }, "For members; the owner has none."),
+          h(
+            "div",
+            { class: "options-grid" },
+            quotas.map((q) =>
+              h("label", { class: "field" }, h("span", null, q.k.replaceAll("_", " ")), q.input),
+            ),
+          ),
         ),
         h(
           "details",

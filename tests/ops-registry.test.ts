@@ -24,6 +24,8 @@ list_activity undo
 find_deals get_listing_photos
 list_sources test_source get_settings update_settings find_places list_craigslist_regions
 get_instance_settings update_instance_settings
+get_account list_tokens revoke_token list_connected_apps revoke_connected_app
+list_users set_user_status create_password_reset create_invite list_invites revoke_invite get_usage
 `
   .trim()
   .split(/\s+/);

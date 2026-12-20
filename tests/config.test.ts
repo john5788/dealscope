@@ -17,16 +17,24 @@ import { makeTempDir, REPO_ROOT } from "./helpers/tmp.ts";
 describe("buildConfig", () => {
   test("defaults: loopback on 8780", () => {
     const { instance, secrets } = buildConfig(undefined, {});
+    const budget = (h: number, d: number) => ({ hourly_requests: h, daily_requests: d });
     expect(instance.sources).toEqual({
-      facebook: { enabled: true, max_pages: 4, doc_id: "7111939778879383" },
-      craigslist: { enabled: true, max_regions: 5 },
-      offerup: { enabled: true, max_pages: 1 },
-      ebay: { enabled: true, max_pages: 2, marketplace_id: "EBAY_US" },
+      facebook: { enabled: true, max_pages: 4, doc_id: "7111939778879383", ...budget(120, 600) },
+      craigslist: { enabled: true, max_regions: 5, ...budget(300, 2000) },
+      offerup: { enabled: true, max_pages: 1, ...budget(120, 600) },
+      ebay: { enabled: true, max_pages: 2, marketplace_id: "EBAY_US", ...budget(500, 4000) },
     });
     expect(instance.server).toEqual({
       host: "127.0.0.1",
       port: 8780,
       trusted_hosts: ["localhost", "127.0.0.1", "[::1]"],
+      trusted_proxies: [],
+    });
+    expect(instance.quotas).toEqual({
+      saved_searches: 20,
+      wants: 10,
+      scratch_searches: 10,
+      min_schedule_hours: 2,
     });
     expect(secrets).toEqual({});
   });
@@ -55,11 +63,15 @@ describe("buildConfig", () => {
       DEALSCOPE_PORT: "9100",
       DEALSCOPE_HOST: "127.0.0.2",
       DEALSCOPE_TRUSTED_HOSTS: "a.example, b.example",
+      DEALSCOPE_TRUSTED_PROXIES: "127.0.0.1",
+      DEALSCOPE_PUBLIC_URL: "https://a.example/",
     });
     expect(instance.server).toEqual({
       host: "127.0.0.2",
       port: 9100,
       trusted_hosts: ["a.example", "b.example"],
+      trusted_proxies: ["127.0.0.1"],
+      public_url: "https://a.example",
     });
   });
   test("invalid values are reported", () => {
@@ -117,5 +129,16 @@ describe("listen address safety (design §4.2)", () => {
     expect(() => assertSafeListenAddress(instance, false)).toThrow(/sign-in/);
     expect(() => assertSafeListenAddress(instance, true)).not.toThrow();
     expect(() => assertSafeListenAddress(buildConfig(undefined, {}).instance, false)).not.toThrow();
+  });
+  test("a proxy, an outside host name or a public URL also count as exposed", () => {
+    for (const env of [
+      { DEALSCOPE_TRUSTED_PROXIES: "127.0.0.1" },
+      { DEALSCOPE_TRUSTED_HOSTS: "localhost,deals.example.com" },
+      { DEALSCOPE_PUBLIC_URL: "https://deals.example.com" },
+    ]) {
+      const { instance } = buildConfig(undefined, env);
+      expect(() => assertSafeListenAddress(instance, false)).toThrow(/SSH tunnel/);
+      expect(() => assertSafeListenAddress(instance, true)).not.toThrow();
+    }
   });
 });

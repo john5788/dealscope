@@ -52,7 +52,69 @@ CREATE TABLE api_tokens (
 ) STRICT;
 CREATE INDEX api_tokens_user ON api_tokens (user_id);
 
--- OAuth tables for /mcp arrive with milestone 11, shaped by the MCP authorization spec.
+-- Password-reset links the owner issues (design §4.5): one use, short-lived.
+CREATE TABLE password_resets (
+  id         INTEGER PRIMARY KEY,
+  token_hash TEXT    NOT NULL UNIQUE,
+  user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  created_by INTEGER NOT NULL REFERENCES users (id),
+  created_at TEXT    NOT NULL,
+  expires_at TEXT    NOT NULL,
+  used_at    TEXT,
+  revoked_at TEXT
+) STRICT;
+CREATE INDEX password_resets_user ON password_resets (user_id);
+
+-- OAuth for /mcp (design §4.2), as the MCP authorization spec and claude.ai's connector client
+-- need: clients register themselves (RFC 7591), sign-in gives a one-use code (PKCE), and a grant
+-- holds the current access and refresh tokens, rotated on each refresh. A grant is a "connected
+-- app" on the Account page.
+CREATE TABLE oauth_clients (
+  id                 TEXT    PRIMARY KEY,               -- the client_id we issued
+  name               TEXT    NOT NULL,
+  redirect_uris_json TEXT    NOT NULL,
+  created_at         TEXT    NOT NULL,
+  last_used_at       TEXT
+) STRICT;
+
+CREATE TABLE oauth_codes (
+  code_hash      TEXT    PRIMARY KEY,
+  client_id      TEXT    NOT NULL REFERENCES oauth_clients (id) ON DELETE CASCADE,
+  user_id        INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  redirect_uri   TEXT    NOT NULL,
+  code_challenge TEXT    NOT NULL,
+  scope          TEXT    NOT NULL,
+  resource       TEXT    NOT NULL,
+  expires_at     TEXT    NOT NULL,
+  used_at        TEXT
+) STRICT;
+
+CREATE TABLE oauth_grants (
+  id                 INTEGER PRIMARY KEY,
+  user_id            INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  client_id          TEXT    NOT NULL REFERENCES oauth_clients (id) ON DELETE CASCADE,
+  scope              TEXT    NOT NULL,
+  resource           TEXT    NOT NULL,
+  access_hash        TEXT    NOT NULL UNIQUE,
+  access_expires_at  TEXT    NOT NULL,
+  refresh_hash       TEXT    NOT NULL UNIQUE,
+  refresh_expires_at TEXT    NOT NULL,
+  created_at         TEXT    NOT NULL,
+  last_used_at       TEXT,
+  revoked_at         TEXT
+) STRICT;
+CREATE INDEX oauth_grants_user ON oauth_grants (user_id);
+
+-- Requests to each marketplace, per hour and user (design §12): the shared request budget and the
+-- owner's usage page. user_id is 0 for the instance's own background work (users are disabled,
+-- never deleted).
+CREATE TABLE source_requests (
+  hour     TEXT    NOT NULL,                           -- YYYY-MM-DDTHH (UTC)
+  source   TEXT    NOT NULL,
+  user_id  INTEGER NOT NULL,
+  requests INTEGER NOT NULL,
+  PRIMARY KEY (hour, source, user_id)
+) STRICT;
 
 CREATE TABLE user_settings (
   user_id                  INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,

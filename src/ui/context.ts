@@ -6,6 +6,11 @@ import { toast } from "./dom.ts";
 
 export interface Me {
   role: "owner" | "member";
+  username?: string;
+  displayName?: string;
+  /** This computer, before sign-in is set up: no password, no sign-out. */
+  local?: boolean;
+  signInEnabled?: boolean;
 }
 
 /** A routed page. It loads itself; refresh() re-fetches in place and keeps its filters. */

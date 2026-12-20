@@ -16,13 +16,51 @@ const ServerSchema = z
     host: z.string().min(1).default("127.0.0.1"),
     port: z.number().int().min(0).max(65535).default(DEFAULT_PORT),
     trusted_hosts: hostList.default(["localhost", "127.0.0.1", "[::1]"]),
+    /**
+     * Reverse proxies whose X-Forwarded-For and X-Forwarded-Proto are believed (design §4.2), by
+     * IP address. Empty: forwarded headers are ignored.
+     */
+    trusted_proxies: z.array(z.string().min(1)).default([]),
+    /** The address people and claude.ai use, e.g. https://deals.example.com (OAuth needs it). */
+    public_url: z
+      .url({ protocol: /^https?$/ })
+      .transform((u) => u.replace(/\/+$/, ""))
+      .optional(),
   })
   .strict();
+
+/** 127.0.0.0/8, ::1 and localhost. */
+export function isLoopbackHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  if (h === "localhost" || h === "::1" || h === "::ffff:127.0.0.1") return true;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+}
+
+/**
+ * Why the instance is reachable from other machines (design §4.1), or null: a non-loopback listen
+ * address, a reverse proxy, a non-loopback host name, or a public URL. Then sign-in is required.
+ */
+export function exposure(server: InstanceConfig["server"]): string | null {
+  if (!isLoopbackHost(server.host)) return `it listens on ${server.host}`;
+  if (server.trusted_proxies.length) return "it has a trusted reverse proxy";
+  const outside = server.trusted_hosts.find((h) => !isLoopbackHost(h));
+  if (outside) return `it answers to ${outside}`;
+  if (server.public_url) return `its public address is ${server.public_url}`;
+  return null;
+}
 
 // Owner limits per source (design §6.3): whether it's on for this instance, and how many requests
 // one run may make. For Craigslist a "page" is a region, so its limit is the region cap.
 const enabled = z.boolean().default(true);
 const maxPages = (def: number, max: number) => z.number().int().min(1).max(max).default(def);
+/**
+ * The shared request budget (design §12): requests to the site per hour and per day, for the whole
+ * instance. 0 means no limit. Defaults are generous for a handful of people; tune after live tests.
+ */
+const budget = (hourly: number, daily: number) => ({
+  hourly_requests: z.number().int().min(0).max(100_000).default(hourly),
+  daily_requests: z.number().int().min(0).max(1_000_000).default(daily),
+});
 const docId = z.string().regex(/^\d+$/);
 const marketplaceId = z.string().regex(/^[A-Z_]+$/);
 
@@ -33,15 +71,16 @@ const SourcesSchema = z
         enabled,
         max_pages: maxPages(4, 10),
         doc_id: docId.default(DEFAULT_FACEBOOK_DOC_ID),
+        ...budget(120, 600),
       })
       .strict()
       .prefault({}),
     craigslist: z
-      .object({ enabled, max_regions: maxPages(5, 20) })
+      .object({ enabled, max_regions: maxPages(5, 20), ...budget(300, 2000) })
       .strict()
       .prefault({}),
     offerup: z
-      .object({ enabled, max_pages: maxPages(1, 1) })
+      .object({ enabled, max_pages: maxPages(1, 1), ...budget(120, 600) })
       .strict()
       .prefault({}),
     ebay: z
@@ -49,6 +88,7 @@ const SourcesSchema = z
         enabled,
         max_pages: maxPages(2, 10),
         marketplace_id: marketplaceId.default("EBAY_US"),
+        ...budget(500, 4000),
       })
       .strict()
       .prefault({}),
@@ -63,6 +103,18 @@ export const RankingOverridesSchema = z
   .object(Object.fromEntries(WEIGHT_NAMES.map((k) => [k, z.number().finite().optional()])))
   .strict() as unknown as z.ZodType<Partial<Record<WeightName, number>>>;
 
+/** Members' limits (design §4.5); the owner has none. */
+const QuotasSchema = z
+  .object({
+    saved_searches: z.number().int().min(0).default(20),
+    wants: z.number().int().min(0).default(10),
+    scratch_searches: z.number().int().min(0).default(10),
+    /** Schedules no more often than this. */
+    min_schedule_hours: z.number().min(0).max(168).default(2),
+  })
+  .strict();
+export type Quotas = z.infer<typeof QuotasSchema>;
+
 /**
  * The scheduler (design §12). Off by default: searches run only when someone asks, and nothing
  * reaches the marketplaces or eBay in the background. Needs a restart.
@@ -73,6 +125,7 @@ export const InstanceConfigSchema = z
   .object({
     server: ServerSchema.prefault({}),
     scheduler: SchedulerSchema.prefault({}),
+    quotas: QuotasSchema.prefault({}),
     sources: SourcesSchema.prefault({}),
     ranking: RankingOverridesSchema.default({}),
   })
@@ -95,19 +148,40 @@ export const InstancePatchSchema = z
     sources: z
       .object({
         facebook: z
-          .object({ enabled: z.boolean(), max_pages: z.number().int(), doc_id: docId })
+          .object({
+            enabled: z.boolean(),
+            max_pages: z.number().int(),
+            doc_id: docId,
+            hourly_requests: z.number().int(),
+            daily_requests: z.number().int(),
+          })
           .partial()
           .strict(),
         craigslist: z
-          .object({ enabled: z.boolean(), max_regions: z.number().int() })
+          .object({
+            enabled: z.boolean(),
+            max_regions: z.number().int(),
+            hourly_requests: z.number().int(),
+            daily_requests: z.number().int(),
+          })
           .partial()
           .strict(),
-        offerup: z.object({ enabled: z.boolean(), max_pages: z.number().int() }).partial().strict(),
+        offerup: z
+          .object({
+            enabled: z.boolean(),
+            max_pages: z.number().int(),
+            hourly_requests: z.number().int(),
+            daily_requests: z.number().int(),
+          })
+          .partial()
+          .strict(),
         ebay: z
           .object({
             enabled: z.boolean(),
             max_pages: z.number().int(),
             marketplace_id: marketplaceId,
+            hourly_requests: z.number().int(),
+            daily_requests: z.number().int(),
           })
           .partial()
           .strict(),
@@ -115,6 +189,8 @@ export const InstancePatchSchema = z
       .partial()
       .strict()
       .optional(),
+    /** Members' quotas (design §4.5). */
+    quotas: QuotasSchema.partial().optional(),
     /** Weight overrides; a weight set to null goes back to its default. */
     ranking: z.record(z.string(), z.number().finite().nullable()).optional(),
   })
@@ -133,6 +209,7 @@ export function applyInstancePatch(file: Record<string, unknown>, patch: Instanc
     const sources = section("sources");
     sources[source] = { ...((sources[source] as object | undefined) ?? {}), ...values };
   }
+  if (patch.quotas) Object.assign(section("quotas"), patch.quotas);
   if (patch.ranking) {
     const ranking = section("ranking");
     for (const [k, v] of Object.entries(patch.ranking)) {
@@ -148,5 +225,10 @@ export function restorePatch(before: InstanceConfig, now: InstanceConfig): Insta
   const ranking: Record<string, number | null> = {};
   for (const k of Object.keys(now.ranking)) ranking[k] = null;
   for (const [k, v] of Object.entries(before.ranking)) if (v !== undefined) ranking[k] = v;
-  return { trustedHosts: before.server.trusted_hosts, sources: before.sources, ranking };
+  return {
+    trustedHosts: before.server.trusted_hosts,
+    sources: before.sources,
+    quotas: before.quotas,
+    ranking,
+  };
 }

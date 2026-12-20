@@ -9,6 +9,7 @@ export type { Env };
 
 import { recordActivity } from "../services/activity.ts";
 import { userFacing } from "../services/errors.ts";
+import { actingFor } from "../services/usage.ts";
 
 export type Permission = "member" | "owner";
 export type Actor = "user" | "agent";
@@ -174,7 +175,8 @@ export async function callOp<I, O>(
         return r;
       })();
     } else {
-      out = await def.handler(ctx, input);
+      // Requests to the marketplaces the call makes count as the caller's (design §12).
+      out = await actingFor(caller.userId, () => def.handler(ctx, input));
       record();
     }
   } catch (err) {

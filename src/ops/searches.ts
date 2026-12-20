@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Searches, runs and results (design §9.2).
 import { z } from "zod";
+import { checkQuota, checkSchedule } from "../services/quotas.ts";
 import { results } from "../services/results.ts";
 import {
   createSearch,
@@ -79,6 +80,8 @@ export const createSearchOp = op({
     deleteSearch(ctx.env.db, ctx.caller.userId, s.id, { actor: "user" });
   },
   handler(ctx, i) {
+    checkQuota(ctx.env, ctx.caller, i.kind === "saved" ? "saved_searches" : "scratch_searches");
+    checkSchedule(ctx.env, ctx.caller, i.scheduleMinutes);
     const s = createSearch(
       ctx.env.db,
       ctx.caller.userId,
@@ -119,6 +122,16 @@ export const updateSearchOp = op({
   undo: (ctx, e) => restoreSearch(ctx.env.db, ctx.caller.userId, e.before as SearchRow),
   handler(ctx, i) {
     const { searchId, ...edit } = i;
+    const current = requireSearch(ctx.env.db, ctx.caller.userId, searchId);
+    if (i.promote && current.kind === "scratch") checkQuota(ctx.env, ctx.caller, "saved_searches");
+    if (i.archived === false && current.archived_at && current.kind !== "want") {
+      checkQuota(
+        ctx.env,
+        ctx.caller,
+        current.kind === "saved" ? "saved_searches" : "scratch_searches",
+      );
+    }
+    checkSchedule(ctx.env, ctx.caller, i.scheduleMinutes);
     const { before, after } = editSearch(
       ctx.env.db,
       ctx.caller.userId,

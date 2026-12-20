@@ -1,0 +1,47 @@
+# Example systemd unit for Dealscope on a server (design §4.3).
+#
+# Everything Dealscope writes stays in its home folder, /opt/dealscope here: the executable,
+# config.toml, .env (eBay keys), data/ (database, image cache, daily backups) and logs/.
+#
+#   sudo useradd --system --home /opt/dealscope --shell /usr/sbin/nologin dealscope
+#   sudo mkdir -p /opt/dealscope && sudo tar -xzf dealscope-*.tar.gz -C /opt/dealscope --strip-components=1
+#   sudo chown -R dealscope:dealscope /opt/dealscope
+#   sudo cp dealscope.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo systemctl enable --now dealscope
+#
+# First start: Dealscope refuses to start exposed until sign-in is set up. Start it with the
+# default config.toml (host 127.0.0.1, no trusted_proxies, no public_url), open
+#   ssh -L 8780:127.0.0.1:8780 you@your-server
+# and visit http://127.0.0.1:8780 on your own computer, set your password on the Account page,
+# then set trusted_hosts, trusted_proxies and public_url (see Caddyfile.example) and restart.
+
+[Unit]
+Description=Dealscope
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dealscope
+Group=dealscope
+WorkingDirectory=/opt/dealscope
+ExecStart=/opt/dealscope/dealscope --home /opt/dealscope
+Restart=on-failure
+RestartSec=5
+
+# Hardening: Dealscope writes only to its home folder.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dealscope
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

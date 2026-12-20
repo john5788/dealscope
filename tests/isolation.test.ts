@@ -6,6 +6,8 @@
 // Adding an operation without a row here fails the test.
 import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { createInvite, createToken, hashPassword } from "../src/auth/accounts.ts";
+import { insertMember, setPasswordHash } from "../src/db/repo/auth.ts";
 import {
   addAliases,
   addAxisValues,
@@ -13,6 +15,7 @@ import {
   insertModel,
 } from "../src/db/repo/catalog.ts";
 import { upsertListing } from "../src/db/repo/listings.ts";
+import { insertClient, insertGrant } from "../src/db/repo/oauth.ts";
 import { putReference } from "../src/db/repo/source-reference.ts";
 import type { Caller } from "../src/ops/op.ts";
 import { OPS } from "../src/ops/registry.ts";
@@ -93,10 +96,18 @@ function personal(db: Database, userId: number): string {
     ),
     claims: q("SELECT * FROM claims WHERE user_id = ? ORDER BY id"),
     signals: q("SELECT * FROM condition_signals WHERE user_id = ? ORDER BY rowid"),
+    account: q("SELECT * FROM users WHERE id = ?"),
+    tokens: q("SELECT * FROM api_tokens WHERE user_id = ? ORDER BY id"),
+    sessions: q("SELECT * FROM sessions WHERE user_id = ? ORDER BY id"),
+    grants: q("SELECT * FROM oauth_grants WHERE user_id = ? ORDER BY id"),
+    resets: q("SELECT * FROM password_resets WHERE user_id = ? ORDER BY id"),
   });
 }
 
 interface Ids {
+  /** A third person, for the owner's operations on someone else. */
+  carol: number;
+  invite: number;
   m1: number;
   m2: number;
   m3: number;
@@ -116,6 +127,8 @@ interface Ids {
     modelNote: number;
     claim: number;
     activity: number;
+    token: number;
+    app: number;
   };
   a: {
     search: number;
@@ -128,6 +141,8 @@ interface Ids {
     modelNote: number;
     claim: number;
     activity: number;
+    token: number;
+    app: number;
   };
 }
 
@@ -227,6 +242,18 @@ const TABLE: Row[] = [
   ["update_settings", () => ({ home: "Austin, TX" })],
   ["find_places", () => ({ q: "Austin" })],
   ["list_craigslist_regions", () => ({})],
+  ["get_account", () => ({})],
+  ["list_tokens", () => ({})],
+  ["list_connected_apps", () => ({})],
+  ["list_users", () => ({})],
+  ["list_invites", () => ({})],
+  ["get_usage", () => ({})],
+  ["create_invite", () => ({})],
+  ["create_password_reset", (i) => ({ userId: i.carol })],
+  ["set_user_status", (i) => ({ userId: i.carol, status: "disabled" })],
+  ["revoke_invite", (i) => ({ inviteId: i.invite })],
+  ["revoke_token", (i) => ({ tokenId: i.a.token }), (i) => ({ tokenId: i.b.token })],
+  ["revoke_connected_app", (i) => ({ appId: i.a.app }), (i) => ({ appId: i.b.app })],
   ["get_instance_settings", () => ({})],
   ["update_instance_settings", () => ({ ranking: { thumbsUp: 11 } })],
   ["catalog_report", () => ({})],
@@ -429,7 +456,41 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
   w.facebook.script = [];
   w.facebook.search = async () => page(item("a1", 300, "Garmin Fenix 8 47mm"));
 
+  // Accounts: sign-in set up (so invites work), a third person, an open invite, and each of A
+  // and B with a personal access token and a connected app.
+  const owner = A.role === "owner" ? A : B;
+  setPasswordHash(w.db, owner.userId, await hashPassword("owner password 1"));
+  const carol = insertMember(w.db, {
+    username: "carol",
+    displayName: "Carol",
+    passwordHash: await hashPassword("carol password 1"),
+    role: "member",
+    at: T0,
+  });
+  const invite = createInvite(w.db, owner.userId, new Date(T0)).view.id;
+  insertClient(w.db, {
+    id: "client-1",
+    name: "claude.ai",
+    redirectUris: ["https://claude.ai/api/mcp/auth_callback"],
+    at: T0,
+  });
+  const grant = (userId: number) =>
+    insertGrant(w.db, {
+      userId,
+      clientId: "client-1",
+      scope: "mcp",
+      resource: "https://deals.example.com/mcp",
+      accessHash: `a${userId}`,
+      accessExpiresAt: "2099-01-01T00:00:00.000Z",
+      refreshHash: `r${userId}`,
+      refreshExpiresAt: "2099-01-01T00:00:00.000Z",
+      at: T0,
+    });
+  const token = (userId: number) => createToken(w.db, userId, "laptop", T0).view.id;
+
   return {
+    carol,
+    invite,
     m1,
     m2,
     m3,
@@ -449,6 +510,8 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
       modelNote: bModelNote.id,
       claim: bClaim.claimId,
       activity: bActivity,
+      token: token(B.userId),
+      app: grant(B.userId),
     },
     a: {
       search: aSearch.id,
@@ -461,6 +524,8 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
       modelNote: aModelNote.id,
       claim: aClaim.claimId,
       activity: aActivity,
+      token: token(A.userId),
+      app: grant(A.userId),
     },
   };
 }

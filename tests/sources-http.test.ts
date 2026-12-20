@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { describe, expect, test } from "bun:test";
 import { createHttpClient, looksLikeChallenge } from "../src/sources/http.ts";
-import { SourceBlocked, SourceError } from "../src/sources/types.ts";
+import { SourceBlocked, SourceBudgetExhausted, SourceError } from "../src/sources/types.ts";
 
 function scripted(replies: (Response | Error)[]) {
   const calls: string[] = [];
@@ -136,4 +136,31 @@ test("looksLikeChallenge", () => {
   ).toBe(true);
   expect(looksLikeChallenge(200, h, "<title>Garmin watch</title>")).toBe(false);
   expect(looksLikeChallenge(404, h, "<title>Just a moment...</title>")).toBe(false);
+});
+
+test("every request, retries included, goes through the budget hook, which can stop it", async () => {
+  let counted = 0;
+  let fetched = 0;
+  const http = createHttpClient({
+    source: "t",
+    minIntervalMs: 0,
+    backoffMs: 0,
+    retries: 1,
+    sleep: async () => {},
+    onRequest: () => {
+      if (counted >= 3) throw new SourceBudgetExhausted("used up");
+      counted++;
+    },
+    fetch: async () => {
+      fetched++;
+      return new Response("busy", { status: fetched === 1 ? 503 : 200 });
+    },
+  });
+  await http.request({ url: "https://x.test/1" });
+  expect(counted).toBe(2);
+  await http.request({ url: "https://x.test/2" });
+  await expect(http.request({ url: "https://x.test/3" })).rejects.toBeInstanceOf(
+    SourceBudgetExhausted,
+  );
+  expect(fetched).toBe(3);
 });

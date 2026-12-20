@@ -211,6 +211,7 @@ export function renderSidebar(ctx: Ctx, el: HTMLElement, d: SidebarData, route: 
       link("#/catalog", route, "Catalog"),
       link("#/sources", route, "Sources"),
       link("#/settings", route, "Settings"),
+      link("#/account", route, "Account"),
       ctx.owner && link("#/admin", route, "Admin"),
     ),
   );

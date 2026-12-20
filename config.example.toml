@@ -4,13 +4,24 @@
 
 [server]
 # Listen address. 127.0.0.1 keeps Dealscope reachable from this computer only.
-# Listening on any other address requires sign-in to be set up.
+# Anything that makes it reachable from elsewhere (another listen address, a trusted proxy, a host
+# name or public_url other than this computer's) requires sign-in: set your password on the
+# Account page first. On a server, start once with these defaults and reach it through an SSH
+# tunnel (ssh -L 8780:127.0.0.1:8780 you@server) to do that.
 host = "127.0.0.1"
 port = 8780
 
 # Host names the web UI and /mcp may be reached under. Requests with any other Host header
 # are refused, which also protects against DNS rebinding. Add your domain when running on a server.
 trusted_hosts = ["localhost", "127.0.0.1", "[::1]"]
+
+# Reverse proxies (by IP address) whose X-Forwarded-For and X-Forwarded-Proto headers are
+# believed, e.g. ["127.0.0.1"] for Caddy on the same machine. Leave empty without a proxy.
+trusted_proxies = []
+
+# The address people and claude.ai use, e.g. "https://deals.example.com". OAuth (claude.ai's
+# custom connectors) and invite links need it when Dealscope sits behind a proxy.
+# public_url = "https://deals.example.com"
 
 [scheduler]
 # Off by default: searches and wants run only when someone asks (the UI or Claude), and nothing
@@ -19,8 +30,19 @@ trusted_hosts = ["localhost", "127.0.0.1", "[::1]"]
 # Expired scratch searches are deleted either way. Changing this needs a restart.
 enabled = false
 
+# Limits for members (the owner has none).
+[quotas]
+saved_searches = 20
+wants = 10
+scratch_searches = 10
+# Schedules no more often than this.
+min_schedule_hours = 2
+
 # Sources. Each can be turned off for everyone with enabled = false. The page limits cap how many
 # requests one search run makes to a site; users can ask for fewer, never more.
+# hourly_requests and daily_requests are the request budget for the whole instance (everyone's
+# requests come from this one address): when one is used up, scheduled runs wait and runs people
+# ask for skip that site and say so. 0 means no limit.
 
 [sources.facebook]
 enabled = true
@@ -29,16 +51,22 @@ max_pages = 4
 # Facebook's Marketplace search query id. It changes now and then; if Facebook searches start
 # failing, a newer Dealscope release (or a value from its release notes) goes here.
 doc_id = "7111939778879383"
+hourly_requests = 120
+daily_requests = 600
 
 [sources.craigslist]
 enabled = true
 # Regions each user may pick. Each region is one request per run.
 max_regions = 5
+hourly_requests = 300
+daily_requests = 2000
 
 [sources.offerup]
 enabled = true
 # OfferUp returns a single page of up to 50 results.
 max_pages = 1
+hourly_requests = 120
+daily_requests = 600
 
 [sources.ebay]
 enabled = true
@@ -46,3 +74,5 @@ enabled = true
 max_pages = 2
 # eBay marketplace for the Browse API. The keys themselves go in .env, never here.
 marketplace_id = "EBAY_US"
+hourly_requests = 500
+daily_requests = 4000

@@ -5,10 +5,10 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { createApp } from "../src/app.ts";
+import { localModeAllowed } from "../src/auth/accounts.ts";
 import { upsertListing } from "../src/db/repo/listings.ts";
 import { type Caller, op } from "../src/ops/op.ts";
 import { OPS } from "../src/ops/registry.ts";
-import { localOwner } from "../src/services/setup.ts";
 import { T0 } from "./helpers/db.ts";
 import { opsWorld } from "./helpers/ops.ts";
 
@@ -110,7 +110,7 @@ describe("REST", () => {
     as(null);
     expect((await req("GET", "/api/searches")).status).toBe(401);
     // testDb already has two users, so local convenience refuses.
-    expect(localOwner(w.db)).toBeNull();
+    expect(localModeAllowed(w.db)).toBe(false);
   });
 
   test("an unexpected error is a plain 500, logged, without internals", async () => {

@@ -3,6 +3,7 @@
 // the web UI.
 import { Hono } from "hono";
 import { mountRest, type RestOptions } from "./api/rest.ts";
+import type { AuthHttp } from "./auth/http.ts";
 import { type McpOptions, mountMcp } from "./mcp/adapter.ts";
 import appCss from "./ui/app.css" with { type: "text" };
 import pageImport from "./ui/index.html" with { type: "text" };
@@ -25,7 +26,12 @@ export interface AppOptions {
   api?: RestOptions;
   /** The operations as MCP tools at /mcp (design §9.1). */
   mcp?: McpOptions;
+  /** Sign-in, invites, tokens and OAuth (design §4.2); without it, callers come from api/mcp. */
+  auth?: AuthHttp;
 }
+
+/** OAuth's token and revocation endpoints take forms (RFC 6749); every other write is JSON. */
+const FORM_ENDPOINTS = new Set(["/oauth/token", "/oauth/revoke"]);
 
 // With { type: "text" } the import is the file's text; @types/bun still types *.html as an HTMLBundle.
 const pageHtml = pageImport as unknown as string;
@@ -86,7 +92,7 @@ export function createApp(opts: AppOptions): Hono {
 
   // Every write takes a JSON body, so a plain form post can't trigger it (design §4.2).
   app.use("*", async (c, next) => {
-    if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method)) {
+    if (!["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !FORM_ENDPOINTS.has(c.req.path)) {
       const type = c.req.header("content-type") ?? "";
       if (!/^application\/json(\s*;|$)/i.test(type)) {
         return c.json({ error: "writes must send Content-Type: application/json" }, 415);
@@ -97,11 +103,14 @@ export function createApp(opts: AppOptions): Hono {
 
   app.get("/health", (c) => c.json({ status: "ok", version: opts.version, commit: opts.commit }));
 
-  // The image proxy: allowlisted marketplace photos only, from the cache in data/images/. Until
-  // sign-in (milestone 11) the app listens on loopback only, so this can't serve outsiders.
+  if (opts.auth) opts.auth.mount(app);
+
+  // The image proxy: allowlisted marketplace photos only, from the cache in data/images/. It needs
+  // sign-in like everything else, so it can't become an open proxy (design §4.2).
   const images = opts.images;
   if (images) {
     app.get("/api/image", async (c) => {
+      if (opts.api && !opts.api.caller(c)) return c.json({ error: "sign in first" }, 401);
       const url = c.req.query("url");
       if (!url) return c.json({ error: "give the photo's address as ?url=" }, 400);
       try {
@@ -135,13 +144,16 @@ export function createApp(opts: AppOptions): Hono {
         } catch {}
         if (!host || !trusted().has(host)) return c.json({ error: "origin not allowed" }, 403);
       }
+      // No credentials: the 401 that tells claude.ai where to sign in (design §4.2).
+      if (opts.auth && c.req.method !== "OPTIONS" && !opts.mcp?.caller(c))
+        return opts.auth.mcpChallenge(c);
       await next();
     });
     mountMcp(app, opts.mcp);
   }
 
   // The page names each operation's route, so the UI's client needs no copy of them, and who is
-  // calling (null until they sign in, milestone 11).
+  // calling (null: the sign-in page).
   const routes = Object.fromEntries(
     (opts.api?.ops ?? []).flatMap((o) => (o.rest ? [[o.name, [o.rest.method, o.rest.path]]] : [])),
   );
@@ -149,11 +161,21 @@ export function createApp(opts: AppOptions): Hono {
     .replaceAll("{{VERSION}}", escapeHtml(opts.version))
     .replaceAll("{{SOURCE_URL}}", escapeHtml(opts.sourceUrl));
   app.get("/", (c) => {
-    const caller = opts.api?.caller(c) ?? null;
+    const caller = opts.auth ? null : (opts.api?.caller(c) ?? null);
     const boot = {
       version: opts.version,
       sourceUrl: opts.sourceUrl,
-      me: caller ? { role: caller.role } : null,
+      me: opts.auth
+        ? opts.auth.me(c)
+        : caller
+          ? {
+              role: caller.role,
+              username: "owner",
+              displayName: "Owner",
+              local: true,
+              signInEnabled: false,
+            }
+          : null,
       ops: routes,
     };
     c.header("Cache-Control", NO_CACHE);

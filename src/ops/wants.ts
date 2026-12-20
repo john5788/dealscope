@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { SearchParamsSchema } from "../domain/source-settings.ts";
 import { ServiceError } from "../services/errors.ts";
+import { checkQuota, checkSchedule } from "../services/quotas.ts";
 import { runSearchesNow, scratchToWant, unarchiveSearch } from "../services/searches.ts";
 import {
   createWant,
@@ -156,8 +157,10 @@ export const createWantOp = op({
   permission: "member",
   writes: true,
   undo: undoCreate,
-  handler: (ctx, i) =>
-    created(
+  handler: (ctx, i) => {
+    checkQuota(ctx.env, ctx.caller, "wants");
+    checkSchedule(ctx.env, ctx.caller, i.scheduleMinutes);
+    return created(
       ctx,
       createWant(
         ctx.env.db,
@@ -165,7 +168,8 @@ export const createWantOp = op({
         { ...strip(i), createdBy: ctx.caller.actor },
         ctx.at,
       ),
-    ),
+    );
+  },
 });
 
 export const updateWantOp = op({
@@ -204,6 +208,7 @@ export const updateWantOp = op({
   },
   handler(ctx, i) {
     const before = requireWant(ctx, i.wantId);
+    checkSchedule(ctx.env, ctx.caller, i.scheduleMinutes);
     const queriesBefore = wantQueries(ctx.env.db, ctx.caller.userId, i.wantId);
     const { wantId, queries, params, ...rest } = strip(i);
     const patch = Object.keys(rest).length ? rest : null;
@@ -318,6 +323,8 @@ export const wantFromListingOp = op({
   writes: true,
   undo: undoCreate,
   handler: (ctx, i) => {
+    checkQuota(ctx.env, ctx.caller, "wants");
+    checkSchedule(ctx.env, ctx.caller, i.scheduleMinutes);
     const { listingId, ...rest } = strip(i);
     return created(
       ctx,
@@ -347,6 +354,7 @@ export const wantFromSearchOp = op({
     unarchiveSearch(ctx.env.db, ctx.caller.userId, searchId);
   },
   handler(ctx, i) {
+    checkQuota(ctx.env, ctx.caller, "wants");
     const c = scratchToWant(ctx.env.db, ctx.caller.userId, i.searchId, ctx.caller.actor, ctx.at);
     if (c.lookup) ctx.env.lookups?.request(c.lookup);
     ctx.log({ target: target(c.wantId), after: { id: c.wantId, searchId: i.searchId } });

@@ -137,7 +137,7 @@ describe("the page's boot data", () => {
     });
     const b = await boot(a);
     expect(b.ops).toEqual({ get_results: ["GET", "/api/results"] });
-    expect(b.me).toEqual({ role: "owner" });
+    expect(b.me).toMatchObject({ role: "owner", local: true });
     expect(b.version).toBe("1");
   });
 

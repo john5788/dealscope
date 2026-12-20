@@ -64,12 +64,17 @@ export function ownerLimits(config: SourceConfigInput): OwnerLimits {
  */
 export function createSourceContexts(
   env: SourceEnv | (() => SourceEnv),
+  hooks: { onRequest?: (name: SourceName) => void } = {},
 ): (name: SourceName) => SourceContext {
   const clients = new Map<SourceName, SourceContext["http"]>();
   return (name) => {
     let http = clients.get(name);
     if (!http) {
-      http = createHttpClient({ source: name });
+      const onRequest = hooks.onRequest;
+      http = createHttpClient({
+        source: name,
+        ...(onRequest ? { onRequest: () => onRequest(name) } : {}),
+      });
       clients.set(name, http);
     }
     return { http, env: typeof env === "function" ? env() : env };

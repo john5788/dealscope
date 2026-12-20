@@ -5,6 +5,7 @@
 import { ApiError, createClient, type Routes } from "./api.ts";
 import { type Ctx, type Me, runWithToast, type View } from "./context.ts";
 import { fill, h, toast } from "./dom.ts";
+import { accountView } from "./views/account.ts";
 import { activityView } from "./views/activity.ts";
 import { adminView } from "./views/admin.ts";
 import { catalogView, modelView } from "./views/catalog.ts";
@@ -17,6 +18,7 @@ import { searchView } from "./views/search.ts";
 import { searchBar } from "./views/search-bar.ts";
 import { settingsView } from "./views/settings.ts";
 import { loadSidebar, renderSidebar } from "./views/sidebar.ts";
+import { authorizePage, invitePage, resetPage, signInPage } from "./views/signin.ts";
 import { sourcesView } from "./views/sources.ts";
 import { wantView } from "./views/want.ts";
 
@@ -44,6 +46,13 @@ export const ROUTES: Route[] = [
     (c, m) => catalogView(c, m[1] ? decodeURIComponent(m[1]) : ""),
   ],
   [/^#\/admin$/, (c) => adminView(c)],
+  [/^#\/account$/, (c) => accountView(c)],
+  [
+    /^#\/authorize\?(.*)$/,
+    (c, m) => ({ el: authorizePage(m[1] ?? "", { username: c.me.username ?? "you" }) }),
+  ],
+  [/^#\/invite\/([A-Za-z0-9_-]+)$/, (_c, m) => ({ el: invitePage(m[1] ?? "") })],
+  [/^#\/reset\/([A-Za-z0-9_-]+)$/, (_c, m) => ({ el: resetPage(m[1] ?? "") })],
   [/^(?:#\/changes|#\/?|)$/, (c) => changesView(c)],
 ];
 
@@ -64,16 +73,20 @@ function editing(): boolean {
 /** Start the UI in `root`; the returned function stops it (its listeners and timer). */
 export function start(root: HTMLElement, boot: Boot): () => void {
   if (!boot.me) {
-    fill(
-      root,
-      h(
-        "main",
-        { class: "signin" },
-        h("h1", null, "Dealscope"),
-        h("p", null, "Sign in to continue."),
-      ),
-    );
-    return () => {};
+    // Not signed in: an invite or reset link, or the sign-in page. Anything else the person was
+    // headed to (an OAuth consent screen, say) stays in the address and opens after sign-in.
+    const show = () => {
+      const hash = location.hash;
+      const invite = /^#\/invite\/([A-Za-z0-9_-]+)$/.exec(hash);
+      const reset = /^#\/reset\/([A-Za-z0-9_-]+)$/.exec(hash);
+      fill(
+        root,
+        invite ? invitePage(invite[1] ?? "") : reset ? resetPage(reset[1] ?? "") : signInPage(),
+      );
+    };
+    show();
+    window.addEventListener("hashchange", show);
+    return () => window.removeEventListener("hashchange", show);
   }
   const me = boot.me;
   const call = createClient(boot.ops);

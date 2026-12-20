@@ -4,7 +4,12 @@
 import type { Database } from "bun:sqlite";
 import { type Caller, callOp } from "../../src/ops/op.ts";
 import { getOp } from "../../src/ops/registry.ts";
-import { createEnv, type Env, memoryInstanceStore } from "../../src/services/env.ts";
+import {
+  createEnv,
+  type Env,
+  type InstanceStore,
+  memoryInstanceStore,
+} from "../../src/services/env.ts";
 import type { Source } from "../../src/sources/types.ts";
 import { T0, testDb } from "./db.ts";
 import { type FakeSource, fakeDeps, fakeSource } from "./fake-source.ts";
@@ -12,6 +17,8 @@ import { type FakeSource, fakeDeps, fakeSource } from "./fake-source.ts";
 export interface OpsWorld {
   db: Database;
   env: Env;
+  /** The config in memory: update it to change owner settings, quotas and budgets. */
+  instance: InstanceStore;
   owner: Caller;
   friend: Caller;
   /** The owner's own Claude. */
@@ -29,9 +36,10 @@ export function opsWorld(opts: { sources?: Source<unknown>[]; now?: string } = {
   const facebook = fakeSource("facebook");
   const sources = opts.sources ?? [facebook, craigslist];
   const deps = fakeDeps(db, [craigslist]);
+  const instance = memoryInstanceStore({});
   const env = createEnv({
     db,
-    instance: memoryInstanceStore({}),
+    instance,
     secrets: {},
     sources,
     contextFor: deps.contextFor,
@@ -46,6 +54,7 @@ export function opsWorld(opts: { sources?: Source<unknown>[]; now?: string } = {
   return {
     db,
     env,
+    instance,
     owner: as(owner, "owner", "user"),
     friend: as(friend, "member", "user"),
     ownerAgent: as(owner, "owner", "agent"),

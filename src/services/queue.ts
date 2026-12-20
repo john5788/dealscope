@@ -6,7 +6,8 @@
 //   - at most 2 runs at once overall, to stay polite
 //   - runs someone is waiting for (UI, Claude) start before scheduled ones; a scheduled run that
 //     someone asks for while it waits moves up and takes their trigger
-// Fairness between users and the shared request budget come with remote access (milestone 11).
+//   - fair across users: within each of those two lanes, runs are taken round-robin by user (the
+//     one served longest ago goes next), so one person's many searches can't starve the others
 import type { RunTrigger } from "../db/repo/runs.ts";
 import type { RunResult } from "./runs.ts";
 
@@ -47,7 +48,26 @@ export function createRunQueue(
   const manual: Entry[] = [];
   const scheduled: Entry[] = [];
   const active = new Map<number, Entry>();
+  const lastServed = new Map<number, number>();
+  let served = 0;
   let idleWaiters: (() => void)[] = [];
+
+  /** The next run in a lane: the oldest one of the user served longest ago. */
+  const takeFair = (lane: Entry[]): Entry | undefined => {
+    let best = -1;
+    let bestServed = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < lane.length; i++) {
+      const s = lastServed.get((lane[i] as Entry).job.userId) ?? -1;
+      if (s < bestServed) {
+        best = i;
+        bestServed = s;
+      }
+    }
+    if (best < 0) return undefined;
+    const [entry] = lane.splice(best, 1);
+    if (entry) lastServed.set(entry.job.userId, ++served);
+    return entry;
+  };
   let closed = false;
 
   const waitingFor = (searchId: number) =>
@@ -63,7 +83,7 @@ export function createRunQueue(
 
   const pump = () => {
     while (!closed && active.size < concurrency) {
-      const next = manual.shift() ?? scheduled.shift();
+      const next = takeFair(manual) ?? takeFair(scheduled);
       if (!next) break;
       active.set(next.job.searchId, next);
       execute(next.job)

@@ -8,9 +8,11 @@ import {
   applyInstancePatch,
   DEFAULT_FACEBOOK_DOC_ID,
   DEFAULT_PORT,
+  exposure,
   type InstanceConfig,
   InstanceConfigSchema,
   type InstancePatch,
+  isLoopbackHost,
 } from "./domain/instance-config.ts";
 import type { Home } from "./home.ts";
 import { ServiceError } from "./services/service-error.ts";
@@ -60,11 +62,14 @@ function envOverrides(env: Record<string, string | undefined>): Record<string, u
       throw new ConfigError(`DEALSCOPE_PORT is not a number: ${env.DEALSCOPE_PORT}`);
     server.port = port;
   }
-  if (env.DEALSCOPE_TRUSTED_HOSTS) {
-    server.trusted_hosts = env.DEALSCOPE_TRUSTED_HOSTS.split(",")
+  const list = (v: string) =>
+    v
+      .split(",")
       .map((h) => h.trim())
       .filter(Boolean);
-  }
+  if (env.DEALSCOPE_TRUSTED_HOSTS) server.trusted_hosts = list(env.DEALSCOPE_TRUSTED_HOSTS);
+  if (env.DEALSCOPE_TRUSTED_PROXIES) server.trusted_proxies = list(env.DEALSCOPE_TRUSTED_PROXIES);
+  if (env.DEALSCOPE_PUBLIC_URL) server.public_url = env.DEALSCOPE_PUBLIC_URL;
   return server;
 }
 
@@ -108,22 +113,21 @@ export function loadConfig(
   return buildConfig(toml, { ...dotenv, ...processEnv });
 }
 
-/** 127.0.0.0/8, ::1 and localhost. */
-export function isLoopbackHost(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
-  if (h === "localhost" || h === "::1") return true;
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
-}
+export { isLoopbackHost };
 
 /**
- * Secure by default (design §2.12, §4.2): listening on a non-loopback address requires sign-in.
- * Sign-in arrives in milestone 11, so until then any non-loopback address is refused.
+ * Secure by default (design §2.12, §4.1, §4.2): an instance reachable from other machines requires
+ * sign-in, which is set up once the owner has a password.
  */
 export function assertSafeListenAddress(instance: InstanceConfig, signInConfigured: boolean): void {
-  if (isLoopbackHost(instance.server.host) || signInConfigured) return;
+  const why = exposure(instance.server);
+  if (!why || signInConfigured) return;
   throw new ConfigError(
-    `refusing to listen on ${instance.server.host}: a non-loopback address requires sign-in, ` +
-      'which is not set up. Use host = "127.0.0.1" or set up sign-in first.',
+    `refusing to start: ${why}, which requires sign-in, and sign-in is not set up yet. ` +
+      'Start once with the default local settings (host = "127.0.0.1", no trusted_proxies, ' +
+      "no other trusted_hosts or public_url), open Dealscope on this computer (on a server, through " +
+      "an SSH tunnel: ssh -L 8780:127.0.0.1:8780 you@server), set your password on the Account " +
+      "page, then put these settings back and restart.",
   );
 }
 

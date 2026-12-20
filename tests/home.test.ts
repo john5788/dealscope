@@ -113,7 +113,8 @@ describe("no writes outside the home folder", () => {
     }
     // SQLite's -wal/-shm files may remain if the process is stopped abruptly (Windows has no
     // SIGTERM); they're inside the home, which is all that matters here.
-    const expected = /^(config\.toml|logs\/dealscope\.log|data\/dealscope\.db(-wal|-shm)?)$/;
+    const expected =
+      /^(config\.toml|logs\/dealscope\.log|data\/dealscope\.db(-wal|-shm)?|data\/backups\/dealscope-\d{4}-\d{2}-\d{2}\.db)$/;
     expect(files.filter((f) => !expected.test(f))).toEqual([]);
     expect(r.health).toMatchObject({ status: "ok" });
   }, 30_000);

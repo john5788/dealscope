@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { activityFor, markActivityUndone, undoable } from "../services/activity.ts";
 import { ServiceError } from "../services/errors.ts";
+import { ACCOUNT_OPS } from "./account.ts";
 import { ADMIN_OPS } from "./admin.ts";
 import { AGENT_OPS } from "./agent.ts";
 import { CATALOG_OPS } from "./catalog.ts";
@@ -102,6 +103,7 @@ export const OPS: readonly OpDef<never, unknown>[] = [
   ...AGENT_OPS,
   listActivityOp,
   undoOp,
+  ...ACCOUNT_OPS,
   ...ADMIN_OPS,
 ] as unknown as OpDef<never, unknown>[];
 
@@ -118,6 +120,7 @@ type Declared =
   | (typeof AGENT_OPS)[number]
   | typeof listActivityOp
   | typeof undoOp
+  | (typeof ACCOUNT_OPS)[number]
   | (typeof ADMIN_OPS)[number];
 
 /** Every operation's name; the web UI's client is typed by these (type-only, design §4). */
@@ -135,9 +138,10 @@ export function getOp(name: string): OpDef<never, unknown> | undefined {
 }
 
 /**
- * Operations reachable only over REST, by design (design §9): the image proxy and static files
- * aren't operations at all; sign-in, accepting an invite, changing a password and creating a
- * token (milestone 11) stay with the person.
+ * Operations reachable only over REST, by design (design §9). None so far: the image proxy and
+ * static files aren't operations, and the security steps that stay with the person (signing in
+ * and out, accepting an invite or a reset link, changing a password, creating a token, OAuth
+ * consent) are routes of their own under /auth and /oauth (auth/http.ts), not operations.
  */
 export const REST_ONLY: readonly string[] = [];
 

@@ -102,7 +102,12 @@ export interface SourceContext {
   env: SourceEnv;
 }
 
-export { SourceBlocked, SourceError, SourceNotConfigured } from "./errors.ts";
+export {
+  SourceBlocked,
+  SourceBudgetExhausted,
+  SourceError,
+  SourceNotConfigured,
+} from "./errors.ts";
 
 export interface Source<S = unknown> {
   name: SourceName;

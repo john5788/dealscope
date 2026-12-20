@@ -3,6 +3,8 @@
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { createApp } from "./app.ts";
+import { signInEnabled } from "./auth/accounts.ts";
+import { createAuthHttp } from "./auth/http.ts";
 import { assertSafeListenAddress, ConfigError, fileInstanceStore, loadConfig } from "./config.ts";
 import { openDatabase } from "./db/connection.ts";
 import { MigrationError, migrate } from "./db/migrate.ts";
@@ -11,10 +13,11 @@ import { Home, resolveHomeLocation } from "./home.ts";
 import { createLogger, rotateLogs } from "./log.ts";
 import { OPS } from "./ops/registry.ts";
 import { createEnv } from "./services/env.ts";
+import { housekeeping } from "./services/housekeeping.ts";
 import { createImageCache } from "./services/images.ts";
 import { createLookupQueue } from "./services/lookups.ts";
 import { createScheduler } from "./services/scheduler.ts";
-import { ensureOwner, localOwner, recoverInterruptedRuns } from "./services/setup.ts";
+import { ensureOwner, recoverInterruptedRuns } from "./services/setup.ts";
 import { COMMIT, COMPILED, SOURCE_URL, VERSION } from "./version.ts";
 
 const USAGE = `Usage: dealscope [--home <folder>]
@@ -59,8 +62,6 @@ function main(argv: string[]): number | undefined {
   try {
     const config = loadConfig(home, process.env);
     const { instance } = config;
-    // Sign-in arrives in milestone 11; until then only loopback addresses are allowed.
-    assertSafeListenAddress(instance, false);
 
     log.info(`dealscope ${VERSION} (${COMMIT}) starting`, {
       home: home.root,
@@ -73,6 +74,13 @@ function main(argv: string[]): number | undefined {
     }
     const { created } = ensureOwner(db);
     if (created) log.info("created the owner account");
+    // Reachable from other machines only with sign-in set up (design §4.1).
+    assertSafeListenAddress(instance, signInEnabled(db));
+    if (!signInEnabled(db)) {
+      log.info(
+        "sign-in isn't set up: on this computer, Dealscope acts as the owner without a password. Set one on the Account page before inviting anyone or opening it to the network.",
+      );
+    }
     const interrupted = recoverInterruptedRuns(db);
     if (interrupted) log.warn("marked interrupted runs as failed", { runs: interrupted });
 
@@ -136,6 +144,19 @@ function main(argv: string[]): number | undefined {
       );
     }
 
+    // Backups and pruning: local, at startup and daily (design §4.3).
+    const tidy = () => {
+      try {
+        const r = housekeeping(db, home.backupsDir, new Date());
+        if (r.backup) log.info("backed up the database", { file: r.backup });
+      } catch (err) {
+        log.warn("daily housekeeping failed", { error: String(err) });
+      }
+    };
+    tidy();
+    setInterval(tidy, 24 * 3600 * 1000).unref();
+
+    const auth = createAuthHttp({ db, config: () => store.get(), log });
     const app = createApp({
       version: VERSION,
       commit: COMMIT,
@@ -145,31 +166,26 @@ function main(argv: string[]): number | undefined {
       api: {
         ops: OPS,
         env,
-        // Sign-in arrives in milestone 11: until then, on loopback, every request is the owner's.
-        caller: () => {
-          const owner = localOwner(db);
-          return owner ? { ...owner, actor: "user", via: "local" } : null;
-        },
+        // A session, a personal access token, or (this computer, before sign-in) the owner.
+        caller: auth.restCaller,
         onError: (err, op) =>
           log.error(`operation ${op} failed`, {
             error: err instanceof Error ? (err.stack ?? err.message) : String(err),
           }),
       },
-      // Claude Code and the desktop app connect here (design §4). Until sign-in, on loopback,
-      // every call is the owner's own Claude.
+      // Claude Code, the desktop app (a personal access token) and claude.ai (OAuth) connect here
+      // (design §4); before sign-in, on this computer, every call is the owner's own Claude.
       mcp: {
         ops: OPS,
         env,
         version: VERSION,
-        caller: () => {
-          const owner = localOwner(db);
-          return owner ? { ...owner, actor: "agent", via: "local" } : null;
-        },
+        caller: auth.mcpCaller,
         onError: (err, op) =>
           log.error(`MCP call ${op} failed`, {
             error: err instanceof Error ? (err.stack ?? err.message) : String(err),
           }),
       },
+      auth,
     });
     const server = Bun.serve({
       hostname: instance.server.host,

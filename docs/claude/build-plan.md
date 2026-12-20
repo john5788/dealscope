@@ -6,7 +6,7 @@ For Claude Code. This is **how to build** Dealscope. **What** Dealscope is, and 
 - **Working notes** go in `docs/claude/`: progress, decisions made while coding, things the next session needs to know. Keep this file's progress list (§2) current.
 - **Changing the design:** if building shows the design is wrong or incomplete, propose the change to the user, then update `docs/design/design.md`. Don't let code and design drift apart.
 
-Status: milestones 1 to 9 done; milestone 10 (scheduler) built. Details in `docs/claude/progress.md`.
+Status: milestones 1 to 10 done; milestone 11 (server deployment, users and remote access) built and waiting for review. Details in `docs/claude/progress.md`.
 
 ## 1. Working rules
 
@@ -36,7 +36,7 @@ Status: milestones 1 to 9 done; milestone 10 (scheduler) built. Details in `docs
 - [x] 8. UI: built 2026-12-19, reviewed
 - [x] 9. MCP and agent: built 2026-12-20, committed
 - [x] 10. Scheduler: built 2026-12-20
-- [ ] 11. Server deployment, users and remote access
+- [x] 11. Server deployment, users and remote access: built 2026-12-20, waiting for review
 - [ ] 12. Open-source readiness and docs
 
 ## 3. Milestones

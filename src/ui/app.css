@@ -284,8 +284,45 @@ legend {
 }
 .signin {
   max-width: 30rem;
-  margin: 15vh auto;
+  margin: 12vh auto;
   text-align: center;
+}
+.signin form,
+.signin .panel {
+  text-align: left;
+}
+.signin .field {
+  margin: 0.6rem 0;
+}
+/* Account pages, the consent screen, links shown once. */
+form.panel,
+section.panel,
+div.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.4rem 0.9rem 0.8rem;
+  margin: 0.9rem 0;
+}
+pre.secret {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: all;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 0.5rem;
+}
+ul.plain {
+  list-style: none;
+  padding: 0;
+}
+ul.plain li {
+  padding: 0.25rem 0;
+}
+.status-disabled {
+  color: var(--warn);
 }
 
 .sidebar {
