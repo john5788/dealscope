@@ -80,6 +80,9 @@ function buildTarget(target: Target, version: string, commit: string): string {
     `__DEALSCOPE_COMMIT__=${JSON.stringify(commit)}`,
     "--define",
     "__DEALSCOPE_COMPILED__=true",
+    // Which archive `dealscope upgrade` fetches: the platform part of the archive's name.
+    "--define",
+    `__DEALSCOPE_TARGET__=${JSON.stringify(target.replace(/^bun-/, ""))}`,
   ]);
   return out;
 }

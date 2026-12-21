@@ -300,7 +300,7 @@ dealscope/                  the home folder
 | `bun-windows-x64` | `dealscope.exe` | Windows 10 and 11 |
 | `bun-darwin-arm64`, `bun-darwin-x64` | `dealscope` | macOS on Apple Silicon and Intel |
 
-- **Packaging:** each release asset contains the executable, `README`, `LICENSE` and `config.example.toml`. Linux and macOS ship as `.tar.gz`, which keeps the executable bit; Windows ships as `.zip`. A `SHA256SUMS` file goes alongside.
+- **Packaging:** each release asset contains the executable, `README`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `config.example.toml`, in a folder named `dealscope-<version>-<platform>`. Linux and macOS ship as `.tar.gz`, which keeps the executable bit; Windows ships as `.zip`. A `SHA256SUMS` file goes alongside.
 - **GitHub Actions:**
   - on every push: `bun run check` and `bun test`
   - on a version tag: build all targets on an Ubuntu runner, then run a **smoke test on real Linux, Windows and macOS runners** (start it with a temporary home, check `GET /health`, stop it, and confirm nothing was written outside the home), then attach the archives to the GitHub release
@@ -309,7 +309,11 @@ dealscope/                  the home folder
   - Windows SmartScreen: "More info", then "Run anyway"
   - macOS Gatekeeper: right-click, then Open
   - Linux: `chmod +x` if the executable bit was lost
-- **Updating:** download the new release and replace the executable. The home folder's `data/`, config and `.env` stay. Migrations run automatically on start, after an automatic database backup. There's no auto-updater.
+- **Updating:** replace the executable, by hand or with `dealscope upgrade`. The home folder's `data/`, config and `.env` stay. Migrations run automatically on start, after an automatic database backup.
+  - **`dealscope upgrade`** runs only when asked; there's no auto-updater, and nothing checks for updates in the background. It asks GitHub for the latest release of the repository the build came from (`repository` in package.json), picks the archive for the build's own platform (the build embeds its target), and checks it against the release's `SHA256SUMS`. It reads `.tar.gz` and `.zip` itself, without `tar` or `unzip`.
+  - The new executable is written to `.dealscope-upgrade/` next to the old one and run once with `--version`; only if it prints the expected version does it replace the old one, by an atomic rename. That works while Dealscope runs, which keeps the old version until it restarts. Windows can't replace a running executable, so the old one is renamed to `dealscope.old.exe` first and removed at the next start. The archive's reference files (README, LICENSE, notices, `config.example.toml`) are refreshed; nothing else in the folder is touched.
+  - `--check` only reports. It never downgrades, since an older version can't open a database a newer one migrated.
+  - **Checksums, not signatures:** the checksum shows the archive is the one the release lists, which is the same trust as downloading it from GitHub by hand. Signing would only add something with a key kept offline and used by hand for each release; a key in GitHub Actions is usable by whoever controls the account.
 
 ## 5. Data model
 
@@ -1222,6 +1226,8 @@ dealscope/
   src/
     main.ts                 # the dealscope executable: --home/--version, config, migrate, serve
     cli/set-password.ts     # `dealscope set-password`: the owner's password from a terminal
+    cli/upgrade.ts          # `dealscope upgrade`: the latest GitHub release, checked, swapped in
+    cli/archive.ts          # reading .tar.gz and .zip release archives
     home.ts  config.ts  log.ts  version.ts
     app.ts                  # Hono app: host check, JSON-only writes, /api, /mcp, /auth, the UI
     db/

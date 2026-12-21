@@ -11,6 +11,8 @@
 #   (set config.toml: trusted_proxies and public_url, see Caddyfile.example or apache.conf.example)
 #   sudo systemctl enable --now dealscope
 #
+# Upgrading: sudo -u dealscope /opt/dealscope/dealscope upgrade && sudo systemctl restart dealscope
+#
 # set-password comes first: Dealscope refuses to start exposed until the owner has a password. Run
 # it as the dealscope user, so the database it creates belongs to that user. It also replaces a
 # forgotten password later, with Dealscope running or not.

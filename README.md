@@ -4,7 +4,7 @@ Dealscope collects search results from used marketplaces (Facebook Marketplace, 
 
 It's self-hosted and open source, for one person or a small invite-only group: you, plus a few friends. It runs on your own computer or on your own server. No telemetry, no public sign-up.
 
-> **Status:** 1.1.0. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
+> **Status:** 1.2.0. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
 
 **Contents:** [Running it](#running-it) · [First run](#first-run) · [Connecting Claude](#connecting-claude) · [Running it on a server](#running-it-on-a-server) · [Friends](#friends) · [Sources and their limits](#sources-and-their-limits) · [eBay setup](#ebay-setup) · [Configuration](#configuration) · [Development](#development) · [License](#license)
 
@@ -22,7 +22,12 @@ The executables aren't signed yet, so the first start needs one extra step:
 
 Each archive includes the license (`LICENSE`), the licenses of the software bundled in the executable (`THIRD-PARTY-NOTICES.txt`) and a commented `config.example.toml`.
 
-**Upgrading:** stop Dealscope, replace the executable with the new one, and start it. It backs up the database before changing its layout (`data/backups/pre-migrate-*.db`).
+**Upgrading:** run `./dealscope upgrade`, then restart Dealscope.
+
+- It downloads the latest release for your platform from GitHub, checks it against the release's `SHA256SUMS`, makes sure it runs, and only then replaces the executable. Your settings and data aren't touched, and it's fine to run while Dealscope is running: the new version takes over at the restart.
+- `./dealscope upgrade --check` only says whether there's a newer version. Nothing checks for updates unless you run one of these.
+- By hand instead: stop Dealscope, unpack the new archive over the folder (`tar -xzf dealscope-<version>-<platform>.tar.gz --strip-components=1`; the archive holds no settings or data), and start it.
+- Either way, Dealscope backs up the database before changing its layout (`data/backups/pre-migrate-*.db`). Keep the folder's name free of the version number: it's the home, and the next version lives there too.
 
 ## First run
 

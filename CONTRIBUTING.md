@@ -45,7 +45,7 @@ bun run dev        # the server with file watching, at http://127.0.0.1:8780
 ```
 src/
   main.ts       the executable: home folder, config, migrations, starting the server
-  cli/          commands of the executable (set-password)
+  cli/          commands of the executable (set-password, upgrade)
   domain/       pure logic, no I/O: normalization, classification, matching, ranking, estimates
   sources/      one file per marketplace, plus the shared HTTP client (pacing, retries, blocks)
   catalog/      mining the product catalog from eBay samples

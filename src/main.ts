@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The dealscope executable: parse --home / --version, then start the daemon (design §4), or run
-// a command (set-password).
+// a command (set-password, upgrade).
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { createApp } from "./app.ts";
 import { signInEnabled } from "./auth/accounts.ts";
 import { createAuthHttp } from "./auth/http.ts";
 import { processTerminal, setPasswordCommand } from "./cli/set-password.ts";
+import { removeReplacedExecutable, upgradeCommand } from "./cli/upgrade.ts";
 import {
   allowedHosts,
   assertSafeListenAddress,
@@ -27,10 +28,11 @@ import { createImageCache } from "./services/images.ts";
 import { createLookupQueue } from "./services/lookups.ts";
 import { createScheduler } from "./services/scheduler.ts";
 import { ensureOwner, recoverInterruptedRuns } from "./services/setup.ts";
-import { COMMIT, COMPILED, SOURCE_URL, VERSION } from "./version.ts";
+import { COMMIT, COMPILED, REPOSITORY, SOURCE_URL, TARGET, VERSION } from "./version.ts";
 
 const USAGE = `Usage: dealscope [--home <folder>]
        dealscope set-password [--username <name>] [--home <folder>]
+       dealscope upgrade [--check] [--home <folder>]
 
 Starts Dealscope. Everything it writes stays in its home folder: the folder the
 executable is in, unless --home or DEALSCOPE_HOME says otherwise.
@@ -40,14 +42,19 @@ Commands:
                      before opening Dealscope to the network, or to get back in
                      after forgetting it. Dealscope may be running or not.
                      Piped input: the first line is the password.
+  upgrade            Replace this executable with the latest release from
+                     GitHub, checked against its SHA256SUMS. Your settings and
+                     data aren't touched; restart Dealscope afterwards.
+                     Nothing checks for updates unless you run this.
 
 Options:
   --home <folder>    Use this folder as the Dealscope home
   --username <name>  With set-password: also change the owner's username
+  --check            With upgrade: only say whether there's a newer version
   --version          Print the version and git commit
   --help             Show this help`;
 
-const COMMANDS = new Set(["set-password"]);
+const COMMANDS = new Set(["set-password", "upgrade"]);
 
 async function main(argv: string[]): Promise<number | undefined> {
   let args: ReturnType<typeof parse>["values"];
@@ -61,6 +68,7 @@ async function main(argv: string[]): Promise<number | undefined> {
       throw new Error(`unknown command ${command}`);
     if (args.username !== undefined && command !== "set-password")
       throw new Error("--username goes with set-password");
+    if (args.check && command !== "upgrade") throw new Error("--check goes with upgrade");
   } catch (err) {
     console.error(`dealscope: ${(err as Error).message}\n\n${USAGE}`);
     return 2;
@@ -84,7 +92,9 @@ async function main(argv: string[]): Promise<number | undefined> {
   const home = new Home(location.root);
   home.ensureLayout();
   if (command === "set-password") return setPassword(home, args.username);
+  if (command === "upgrade") return upgrade(home, !!args.check);
   rotateLogs(home.logsDir);
+  if (COMPILED) removeReplacedExecutable(process.execPath);
   const log = createLogger({ logsDir: home.logsDir });
 
   try {
@@ -279,12 +289,46 @@ async function setPassword(home: Home, username: string | undefined): Promise<nu
   }
 }
 
+/** `dealscope upgrade`: the latest GitHub release, for this build's own platform. */
+async function upgrade(home: Home, check: boolean): Promise<number> {
+  const log = createLogger({ logsDir: home.logsDir, stdout: false });
+  const code = await upgradeCommand(
+    {
+      version: VERSION,
+      target: COMPILED ? TARGET : null,
+      repository: REPOSITORY,
+      execPath: process.execPath,
+      fetch: (url, init) => fetch(url, init),
+      probe: (exe) => {
+        try {
+          const p = Bun.spawnSync([exe, "--version"], {
+            stdout: "pipe",
+            stderr: "pipe",
+            timeout: 30_000,
+          });
+          return p.exitCode === 0 ? p.stdout.toString() : null;
+        } catch {
+          return null;
+        }
+      },
+      say: (line) => {
+        console.log(line);
+        if (line.startsWith("Upgraded to")) log.info(`upgrade: ${line}`, { from: VERSION });
+      },
+      error: (line) => console.error(line),
+    },
+    { check },
+  );
+  return code;
+}
+
 function parse(argv: string[]) {
   return parseArgs({
     args: argv,
     options: {
       home: { type: "string" },
       username: { type: "string" },
+      check: { type: "boolean" },
       version: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },

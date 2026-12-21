@@ -477,5 +477,19 @@ Covered by:
 - **No browser setup link** (a one-time token printed at startup): it would put a setup page on the internet until used, and isn't easier than typing into the terminal you're already in.
 - **Run it as the service user** (`sudo -u dealscope …`), so the database it creates isn't owned by root. Documented in the README and `dealscope.service`; the command doesn't try to detect it.
 
+## 1.2.0: upgrade (2026-12-20)
+
+**State:** built, waiting for review. `bun run check` passes; `bun test` 685 pass, 6 skip, 0 fail. Tried end to end against the real GitHub releases: a compiled executable claiming 1.0.0 upgraded itself to the published 1.1.0 (checksum, swap, reference files, `config.toml` untouched, logged), also while it was serving (kept answering as 1.0.0 until stopped).
+
+### What exists
+- **`dealscope upgrade [--check]`** (`src/cli/upgrade.ts`): GitHub's latest release for `repository` in package.json → the archive for `TARGET` → `SHA256SUMS` check → extract (`src/cli/archive.ts`: tar.gz with ustar prefix, GNU `L` long names and pax paths; zip stored or deflated; no external tools) → the new executable in `.dealscope-upgrade/` next to the old, run once with `--version` (must print the new version) → atomic rename over the old; reference files refreshed. Windows renames the running executable to `dealscope.old.exe`, removed at the next start or upgrade. Refuses under `bun run`, never downgrades.
+- **`TARGET`** (`src/version.ts`): the build embeds its platform (`__DEALSCOPE_TARGET__`, the archive name's platform part).
+
+### Decisions
+- **Explicit command only.** Design §4.6 said "no auto-updater"; this keeps that: nothing checks in the background. User-Agent is `dealscope/<version>`.
+- **Checksums, not signatures** (design §4.6): same trust as downloading from GitHub by hand; a CI-held signing key adds nothing against an account takeover, and an offline key means a manual step every release.
+- **Writes next to the executable**, not in the home, when they differ (`--home` elsewhere): the rename must stay on one filesystem, and the executable's folder is the install.
+- 1.1.0 → 1.2.0 is a manual upgrade (1.1.0 has no command); the release notes say so.
+
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.
