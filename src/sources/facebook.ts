@@ -30,18 +30,12 @@ const HEADERS = {
 const MAX_COUNT = 24;
 const NO_UPPER_BOUND = 214748364700; // cents; effectively no cap
 
-const CONDITIONS = ["new", "used_like_new", "used_good", "used_fair"] as const;
-
 export const facebookSettings = z
   .object({
     localOnly: z
       .boolean()
       .default(true)
       .meta({ label: "Local pickup only (leave off to include shipped items)", applies: "site" }),
-    condition: z
-      .array(z.enum(CONDITIONS))
-      .default([])
-      .meta({ label: "Condition", applies: "site", verified: false }),
     listedWithinDays: z
       .union([z.literal(1), z.literal(7), z.literal(30), z.null()])
       .default(null)
@@ -117,15 +111,9 @@ async function fetchToken(text: string, ctx: SourceContext): Promise<Cursor> {
 }
 
 function conditionParam(q: SourceQuery<FacebookSettings>): string | null {
-  const list =
-    q.settings.condition.length > 0
-      ? q.settings.condition
-      : q.condition === "new"
-        ? ["new"]
-        : q.condition === "used"
-          ? ["used_like_new", "used_good", "used_fair"]
-          : [];
-  return list.length ? list.join(",") : null;
+  if (q.condition === "new") return "new";
+  if (q.condition === "used") return "used_good,used_fair";
+  return null;
 }
 
 export function searchForm(

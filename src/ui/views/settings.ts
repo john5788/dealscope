@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Settings (design §13): home city or ZIP (with suggestions) and radius, the default schedule, and
-// your defaults per source: on/off, a location and radius, and the source's own options.
+// your defaults per source: enabled/disabled, pages, and the source's own options.
 import type { OpInput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { fill, h } from "../dom.ts";

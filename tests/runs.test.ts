@@ -199,14 +199,8 @@ describe("paging, dedupe and filters", () => {
 
 describe("settings", () => {
   test("home, the user's per-source defaults and the search's overrides are merged and recorded", async () => {
-    setUserSourceLayer(db, me, "facebook", { radiusMiles: 10, options: { flavor: "spicy" } }, T0);
-    setUserSourceLayer(
-      db,
-      friend,
-      "facebook",
-      { radiusMiles: 99, options: { flavor: "friend" } },
-      T0,
-    );
+    setUserSourceLayer(db, me, "facebook", { maxPages: 2, options: { flavor: "spicy" } }, T0);
+    setUserSourceLayer(db, friend, "facebook", { maxPages: 1, options: { flavor: "friend" } }, T0);
     const s = newSearch(me, "garmin fenix", {
       condition: "used",
       sources: { facebook: { options: { tags: ["x"] } } },
@@ -214,7 +208,7 @@ describe("settings", () => {
     const r = await run(s);
     expect(fb.queries[0]).toMatchObject({
       condition: "used",
-      location: { label: AUSTIN.label, radiusMiles: 10 },
+      location: { label: AUSTIN.label, radiusMiles: 30 },
       settings: { flavor: "spicy", tags: ["x"] },
     });
     expect(cl.queries[0]).toMatchObject({
@@ -223,9 +217,9 @@ describe("settings", () => {
     });
     expect(r.sources[0]?.settings).toEqual({
       location: AUSTIN.label,
-      radiusMiles: 10,
+      radiusMiles: 30,
       condition: "used",
-      maxPages: 3,
+      maxPages: 2,
       options: { flavor: "spicy", tags: ["x"] },
     });
   });

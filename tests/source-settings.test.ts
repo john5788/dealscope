@@ -36,7 +36,7 @@ describe("mergeSourceSettings", () => {
     const e = fb();
     expect(e.enabled).toBe(true);
     expect(e.location).toEqual({ ...AUSTIN, radiusMiles: 30 });
-    expect(e.options).toEqual({ localOnly: true, condition: [], listedWithinDays: null });
+    expect(e.options).toEqual({ localOnly: true, listedWithinDays: null });
     expect(e).toMatchObject({ condition: "any", maxPages: 3, notes: [] });
     expect(e.priceMin).toBeUndefined();
   });
@@ -47,24 +47,28 @@ describe("mergeSourceSettings", () => {
     expect(fb({ homeRadiusMiles: null }).location?.radiusMiles).toBe(DEFAULT_RADIUS_MILES);
   });
 
-  test("user defaults beat home; a search override beats both", () => {
-    const user = {
-      place: DENVER,
-      radiusMiles: 10,
-      options: { localOnly: false, listedWithinDays: 7 },
-      condition: "used" as const,
-    };
+  test("user defaults set options; a search override beats them and can move the location", () => {
+    const user = { options: { localOnly: false, listedWithinDays: 7 } };
     const withUser = fb({ user });
-    expect(withUser.location).toEqual({ ...DENVER, radiusMiles: 10 });
+    expect(withUser.location).toEqual({ ...AUSTIN, radiusMiles: 30 });
     expect(withUser.options).toMatchObject({ localOnly: false, listedWithinDays: 7 });
-    expect(withUser.condition).toBe("used");
     const both = fb({
       user,
-      override: { radiusMiles: 50, options: { listedWithinDays: 1 }, priceMax: 600 },
+      override: {
+        place: DENVER,
+        radiusMiles: 50,
+        options: { listedWithinDays: 1 },
+        priceMax: 600,
+      },
     });
     expect(both.location).toEqual({ ...DENVER, radiusMiles: 50 });
     expect(both.options).toMatchObject({ localOnly: false, listedWithinDays: 1 }); // options merge key by key
     expect(both.priceMax).toBe(600);
+  });
+
+  test("the search's condition applies to every source, defaulting to any", () => {
+    expect(fb({ condition: "used" }).condition).toBe("used");
+    expect(fb().condition).toBe("any");
   });
 
   test("an override can clear the location back to none", () => {
@@ -91,8 +95,8 @@ describe("mergeSourceSettings", () => {
   });
 
   test("radius is kept within 1 to 500 miles", () => {
-    expect(fb({ user: { radiusMiles: 0 } }).location?.radiusMiles).toBe(1);
-    expect(fb({ user: { radiusMiles: 9000 } }).location?.radiusMiles).toBe(500);
+    expect(fb({ homeRadiusMiles: 0 }).location?.radiusMiles).toBe(1);
+    expect(fb({ homeRadiusMiles: 9000 }).location?.radiusMiles).toBe(500);
   });
 
   test("unknown or invalid options are rejected", () => {
@@ -115,7 +119,7 @@ describe("mergeSourceSettings", () => {
 });
 
 describe("stored layers (design §6.3)", () => {
-  test("a search's price range and condition apply to every source; its per-source layer wins", () => {
+  test("a search's price range applies to every source; its per-source layer wins", () => {
     const params = SearchParamsSchema.parse({
       priceMin: 100,
       condition: "used",
@@ -123,18 +127,18 @@ describe("stored layers (design §6.3)", () => {
     });
     expect(overrideFor(params, "facebook")).toEqual({
       priceMin: 150,
-      condition: "used",
       options: { localOnly: false },
     });
-    expect(overrideFor(params, "ebay")).toEqual({ priceMin: 100, condition: "used" });
+    expect(overrideFor(params, "ebay")).toEqual({ priceMin: 100 });
     expect(overrideFor(SearchParamsSchema.parse({}), "ebay")).toEqual({});
   });
 
   test("unknown keys and bad values are refused", () => {
     expect(() => SearchParamsSchema.parse({ radius: 5 })).toThrow();
     expect(() => SearchParamsSchema.parse({ priceMin: -1 })).toThrow();
-    expect(() => SourceLayerSchema.parse({ condition: "mint" })).toThrow();
+    expect(() => SourceLayerSchema.parse({ condition: "used" })).toThrow();
     expect(() => UserSourceLayerSchema.parse({ enabled: true })).toThrow();
+    expect(() => UserSourceLayerSchema.parse({ radiusMiles: 5 })).toThrow();
   });
 
   test("a stored place must be a resolved place, never bare coordinates", () => {

@@ -61,7 +61,6 @@ describe("settings and configuration", () => {
   test("defaults: local pickup only, any condition, any age", () => {
     expect(facebook.settings.parse({})).toEqual({
       localOnly: true,
-      condition: [],
       listedWithinDays: null,
     });
   });
@@ -112,28 +111,26 @@ describe("request", () => {
     expect(p.commerce_search_and_rp_ctime_days).toBeNull();
   });
 
-  test("options: shipped items, condition, listed within", async () => {
+  test("options: shipped items, listed within", async () => {
     const { http, requests } = fakeHttp(routes());
-    await facebook.search(
-      query(
-        {},
-        { localOnly: false, condition: ["used_like_new", "used_good"], listedWithinDays: 7 },
-      ),
-      ctx(http),
-    );
+    await facebook.search(query({}, { localOnly: false, listedWithinDays: 7 }), ctx(http));
     const p = graphqlVariables(requests[1]).variables.params.browse_request_params;
     expect(p.commerce_enable_shipping).toBe(true);
-    expect(p.commerce_search_and_rp_condition).toBe("used_like_new,used_good");
     expect(p.commerce_search_and_rp_ctime_days).toBe("7");
   });
 
-  test("the coarse condition filter maps when no specific condition is set", async () => {
-    const { http, requests } = fakeHttp(routes());
-    await facebook.search(query({ condition: "used" }), ctx(http));
-    expect(
-      graphqlVariables(requests[1]).variables.params.browse_request_params
-        .commerce_search_and_rp_condition,
-    ).toBe("used_like_new,used_good,used_fair");
+  test("the search's condition maps: new is new, used is good or fair", async () => {
+    for (const [condition, expected] of [
+      ["new", "new"],
+      ["used", "used_good,used_fair"],
+    ] as const) {
+      const { http, requests } = fakeHttp(routes());
+      await facebook.search(query({ condition }), ctx(http));
+      expect(
+        graphqlVariables(requests[1]).variables.params.browse_request_params
+          .commerce_search_and_rp_condition,
+      ).toBe(expected);
+    }
   });
 
   test("the token is also found in a script call; the next page reuses it", async () => {

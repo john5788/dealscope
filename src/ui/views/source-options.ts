@@ -235,7 +235,7 @@ function optionsForm(ctx: Ctx, src: SourceInfo, values: Record<string, unknown>)
 // ------------------------------------------------------------------------------- one source layer
 
 /**
- * One source's layer: on/off, a location and radius other than home, condition, pages, and its
+ * One source's layer: enabled/disabled, (for a search only) a location and radius other than home, pages, and its
  * own options. Left blank, each falls through to the layer below (your defaults, then the owner's).
  */
 export function layerEditor(
@@ -253,15 +253,11 @@ export function layerEditor(
     h(
       "option",
       { value: "true", selected: mode === "defaults" ? l.enabled !== false : l.enabled === true },
-      "On",
+      "Enabled",
     ),
-    h("option", { value: "false", selected: l.enabled === false }, "Off"),
+    h("option", { value: "false", selected: l.enabled === false }, "Disabled"),
   );
-  const place = placeInput(
-    ctx,
-    l.place?.label ?? "",
-    mode === "defaults" ? "Home" : "My default location",
-  );
+  const place = placeInput(ctx, l.place?.label ?? "", "My default location");
   const radius = h("input", {
     type: "number",
     min: "1",
@@ -269,12 +265,6 @@ export function layerEditor(
     value: l.radiusMiles === undefined ? "" : String(l.radiusMiles),
     placeholder: "default",
   });
-  const condition = h(
-    "select",
-    null,
-    h("option", { value: "", selected: l.condition === undefined }, "Default"),
-    ["any", "used", "new"].map((c) => h("option", { value: c, selected: l.condition === c }, c)),
-  );
   const pages = h("input", {
     type: "number",
     min: "1",
@@ -292,10 +282,11 @@ export function layerEditor(
       h(
         "div",
         { class: "options-grid" },
-        h("label", { class: "field" }, h("span", null, "Search it"), enabled),
-        h("label", { class: "field" }, h("span", null, "Location"), place.el),
-        h("label", { class: "field" }, h("span", null, "Radius (miles)"), radius),
-        h("label", { class: "field" }, h("span", null, "Condition"), condition),
+        h("label", { class: "field" }, h("span", null, "Source"), enabled),
+        mode === "override" && [
+          h("label", { class: "field" }, h("span", null, "Location"), place.el),
+          h("label", { class: "field" }, h("span", null, "Radius (miles)"), radius),
+        ],
         h("label", { class: "field" }, h("span", null, "Pages per run"), pages),
       ),
       options.el,
@@ -303,11 +294,12 @@ export function layerEditor(
     async read(): Promise<SourceLayer> {
       const out: SourceLayer = {};
       if (enabled.value !== "") out.enabled = enabled.value === "true";
-      const p = await place.place();
-      if (p !== undefined) out.place = p;
-      else if (l.place) out.place = l.place;
-      if (radius.value.trim()) out.radiusMiles = Number(radius.value);
-      if (condition.value) out.condition = condition.value as "any" | "new" | "used";
+      if (mode === "override") {
+        const p = await place.place();
+        if (p !== undefined) out.place = p;
+        else if (l.place) out.place = l.place;
+        if (radius.value.trim()) out.radiusMiles = Number(radius.value);
+      }
       if (pages.value.trim()) out.maxPages = Number(pages.value);
       const o = options.read();
       if (o) out.options = o;

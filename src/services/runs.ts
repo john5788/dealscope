@@ -165,6 +165,7 @@ export function effectiveFor(
     home: user.home,
     homeRadiusMiles: user.radiusMiles,
     user: userLayer,
+    condition: params.condition,
     override: overrideFor(params, source.name),
     parseOptions: (raw) => source.settings.parse(raw),
     ...(owner.limitOptions ? { limitOptions: owner.limitOptions } : {}),

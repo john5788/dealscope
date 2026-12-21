@@ -39,7 +39,6 @@ export const SourceLayerSchema = z
     radiusMiles: z.number().positive().optional(),
     priceMin: price.optional(),
     priceMax: price.optional(),
-    condition: z.enum(CONDITION_FILTERS).optional(),
     maxPages: z.number().int().min(1).optional(),
     /** The source's own options, merged key by key; the source's schema validates them. */
     options: z.record(z.string(), z.unknown()).optional(),
@@ -47,8 +46,15 @@ export const SourceLayerSchema = z
   .strict();
 export type SourceLayer = z.infer<typeof SourceLayerSchema>;
 
-/** user_source_settings.settings_json: a layer whose on/off lives in its own column. */
-export const UserSourceLayerSchema = SourceLayerSchema.omit({ enabled: true });
+/**
+ * user_source_settings.settings_json: a layer whose enabled flag lives in its own column. Your
+ * location and radius are your home settings for every source, so a source's defaults have none.
+ */
+export const UserSourceLayerSchema = SourceLayerSchema.omit({
+  enabled: true,
+  place: true,
+  radiusMiles: true,
+});
 
 /**
  * searches.params_json and wants.params_json: a price range and condition for every source, plus
@@ -69,7 +75,6 @@ export function overrideFor(params: SearchParams, source: string): SourceLayer {
   const shared: SourceLayer = {};
   if (params.priceMin !== undefined) shared.priceMin = params.priceMin;
   if (params.priceMax !== undefined) shared.priceMax = params.priceMax;
-  if (params.condition !== undefined) shared.condition = params.condition;
   return { ...shared, ...(params.sources?.[source] ?? {}) };
 }
 
@@ -77,7 +82,9 @@ export interface MergeInput<S> {
   owner: { enabled: boolean; maxPages: number };
   home: Place | null;
   homeRadiusMiles: number | null;
-  user?: SourceLayer | undefined;
+  user?: Omit<SourceLayer, "place" | "radiusMiles"> | undefined;
+  /** The search's condition filter, for every source; sources have no condition of their own. */
+  condition?: ConditionFilter | undefined;
   override?: SourceLayer | undefined;
   /** The source's settings schema parse: fills defaults, rejects unknown or invalid options. */
   parseOptions: (raw: Record<string, unknown>) => S;
@@ -114,14 +121,8 @@ export function mergeSourceSettings<S>(input: MergeInput<S>): EffectiveSourceSet
   if (!owner.enabled) notes.push("turned off by the owner");
   const enabled = owner.enabled && wanted;
 
-  const place =
-    override?.place !== undefined
-      ? override.place
-      : user?.place !== undefined
-        ? user.place
-        : input.home;
-  const requested =
-    pick("radiusMiles", override, user) ?? input.homeRadiusMiles ?? DEFAULT_RADIUS_MILES;
+  const place = override?.place !== undefined ? override.place : input.home;
+  const requested = override?.radiusMiles ?? input.homeRadiusMiles ?? DEFAULT_RADIUS_MILES;
   const radiusMiles = Math.min(MAX_RADIUS, Math.max(MIN_RADIUS, requested));
   const location = place ? { ...place, radiusMiles } : null;
 
@@ -139,7 +140,7 @@ export function mergeSourceSettings<S>(input: MergeInput<S>): EffectiveSourceSet
   const out: EffectiveSourceSettings<S> = {
     enabled,
     location,
-    condition: pick("condition", override, user) ?? "any",
+    condition: input.condition ?? "any",
     maxPages,
     options,
     notes,

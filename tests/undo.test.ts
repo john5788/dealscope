@@ -204,7 +204,7 @@ describe("undo", () => {
     await w.call("update_settings", w.owner, {
       home: "78701",
       radiusMiles: 40,
-      sources: { facebook: { radiusMiles: 10 } },
+      sources: { facebook: { maxPages: 2 } },
     });
     const s = await w.call<{ home: { zip: string } | null; radiusMiles: number }>(
       "get_settings",
