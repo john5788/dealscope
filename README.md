@@ -4,7 +4,7 @@ Dealscope collects search results from used marketplaces (Facebook Marketplace, 
 
 It's self-hosted and open source, for one person or a small invite-only group: you, plus a few friends. It runs on your own computer or on your own server. No telemetry, no public sign-up.
 
-> **Status:** early development, no releases yet. The design is in [docs/design/design.md](docs/design/design.md).
+> **Status:** 1.0.0. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
 
 **Contents:** [Running it](#running-it) · [First run](#first-run) · [Connecting Claude](#connecting-claude) · [Running it on a server](#running-it-on-a-server) · [Friends](#friends) · [Sources and their limits](#sources-and-their-limits) · [eBay setup](#ebay-setup) · [Configuration](#configuration) · [Development](#development) · [License](#license)
 
