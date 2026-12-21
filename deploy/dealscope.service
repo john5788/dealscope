@@ -7,13 +7,13 @@
 #   sudo mkdir -p /opt/dealscope && sudo tar -xzf dealscope-*.tar.gz -C /opt/dealscope --strip-components=1
 #   sudo chown -R dealscope:dealscope /opt/dealscope
 #   sudo cp dealscope.service /etc/systemd/system/ && sudo systemctl daemon-reload
+#   sudo -u dealscope /opt/dealscope/dealscope set-password --home /opt/dealscope
+#   (set config.toml: trusted_proxies and public_url, see Caddyfile.example or apache.conf.example)
 #   sudo systemctl enable --now dealscope
 #
-# First start: Dealscope refuses to start exposed until sign-in is set up. Start it with the
-# default config.toml (host 127.0.0.1, no trusted_proxies, no public_url), open
-#   ssh -L 8780:127.0.0.1:8780 you@your-server
-# and visit http://127.0.0.1:8780 on your own computer, set your password on the Account page,
-# then set trusted_hosts, trusted_proxies and public_url (see Caddyfile.example) and restart.
+# set-password comes first: Dealscope refuses to start exposed until the owner has a password. Run
+# it as the dealscope user, so the database it creates belongs to that user. It also replaces a
+# forgotten password later, with Dealscope running or not.
 
 [Unit]
 Description=Dealscope

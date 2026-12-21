@@ -137,7 +137,7 @@ describe("listen address safety (design §4.2)", () => {
       { DEALSCOPE_PUBLIC_URL: "https://deals.example.com" },
     ]) {
       const { instance } = buildConfig(undefined, env);
-      expect(() => assertSafeListenAddress(instance, false)).toThrow(/SSH tunnel/);
+      expect(() => assertSafeListenAddress(instance, false)).toThrow(/dealscope set-password/);
       expect(() => assertSafeListenAddress(instance, true)).not.toThrow();
     }
   });

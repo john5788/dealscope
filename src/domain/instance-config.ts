@@ -37,6 +37,19 @@ export function isLoopbackHost(host: string): boolean {
 }
 
 /**
+ * The host names the web UI and /mcp answer to (design §4.2): trusted_hosts, plus public_url's own
+ * host name, so a server's address needn't be written down twice.
+ */
+export function allowedHosts(server: InstanceConfig["server"]): string[] {
+  const hosts = [...server.trusted_hosts];
+  if (server.public_url) {
+    const own = new URL(server.public_url).hostname.toLowerCase();
+    if (!hosts.includes(own)) hosts.push(own);
+  }
+  return hosts;
+}
+
+/**
  * Why the instance is reachable from other machines (design §4.1), or null: a non-loopback listen
  * address, a reverse proxy, a non-loopback host name, or a public URL. Then sign-in is required.
  */

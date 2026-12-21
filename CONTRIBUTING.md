@@ -45,6 +45,7 @@ bun run dev        # the server with file watching, at http://127.0.0.1:8780
 ```
 src/
   main.ts       the executable: home folder, config, migrations, starting the server
+  cli/          commands of the executable (set-password)
   domain/       pure logic, no I/O: normalization, classification, matching, ranking, estimates
   sources/      one file per marketplace, plus the shared HTTP client (pacing, retries, blocks)
   catalog/      mining the product catalog from eBay samples
@@ -56,7 +57,7 @@ src/
   ui/           the web UI (plain TypeScript, no framework), talking to /api only
 tests/          mirrors src/; fixtures/ holds sanitized and synthetic responses
 docs/design/    the design
-deploy/         example systemd unit and Caddy config
+deploy/         example systemd unit, Caddy and Apache configs
 ```
 
 Dependencies point one way: `domain` ← `sources`, `db` ← `services`, `catalog`, `auth` ← `ops` ← `api`, `mcp`. The UI reaches the server only over HTTP. dependency-cruiser enforces this (`.dependency-cruiser.cjs`), and `bun run check` fails on a wrong import.

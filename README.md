@@ -4,7 +4,7 @@ Dealscope collects search results from used marketplaces (Facebook Marketplace, 
 
 It's self-hosted and open source, for one person or a small invite-only group: you, plus a few friends. It runs on your own computer or on your own server. No telemetry, no public sign-up.
 
-> **Status:** 1.0.0. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
+> **Status:** 1.1.0. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
 
 **Contents:** [Running it](#running-it) · [First run](#first-run) · [Connecting Claude](#connecting-claude) · [Running it on a server](#running-it-on-a-server) · [Friends](#friends) · [Sources and their limits](#sources-and-their-limits) · [eBay setup](#ebay-setup) · [Configuration](#configuration) · [Development](#development) · [License](#license)
 
@@ -12,7 +12,7 @@ It's self-hosted and open source, for one person or a small invite-only group: y
 
 Download the archive for your platform from the [releases page](https://github.com/john5788/dealscope/releases), unpack it into its own folder, and run `./dealscope` (`dealscope.exe` on Windows). Then open <http://127.0.0.1:8780>.
 
-**That folder is Dealscope's home.** Its settings (`config.toml`), secrets (`.env`), database, image cache, backups and logs all stay there, and nothing is written anywhere else. To move or remove Dealscope, move or delete the folder. `dealscope --home <folder>` uses another folder as the home; `dealscope --version` prints the version.
+**That folder is Dealscope's home.** Its settings (`config.toml`), secrets (`.env`), database, image cache, backups and logs all stay there, and nothing is written anywhere else. To move or remove Dealscope, move or delete the folder. `dealscope --home <folder>` uses another folder as the home; `dealscope --version` prints the version; `dealscope set-password` sets the owner's password from the terminal (see [Running it on a server](#running-it-on-a-server)).
 
 The executables aren't signed yet, so the first start needs one extra step:
 
@@ -62,24 +62,28 @@ Then ask: "did you find anything good for me?" Everything Claude changes shows i
 
 ## Running it on a server
 
-Run Dealscope on a server (a VPS) to reach it from anywhere and connect claude.ai. The same executable runs there; only settings differ. [`deploy/`](deploy/) has a hardened systemd unit and a Caddy config, with these steps in their comments.
+Run Dealscope on a server (a VPS) to reach it from anywhere and connect claude.ai. The same executable runs there; only settings differ. [`deploy/`](deploy/) has a hardened systemd unit and Caddy and Apache configs, with these steps in their comments.
 
-**Sign-in comes first.** Dealscope refuses to start reachable from other machines until the owner has a password. "Reachable" means any of: a listen address other than loopback, a trusted reverse proxy, a non-loopback name in `trusted_hosts`, or a `public_url`. So the first start happens with the default local-only settings:
+**Sign-in comes first.** Dealscope refuses to start reachable from other machines until the owner has a password. "Reachable" means any of: a listen address other than loopback, a trusted reverse proxy, a non-loopback name in `trusted_hosts`, or a `public_url`.
 
-1. **Install** the release into `/opt/dealscope`, owned by a `dealscope` system user, and install [`deploy/dealscope.service`](deploy/dealscope.service) (`Restart=on-failure`, `--home /opt/dealscope`, writes only to that folder). Start it with the default `config.toml`.
-2. **Set your password through an SSH tunnel:** `ssh -L 8780:127.0.0.1:8780 you@your-server`, then open <http://127.0.0.1:8780> on your own computer, go to **Account** and set a username and password. Sign-in is now on, for everyone.
-3. **Put HTTPS in front of it.** Install Caddy with [`deploy/Caddyfile.example`](deploy/Caddyfile.example). It gets and renews the certificate itself. Dealscope keeps listening on `127.0.0.1`; only ports 443 (and 80, for renewals) are open in the firewall.
-4. **Tell Dealscope about the proxy and the domain** in `config.toml`, then restart it:
+1. **Install** the release into `/opt/dealscope`, owned by a `dealscope` system user, and install [`deploy/dealscope.service`](deploy/dealscope.service) (`Restart=on-failure`, `--home /opt/dealscope`, writes only to that folder). Don't start it yet.
+2. **Set your password** in a terminal on the server, as the `dealscope` user so the files it creates belong to it:
+
+   ```sh
+   sudo -u dealscope /opt/dealscope/dealscope set-password --home /opt/dealscope
+   ```
+
+   It asks for a username and the password, and creates the database and `config.toml`. Sign-in is now on, for everyone. The same command replaces a forgotten password later, with Dealscope running or not.
+3. **Put HTTPS in front of it.** Use Caddy with [`deploy/Caddyfile.example`](deploy/Caddyfile.example), which gets and renews the certificate itself, or Apache with [`deploy/apache.conf.example`](deploy/apache.conf.example) and certbot. Dealscope keeps listening on `127.0.0.1`; only ports 443 (and 80, for renewals) are open in the firewall.
+4. **Tell Dealscope about the proxy and the domain** in `/opt/dealscope/config.toml`, then start it (`sudo systemctl enable --now dealscope`):
 
    ```toml
    [server]
-   host = "127.0.0.1"
-   port = 8780
-   trusted_hosts = ["localhost", "127.0.0.1", "[::1]", "deals.example.com"]
-   trusted_proxies = ["127.0.0.1"]           # believe X-Forwarded-For/-Proto from Caddy only
+   trusted_proxies = ["127.0.0.1"]           # believe X-Forwarded-For/-Proto from the proxy only
    public_url = "https://deals.example.com"  # used by OAuth (claude.ai) and invite links
    ```
 
+   `public_url`'s host name is trusted automatically; add other names in `trusted_hosts` only if people reach Dealscope under more than one.
 5. **Check the sources from the server:** Sources page → "test now" for each. Marketplaces sometimes block or challenge datacenter addresses even at personal volume. A blocked source shows as blocked, and Dealscope doesn't try to get around it. If one matters to you, run Dealscope on a home machine instead and give claude.ai access through the reverse proxy or a tunnel.
 
 **Sessions:** sign-in cookies are `HttpOnly`, `SameSite=Strict` and `Secure` over HTTPS, and last 30 days from their last use. Failed sign-ins are rate-limited per username and per address. Changing your password signs out your other sessions.
@@ -92,7 +96,7 @@ Run Dealscope on a server (a VPS) to reach it from anywhere and connect claude.a
 
 **Inviting:** on the **Admin** page, invite someone. You get a link that works once, for 7 days; send it yourself (Dealscope has no email). Your friend picks a username and password, and has their own searches, wants and Claude connection. Invites need sign-in set up first.
 
-**Managing:** the Admin page lists everyone, can disable and re-enable people (disabling ends their sessions, tokens and connected apps at once), makes one-use password-reset links (valid 24 hours), and shows usage per person: runs, requests to each site, searches and wants.
+**Managing:** the Admin page lists everyone, can disable and re-enable people (disabling ends their sessions, tokens and connected apps at once), makes one-use password-reset links (valid 24 hours), and shows usage per person: runs, requests to each site, searches and wants. If you forget your own password, run `dealscope set-password` on the machine Dealscope runs on.
 
 **Quotas** apply to members; the owner has none. Change them on the Admin page or in `config.toml`'s `[quotas]`:
 

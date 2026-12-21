@@ -401,6 +401,13 @@ export function adminView(ctx: Ctx): View {
             h("span", null, "Trusted host names (comma-separated)"),
             hosts,
           ),
+          cfg.server.public_url
+            ? h(
+                "p",
+                { class: "muted small" },
+                `The public address's host name (${new URL(cfg.server.public_url).hostname}) is always trusted too.`,
+              )
+            : null,
         ),
         h(
           "section",

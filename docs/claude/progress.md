@@ -462,5 +462,20 @@ Covered by:
 - Turn on GitHub's private vulnerability reporting (repository Settings → Security) so CONTRIBUTING's instructions work.
 - Run `bun run hooks` in this clone if you want the pre-commit check.
 
+## 1.1.0: set-password (2026-12-20)
+
+**State:** built, waiting for review. `bun run check` passes; `bun test` 671 pass, 6 skip, 0 fail. Tried by hand in a pseudo-terminal (no echo, backspace, Ctrl-C) and started behind proxy settings (the public_url host answered, another got 421).
+
+### What exists
+- **`dealscope set-password [--username <name>]`** (`src/cli/set-password.ts`, `setOwnerPassword` in `auth/accounts.ts`): sets the owner's password from a terminal, with Dealscope running or not. It creates or migrates the database and writes `config.toml` if missing, like a first start. In a TTY: username (Enter keeps it), password twice, not echoed, three tries. Piped: the first line is the password. Signs out the owner's sessions and revokes their reset links; tokens and connected apps stay.
+- **`allowedHosts()`**: `public_url`'s host name is trusted without listing it in `trusted_hosts`. The Admin page says so under the field.
+- The "refusing to start" message points at `dealscope set-password`; the SSH-tunnel instructions are gone from the README, `config.example.toml`, `deploy/` and design §4.1, §4.2, §4.3.
+- **`deploy/apache.conf.example`**, next to the Caddy one.
+
+### Decisions
+- **No current password asked.** Whoever can run the executable on the machine can read its database, so the command trusts no one new; that makes it the recovery path for a forgotten owner password too.
+- **No browser setup link** (a one-time token printed at startup): it would put a setup page on the internet until used, and isn't easier than typing into the terminal you're already in.
+- **Run it as the service user** (`sudo -u dealscope …`), so the database it creates isn't owned by root. Documented in the README and `dealscope.service`; the command doesn't try to detect it.
+
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

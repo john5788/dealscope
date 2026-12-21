@@ -175,8 +175,8 @@ Adapters never import each other, and never touch `db/` or `sources/` directly.
 | | On your computer | On your server (VPS) |
 |---|---|---|
 | Listens on | `127.0.0.1:8780` | `0.0.0.0:8780` or a private address, behind a reverse proxy |
-| HTTPS | not needed | the reverse proxy (Caddy or nginx) terminates TLS for your domain |
-| Sign-in | optional while you're the only user | **required**, one account per person: the app refuses to start exposed without it (set your password first, from this computer or through an SSH tunnel) |
+| HTTPS | not needed | the reverse proxy (Caddy, Apache or nginx) terminates TLS for your domain |
+| Sign-in | optional while you're the only user | **required**, one account per person: the app refuses to start exposed without it (set your password first: `dealscope set-password` on the server) |
 | Claude Code | `http://127.0.0.1:8780/mcp` | `https://your-domain/mcp` with a personal access token |
 | claude.ai web and phone, Claude desktop app | can't reach it (the desktop app only through a local bridge) | `https://your-domain/mcp` as a custom connector, with OAuth |
 
@@ -185,7 +185,7 @@ The code is the same in both modes. Only settings differ.
 ### 4.2 Security
 
 **Everywhere:**
-- Check `Host` against a configured `trusted_hosts` list. This also protects against DNS rebinding on `/mcp`.
+- Check `Host` against a configured `trusted_hosts` list, plus the host name of `public_url` when there is one. This also protects against DNS rebinding on `/mcp`.
 - Every write takes a JSON body, so a plain form post can't trigger it. Return 415 otherwise.
 - Secrets are never readable through the UI, REST or MCP.
 - Image proxy:
@@ -197,9 +197,11 @@ The code is the same in both modes. Only settings differ.
   - cached in `data/images/` under SHA-256 of host and path (ignoring the query string, because Facebook re-signs the same photo on every search); a failed fetch leaves nothing behind
   - the allowed hosts: `.fbcdn.net` (any subdomain), `images.craigslist.org`, `images.offerup.com`, `i.ebayimg.com`
 
-**Sign-in is set up once the owner has a password.** The owner account is created on first run without one; setting it on the Account page (with a username) turns sign-in on for everyone, this computer included. Invites need it first, since local convenience ends with a second user.
+**Sign-in is set up once the owner has a password.** The owner account is created on first run without one; setting it turns sign-in on for everyone, this computer included. Invites need it first, since local convenience ends with a second user. The owner sets it either way:
+- on the Account page (with a username), from this computer;
+- with `dealscope set-password` in a terminal on the machine, which asks for the username and the password (twice, not echoed), or takes the password as the first line of piped input. Dealscope may be running or not. Whoever can run the executable there can already read its database, so the command trusts no one new and doesn't ask for the current password: it is also how a forgotten owner password is replaced. It signs out the owner's sessions and revokes their reset links; tokens and connected apps stay.
 
-**Exposed** means reachable from other machines: a non-loopback listen address, a trusted reverse proxy (a proxy on the same machine still connects from loopback), a non-loopback name in `trusted_hosts`, or a `public_url`. An exposed instance refuses to start until sign-in is set up; the message says how (start once with the local defaults, set the password through an SSH tunnel, then restart).
+**Exposed** means reachable from other machines: a non-loopback listen address, a trusted reverse proxy (a proxy on the same machine still connects from loopback), a non-loopback name in `trusted_hosts`, or a `public_url`. An exposed instance refuses to start until sign-in is set up; the message says how (`dealscope set-password`, then start again).
 
 **When exposed, or once sign-in is set up:**
 - **Web UI sign-in:** each person has a username (2 to 32 lowercase letters, digits, dots, dashes, underscores) and a password (at least 10 characters), stored as an argon2id hash (`Bun.password`). An unknown name and a wrong password get the same answer, in the same time.
@@ -222,10 +224,10 @@ The code is the same in both modes. Only settings differ.
 
 ### 4.3 Running on a server
 
-- **Install** by putting the release folder in place, for example `/opt/dealscope`, owned by the service user, and run it under a **systemd unit** with `Restart=on-failure` and `--home /opt/dealscope`. Code, data, config and logs all stay in that one folder. The README walks through it, with the example unit and Caddy config in `deploy/`. There's no Docker image.
+- **Install** by putting the release folder in place, for example `/opt/dealscope`, owned by the service user, set the owner's password with `dealscope set-password` as that user, and run it under a **systemd unit** with `Restart=on-failure` and `--home /opt/dealscope`. Code, data, config and logs all stay in that one folder. The README walks through it, with the example unit and the Caddy and Apache configs in `deploy/`. There's no Docker image.
 - **Firewall:** expose only 443 (and 80 for certificate renewal). Dealscope's own port stays private behind the proxy.
 - **Backups:** a daily SQLite online backup (`VACUUM INTO`, written under a temporary name and then renamed) of `dealscope.db` into `data/backups/dealscope-YYYY-MM-DD.db`, at startup and daily, keeping the last 7; the backups taken before migrations are kept separately. Cached images don't need backing up. The same daily housekeeping drops expired sessions and OAuth codes, and request counts older than 35 days.
-- `deploy/dealscope.service` (a hardened systemd unit) and `deploy/Caddyfile.example` are the examples, with the first-start steps in their comments.
+- `deploy/dealscope.service` (a hardened systemd unit), `deploy/Caddyfile.example` and `deploy/apache.conf.example` are the examples, with the first-start steps in their comments.
 - **Marketplaces may treat a server differently from a home connection.** A VPS has a datacenter IP address, and Facebook, OfferUp and Craigslist sometimes block or challenge datacenter ranges even at personal volume. Search location is unaffected, because coordinates are sent with each search.
   - Before relying on the server, run the live source tests from it.
   - If a source is blocked there, it shows as blocked in the Sources page. Per §2.6, Dealscope doesn't route around it with proxies.
@@ -1219,6 +1221,7 @@ dealscope/
     eval-tools.ts           # the tool selection eval
   src/
     main.ts                 # the dealscope executable: --home/--version, config, migrate, serve
+    cli/set-password.ts     # `dealscope set-password`: the owner's password from a terminal
     home.ts  config.ts  log.ts  version.ts
     app.ts                  # Hono app: host check, JSON-only writes, /api, /mcp, /auth, the UI
     db/
@@ -1281,6 +1284,7 @@ dealscope/
   deploy/
     dealscope.service       # example systemd unit
     Caddyfile.example
+    apache.conf.example
 ```
 
 ## 16. Testing

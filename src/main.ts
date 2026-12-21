@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The dealscope executable: parse --home / --version, then start the daemon (design §4).
+// The dealscope executable: parse --home / --version, then start the daemon (design §4), or run
+// a command (set-password).
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { createApp } from "./app.ts";
 import { signInEnabled } from "./auth/accounts.ts";
 import { createAuthHttp } from "./auth/http.ts";
-import { assertSafeListenAddress, ConfigError, fileInstanceStore, loadConfig } from "./config.ts";
+import { processTerminal, setPasswordCommand } from "./cli/set-password.ts";
+import {
+  allowedHosts,
+  assertSafeListenAddress,
+  ConfigError,
+  ensureConfigFile,
+  fileInstanceStore,
+  loadConfig,
+} from "./config.ts";
 import { openDatabase } from "./db/connection.ts";
 import { MigrationError, migrate } from "./db/migrate.ts";
 import { purgeExpiredAsking } from "./db/repo/comps.ts";
@@ -21,19 +30,37 @@ import { ensureOwner, recoverInterruptedRuns } from "./services/setup.ts";
 import { COMMIT, COMPILED, SOURCE_URL, VERSION } from "./version.ts";
 
 const USAGE = `Usage: dealscope [--home <folder>]
+       dealscope set-password [--username <name>] [--home <folder>]
 
 Starts Dealscope. Everything it writes stays in its home folder: the folder the
 executable is in, unless --home or DEALSCOPE_HOME says otherwise.
 
-Options:
-  --home <folder>  Use this folder as the Dealscope home
-  --version        Print the version and git commit
-  --help           Show this help`;
+Commands:
+  set-password       Set the owner's password, which turns sign-in on. Do this
+                     before opening Dealscope to the network, or to get back in
+                     after forgetting it. Dealscope may be running or not.
+                     Piped input: the first line is the password.
 
-function main(argv: string[]): number | undefined {
-  let args: ReturnType<typeof parse>;
+Options:
+  --home <folder>    Use this folder as the Dealscope home
+  --username <name>  With set-password: also change the owner's username
+  --version          Print the version and git commit
+  --help             Show this help`;
+
+const COMMANDS = new Set(["set-password"]);
+
+async function main(argv: string[]): Promise<number | undefined> {
+  let args: ReturnType<typeof parse>["values"];
+  let command: string | undefined;
   try {
-    args = parse(argv);
+    const parsed = parse(argv);
+    args = parsed.values;
+    command = parsed.positionals[0];
+    if (parsed.positionals.length > 1) throw new Error(`unexpected ${parsed.positionals[1]}`);
+    if (command !== undefined && !COMMANDS.has(command))
+      throw new Error(`unknown command ${command}`);
+    if (args.username !== undefined && command !== "set-password")
+      throw new Error("--username goes with set-password");
   } catch (err) {
     console.error(`dealscope: ${(err as Error).message}\n\n${USAGE}`);
     return 2;
@@ -56,6 +83,7 @@ function main(argv: string[]): number | undefined {
   });
   const home = new Home(location.root);
   home.ensureLayout();
+  if (command === "set-password") return setPassword(home, args.username);
   rotateLogs(home.logsDir);
   const log = createLogger({ logsDir: home.logsDir });
 
@@ -78,7 +106,7 @@ function main(argv: string[]): number | undefined {
     assertSafeListenAddress(instance, signInEnabled(db));
     if (!signInEnabled(db)) {
       log.info(
-        "sign-in isn't set up: on this computer, Dealscope acts as the owner without a password. Set one on the Account page before inviting anyone or opening it to the network.",
+        "sign-in isn't set up: on this computer, Dealscope acts as the owner without a password. Set one on the Account page, or with `dealscope set-password`, before inviting anyone or opening it to the network.",
       );
     }
     const interrupted = recoverInterruptedRuns(db);
@@ -161,7 +189,7 @@ function main(argv: string[]): number | undefined {
       version: VERSION,
       commit: COMMIT,
       sourceUrl: SOURCE_URL,
-      trustedHosts: () => store.get().server.trusted_hosts,
+      trustedHosts: () => allowedHosts(store.get().server),
       images,
       api: {
         ops: OPS,
@@ -225,18 +253,45 @@ function main(argv: string[]): number | undefined {
   }
 }
 
+/** `dealscope set-password`: the database is opened (and created or migrated) as at startup. */
+async function setPassword(home: Home, username: string | undefined): Promise<number> {
+  const log = createLogger({ logsDir: home.logsDir, stdout: false });
+  let db: ReturnType<typeof openDatabase> | undefined;
+  try {
+    db = openDatabase(home.dbFile);
+    const migrated = migrate(db, { backupsDir: home.backupsDir });
+    if (migrated.applied.length) log.info("database migrated", { ...migrated });
+    ensureOwner(db);
+    // A new home gets its config.toml now, ready to edit before the first start.
+    ensureConfigFile(home);
+    const term = await processTerminal();
+    const code = await setPasswordCommand(db, term, username !== undefined ? { username } : {});
+    if (code === 0) log.info("the owner's password was set from the command line");
+    return code;
+  } catch (err) {
+    if (err instanceof MigrationError) {
+      console.error(`dealscope: ${err.message}`);
+      return 1;
+    }
+    throw err;
+  } finally {
+    db?.close();
+  }
+}
+
 function parse(argv: string[]) {
   return parseArgs({
     args: argv,
     options: {
       home: { type: "string" },
+      username: { type: "string" },
       version: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
     strict: true,
-    allowPositionals: false,
-  }).values;
+    allowPositionals: true,
+  });
 }
 
-const code = main(process.argv.slice(2));
+const code = await main(process.argv.slice(2));
 if (code !== undefined) process.exit(code);

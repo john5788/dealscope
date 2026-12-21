@@ -3,16 +3,16 @@
 # DEALSCOPE_* override it. Secrets (eBay keys and so on) never go here: put them in .env.
 
 [server]
-# Listen address. 127.0.0.1 keeps Dealscope reachable from this computer only.
+# Listen address. 127.0.0.1 keeps Dealscope reachable from this computer only; behind a reverse
+# proxy on the same machine, keep it.
 # Anything that makes it reachable from elsewhere (another listen address, a trusted proxy, a host
-# name or public_url other than this computer's) requires sign-in: set your password on the
-# Account page first. On a server, start once with these defaults and reach it through an SSH
-# tunnel (ssh -L 8780:127.0.0.1:8780 you@server) to do that.
+# name or public_url other than this computer's) requires sign-in: set the owner's password first,
+# on the Account page or with `./dealscope set-password`.
 host = "127.0.0.1"
 port = 8780
 
-# Host names the web UI and /mcp may be reached under. Requests with any other Host header
-# are refused, which also protects against DNS rebinding. Add your domain when running on a server.
+# Host names the web UI and /mcp may be reached under, besides public_url's own. Requests with any
+# other Host header are refused, which also protects against DNS rebinding.
 trusted_hosts = ["localhost", "127.0.0.1", "[::1]"]
 
 # Reverse proxies (by IP address) whose X-Forwarded-For and X-Forwarded-Proto headers are
@@ -20,7 +20,8 @@ trusted_hosts = ["localhost", "127.0.0.1", "[::1]"]
 trusted_proxies = []
 
 # The address people and claude.ai use, e.g. "https://deals.example.com". OAuth (claude.ai's
-# custom connectors) and invite links need it when Dealscope sits behind a proxy.
+# custom connectors) and invite links need it when Dealscope sits behind a proxy. Its host name is
+# trusted without listing it in trusted_hosts.
 # public_url = "https://deals.example.com"
 
 [scheduler]

@@ -1,0 +1,45 @@
+# Example Apache config for Dealscope behind HTTPS (design §4.1, §4.3). Apache takes HTTPS on 443
+# and forwards to Dealscope, which keeps listening on 127.0.0.1:8780 where nothing outside this
+# machine can reach it. Expose only 443 (and 80 for redirects and certificate renewals).
+#
+# Modules (Debian, Ubuntu):  sudo a2enmod proxy proxy_http headers ssl
+# Certificate:               sudo certbot --apache -d deals.example.com
+#
+# Dealscope's config.toml says:
+#
+#   [server]
+#   trusted_proxies = ["127.0.0.1"]
+#   public_url = "https://deals.example.com"
+#
+# Set the owner's password first with `dealscope set-password` (see dealscope.service): Dealscope
+# won't start with these settings until sign-in is set up.
+#
+# Then:
+#   Claude Code:   claude mcp add --transport http dealscope https://deals.example.com/mcp \
+#                    --header "Authorization: Bearer <a token from your Account page>"
+#   claude.ai:     Settings → Connectors → Add custom connector → https://deals.example.com/mcp
+#                  (it signs in with OAuth; each person connects as themselves)
+#   friends:       Admin → Invite someone, and send them the link
+
+<VirtualHost *:80>
+    ServerName deals.example.com
+    Redirect permanent / https://deals.example.com/
+</VirtualHost>
+
+<VirtualHost *:443>
+    ServerName deals.example.com
+
+    SSLEngine on
+    SSLCertificateFile    /etc/letsencrypt/live/deals.example.com/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/deals.example.com/privkey.pem
+
+    # Keep the Host header (Dealscope checks it), and say the request came over https. Apache adds
+    # X-Forwarded-For itself.
+    ProxyPreserveHost On
+    RequestHeader set X-Forwarded-Proto "https"
+    ProxyPass        / http://127.0.0.1:8780/
+    ProxyPassReverse / http://127.0.0.1:8780/
+
+    # A search started from Claude can take a while; don't cut it off at Apache's default.
+    ProxyTimeout 300
+</VirtualHost>

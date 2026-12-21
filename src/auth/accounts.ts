@@ -39,7 +39,7 @@ import {
   useReset,
 } from "../db/repo/auth.ts";
 import { revokeGrantsOf } from "../db/repo/oauth.ts";
-import { countUsers, getUser, type UserRow } from "../db/repo/users.ts";
+import { countUsers, findOwner, getUser, type UserRow } from "../db/repo/users.ts";
 import { ServiceError } from "../services/service-error.ts";
 
 export const SESSION_DAYS = 30;
@@ -210,6 +210,34 @@ export async function changePassword(
     deleteSessionsOf(db, userId, keepSessionId ?? undefined);
   })();
   return { firstPassword: !hash };
+}
+
+/**
+ * The owner's password from the command line (`dealscope set-password`, design §4.5): the first
+ * one, which turns sign-in on, or a new one when it's forgotten. Whoever can run the executable
+ * here can read its database anyway, so the current password isn't asked for. Every session of
+ * the owner's is signed out and their unused reset links are revoked; tokens and connected apps
+ * stay.
+ */
+export async function setOwnerPassword(
+  db: Database,
+  input: { password: string; username?: string },
+  now: Date,
+): Promise<{ username: string; firstPassword: boolean }> {
+  const owner = findOwner(db);
+  if (!owner) throw new ServiceError("There's no owner account yet.", "not_found");
+  checkPassword(input.password);
+  const username =
+    input.username !== undefined ? checkUsername(db, input.username, owner.id) : owner.username;
+  const hash = await hashPassword(input.password);
+  const firstPassword = !getPasswordHash(db, owner.id);
+  db.transaction(() => {
+    setPasswordHash(db, owner.id, hash);
+    setUserNames(db, owner.id, { username });
+    deleteSessionsOf(db, owner.id);
+    revokeResetsOf(db, owner.id, now.toISOString());
+  })();
+  return { username, firstPassword };
 }
 
 // -------------------------------------------------------------------------- access tokens (PATs)

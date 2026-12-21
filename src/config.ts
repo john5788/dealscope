@@ -5,6 +5,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { stringify } from "smol-toml";
 import template from "../config.example.toml" with { type: "text" };
 import {
+  allowedHosts,
   applyInstancePatch,
   DEFAULT_FACEBOOK_DOC_ID,
   DEFAULT_PORT,
@@ -19,7 +20,7 @@ import { ServiceError } from "./services/service-error.ts";
 
 export class ConfigError extends Error {}
 
-export { DEFAULT_FACEBOOK_DOC_ID, DEFAULT_PORT, type InstanceConfig };
+export { allowedHosts, DEFAULT_FACEBOOK_DOC_ID, DEFAULT_PORT, type InstanceConfig };
 
 /** Secrets: never written to config.toml, never readable through the API or MCP. */
 export interface Secrets {
@@ -99,15 +100,20 @@ export function buildConfig(
   return { instance: parsed.data, secrets };
 }
 
+/** Write the default config.toml on first run. */
+export function ensureConfigFile(home: Home): void {
+  if (!existsSync(home.configFile)) writeFileSync(home.configFile, CONFIG_TEMPLATE);
+}
+
 /**
- * Load config for a home folder. Writes the default config.toml on first run.
+ * Load config for a home folder, writing the default config.toml on first run.
  * The process environment beats the home folder's .env.
  */
 export function loadConfig(
   home: Home,
   processEnv: Record<string, string | undefined>,
 ): LoadedConfig {
-  if (!existsSync(home.configFile)) writeFileSync(home.configFile, CONFIG_TEMPLATE);
+  ensureConfigFile(home);
   const toml = readFileSync(home.configFile, "utf8");
   const dotenv = existsSync(home.envFile) ? parseDotenv(readFileSync(home.envFile, "utf8")) : {};
   return buildConfig(toml, { ...dotenv, ...processEnv });
@@ -124,10 +130,8 @@ export function assertSafeListenAddress(instance: InstanceConfig, signInConfigur
   if (!why || signInConfigured) return;
   throw new ConfigError(
     `refusing to start: ${why}, which requires sign-in, and sign-in is not set up yet. ` +
-      'Start once with the default local settings (host = "127.0.0.1", no trusted_proxies, ' +
-      "no other trusted_hosts or public_url), open Dealscope on this computer (on a server, through " +
-      "an SSH tunnel: ssh -L 8780:127.0.0.1:8780 you@server), set your password on the Account " +
-      "page, then put these settings back and restart.",
+      "Set the owner's password first with `dealscope set-password` (./dealscope set-password " +
+      "in the Dealscope folder), then start Dealscope again.",
   );
 }
 

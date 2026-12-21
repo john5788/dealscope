@@ -7,6 +7,7 @@ import { createApp } from "../../src/app.ts";
 import { createAuthHttp } from "../../src/auth/http.ts";
 import { openDatabase } from "../../src/db/connection.ts";
 import { migrate } from "../../src/db/migrate.ts";
+import { allowedHosts } from "../../src/domain/instance-config.ts";
 import { OPS } from "../../src/ops/registry.ts";
 import { createEnv, memoryInstanceStore } from "../../src/services/env.ts";
 import { ensureOwner } from "../../src/services/setup.ts";
@@ -47,7 +48,7 @@ export function authWorld(config: unknown = {}) {
     version: "test",
     commit: "c",
     sourceUrl: "https://example.org/src",
-    trustedHosts: () => instance.get().server.trusted_hosts,
+    trustedHosts: () => allowedHosts(instance.get().server),
     images: {
       get: () => Promise.reject(Object.assign(new Error("no photos here"), { status: 502 })),
     },
