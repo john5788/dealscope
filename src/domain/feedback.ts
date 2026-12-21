@@ -39,7 +39,7 @@ export function isFactual(r: string): r is FactualReason {
 }
 
 /**
- * Other people's factual reasons on a listing, counted once per person. Claude's feedback counts
+ * Other people's factual reasons on a listing, counted once per person. An assistant's feedback counts
  * as the person it acted for. Personal reasons never leave their owner.
  */
 export function friendWarnings(
@@ -91,7 +91,7 @@ const SIGNAL_WORDS: Record<string, string> = {
 };
 
 /**
- * Patterns in your thumbs-down worth proposing as a rule (design §7.5): Claude suggests them with
+ * Patterns in your thumbs-down worth proposing as a rule (design §7.5): the assistant suggests them with
  * suggest_preference, and nothing changes until you accept. Rules already suggested (pending,
  * accepted or dismissed) aren't proposed again.
  */

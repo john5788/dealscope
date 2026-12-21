@@ -34,7 +34,7 @@ export interface ClaimView {
   id: number;
   value: string;
   source: ClaimFact["source"];
-  /** Yours (or Claude's for you); other people's claims show without who made them. */
+  /** Yours (or your assistant's for you); other people's claims show without who made them. */
   mine: boolean;
   evidence: string | null;
   confidence: number;
@@ -92,7 +92,7 @@ export interface ListingView {
   notes: { id: number; author: Actor; topic: string; body: string; createdAt: string }[];
   feedback: {
     yours: FeedbackView | null;
-    claude: FeedbackView | null;
+    agent: FeedbackView | null;
     friendWarnings: Record<string, number>;
     warnings: string[];
   };
@@ -214,7 +214,7 @@ export function getListingView(
     })),
     feedback: {
       yours: feedbackView(getFeedback(db, userId, listingId, "user")),
-      claude: feedbackView(getFeedback(db, userId, listingId, "agent")),
+      agent: feedbackView(getFeedback(db, userId, listingId, "agent")),
       friendWarnings: warnings,
       warnings: warningTexts(warnings),
     },

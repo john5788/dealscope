@@ -31,7 +31,7 @@ export function activityView(ctx: Ctx): View {
             },
             h("option", { value: "", selected: actor === "" }, "everyone"),
             h("option", { value: "user", selected: actor === "user" }, "you"),
-            h("option", { value: "agent", selected: actor === "agent" }, "Claude"),
+            h("option", { value: "agent", selected: actor === "agent" }, "Assistant"),
           ),
         ),
       ),

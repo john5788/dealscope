@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Notes on listings, from you or Claude (design §5). Seller notes are about private individuals,
+// Notes on listings, from you or your assistant (design §5). Seller notes are about private individuals,
 // so they are always personal and never shared (design §7.9 group 4): notes have no shared form.
 import type { Database } from "bun:sqlite";
 import type { Actor } from "./searches.ts";

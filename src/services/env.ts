@@ -58,7 +58,7 @@ export interface Env {
   ebay(): { source: EbaySource; ctx: SourceContext } | null;
   /** New listings' photos, fetched in the background after a run (design §12). */
   prewarmImages?: ((urls: string[]) => void) | undefined;
-  /** The photo cache, for Claude's look at a listing's photos (design §10.5). */
+  /** The photo cache, for the assistant's look at a listing's photos (design §10.5). */
   images?: Pick<ImageCache, "get"> | undefined;
   /** Every run goes through this queue (design §12). */
   queue: RunQueue;

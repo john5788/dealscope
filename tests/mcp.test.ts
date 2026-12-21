@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The MCP adapter (design §9.1), through the official client against the real app in one process:
 // the instructions, the grouped tools and their annotations, parity with the registry, errors
-// Claude can fix, the admin tool for the owner only, and Claude's writes in the activity log.
+// the assistant can fix, the admin tool for the owner only, and the assistant's writes in the activity log.
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -232,7 +232,7 @@ describe("parity (design §9)", () => {
     }
   });
 
-  test("descriptions name operations the way Claude sees them (tool → action)", () => {
+  test("descriptions name operations the way the assistant sees them (tool → action)", () => {
     const named = new Set(OPS.filter((o) => o.mcp.action || o.mcp.flag).map((o) => o.name));
     for (const t of tools) {
       // "catalog → get_model" is the MCP form; an action may share its operation's name.
@@ -278,7 +278,7 @@ describe("parity (design §9)", () => {
 });
 
 describe("calling tools", () => {
-  test("a resource action runs as Claude, and the activity log says so", async () => {
+  test("a resource action runs as the assistant, and the activity log says so", async () => {
     const w = opsWorld();
     const { json } = await connect(w, w.owner);
     const s = await json<{ id: number; createdBy: string }>("searches", {
@@ -344,19 +344,19 @@ describe("calling tools", () => {
     expect(body.photos.note).toContain("listings → details");
   });
 
-  test("Claude can't delete a saved search unless the user asked", async () => {
+  test("an assistant can't delete a saved search unless the user asked", async () => {
     const w = opsWorld();
     const { call, json } = await connect(w, w.owner);
     const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin fenix" });
     expect(errorText(await call("searches", { action: "delete", searchId: s.id }))).toContain(
-      "Claude can delete only its own scratch searches",
+      "You can delete only your own scratch searches",
     );
     expect(await json("searches", { action: "delete", searchId: s.id, userAsked: true })).toEqual({
       deleted: s.id,
     });
   });
 
-  test('"I want a Fenix 8 51mm sapphire under $600" becomes a want the UI shows as Claude\'s', async () => {
+  test('"I want a Fenix 8 51mm sapphire under $600" becomes a want the UI shows as the assistant\'s', async () => {
     const w = opsWorld({ sources: [] });
     w.env.sources = [w.facebook];
     w.facebook.script = [page(item("a", 560, "Garmin Fenix 8 51mm sapphire"))];

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Claude's own operations (design §10): find_deals, "did you find anything good for me?" in one call,
+// The assistant's own operations (design §10): find_deals, "did you find anything good for me?" in one call,
 // and a listing's photos as images. Personal: everything here is the caller's view.
 import { getAgentState, setAgentState } from "../db/repo/agent-state.ts";
 import { listChanges, newestChangeId } from "../db/repo/changes.ts";
@@ -38,7 +38,7 @@ export const FIND_DEALS_DEFAULTS: FindDealsOptions = {
 
 /** How many candidates one want or one search may contribute. */
 const PER_GROUP = 5;
-/** How many of a search's best listings Claude hasn't judged yet are offered for review. */
+/** How many of a search's best listings the assistant hasn't judged yet are offered for review. */
 const UNREVIEWED_PER_SEARCH = 3;
 
 export interface DealCandidate {
@@ -69,8 +69,8 @@ export interface DealCandidate {
   suggestedOffer: { offer: number; reason: string } | null;
   /** Questions to ask the seller, from known issues with the model. */
   questions: string[];
-  /** Whether Claude has already given its feedback on it. */
-  reviewedByClaude: boolean;
+  /** Whether the assistant has already given its feedback on it. */
+  reviewedByAgent: boolean;
 }
 
 export interface FindDealsResult {
@@ -134,9 +134,9 @@ async function refreshStale(env: Env, userId: number, o: FindDealsOptions) {
 
 /**
  * "Did you find anything good for me?" (design §10.1): refresh what's stale, then collect what's
- * worth a look since Claude last asked: new or likely want matches, new and dropped listings,
- * targets met, and the best listings Claude hasn't judged yet. Passed, gone, hidden, thumbs-downed
- * and scam-flagged listings are left out. Moves Claude's change-log cursor on.
+ * worth a look since the assistant last asked: new or likely want matches, new and dropped listings,
+ * targets met, and the best listings the assistant hasn't judged yet. Passed, gone, hidden, thumbs-downed
+ * and scam-flagged listings are left out. Moves the assistant's change-log cursor on.
  */
 export async function findDeals(
   env: Env,
@@ -151,7 +151,7 @@ export async function findDeals(
   const weights = env.rankingWeights();
   const previousCursor = Number(getAgentState(db, userId, CURSOR_KEY) ?? 0) || 0;
   const cursor = newestChangeId(db, userId);
-  // What changed since Claude last looked, per listing.
+  // What changed since the assistant last looked, per listing.
   const changed = new Map<number, Set<string>>();
   for (const c of listChanges(db, userId, { sinceId: previousCursor, limit: 5000 })) {
     const kinds = changed.get(c.listingId) ?? new Set<string>();
@@ -198,7 +198,7 @@ export async function findDeals(
       why.push(`at or under your ${money(i.targetPrice ?? 0)} target`);
     if (level === "likely" && !why.some((w) => w.includes("likely")))
       why.push("likely match: check the details");
-    if (!reviewed) why.push("Claude hasn't reviewed it yet");
+    if (!reviewed) why.push("not reviewed by you yet");
     return why;
   };
   const take = (
@@ -227,13 +227,13 @@ export async function findDeals(
       });
     }
   };
-  // News is what the change log says happened since Claude last asked, so nothing repeats.
+  // News is what the change log says happened since the assistant last asked, so nothing repeats.
   const isNews = (i: ResultItem) => {
     const kinds = changed.get(i.listingId);
     return !!kinds && [...kinds].some((k) => k !== "price_rise" && k !== "gone");
   };
 
-  // 1. Wants: new or likely matches, drops and targets met, and matches Claude hasn't judged.
+  // 1. Wants: new or likely matches, drops and targets met, and matches the assistant hasn't judged.
   for (const w of listWants(db, userId).filter((x) => x.status === "active")) {
     const r = results(db, userId, { wantId: w.id, hidePassed: true }, now, weights);
     take(
@@ -313,7 +313,7 @@ export async function findDeals(
       comparable,
       suggestedOffer: pricing?.offer ?? null,
       questions: pricing?.questions ?? [],
-      reviewedByClaude: !!fb.get(i.listingId)?.agent,
+      reviewedByAgent: !!fb.get(i.listingId)?.agent,
     };
   });
 
@@ -323,7 +323,7 @@ export async function findDeals(
 
 // ------------------------------------------------------------------------------------- photos
 
-/** Photos larger than this are skipped rather than sent (Claude's per-image limit is about 5 MB). */
+/** Photos larger than this are skipped rather than sent (assistants commonly limit images to about 5 MB). */
 export const MAX_PHOTO_BYTES = 3.5 * 1024 * 1024;
 export const MAX_PHOTOS = 8;
 

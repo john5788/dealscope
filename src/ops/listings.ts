@@ -31,7 +31,7 @@ export const getListing = op({
   name: "get_listing",
   summary: "Everything about one listing, as you see it",
   description:
-    "Price history, availability checks, fetched details, your mark and notes, the classification with claims and disputes, condition signals, your and Claude's feedback with friends' warnings, which of your wants it matches, comparables with the suggested offer, seller questions, timing advice, scam warnings, and the score with its reasons. Use get_listing_details to fetch the description and photos first.",
+    "Price history, availability checks, fetched details, your mark and notes, the classification with claims and disputes, condition signals, your and your assistant's feedback with friends' warnings, which of your wants it matches, comparables with the suggested offer, seller questions, timing advice, scam warnings, and the score with its reasons. Use get_listing_details to fetch the description and photos first.",
   input: z.object({ listingId: Id }).strict(),
   output: typed<ListingView>(),
   rest: { method: "GET", path: "/api/listings/:listingId" },

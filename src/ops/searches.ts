@@ -148,7 +148,7 @@ export const deleteSearchOp = op({
   name: "delete_search",
   summary: "Delete a search with its runs and history",
   description:
-    "Deletes the search, its runs and its change history; this can't be undone. Claude may delete only its own scratch searches, unless the user explicitly asked (then pass userAsked: true). Prefer archiving (update_search with archived: true).",
+    "Deletes the search, its runs and its change history; this can't be undone. You may delete only your own scratch searches, unless the user explicitly asked (then pass userAsked: true). Prefer archiving (update_search with archived: true).",
   input: z.object({ searchId: Id, userAsked: z.boolean().optional() }).strict(),
   output: z.object({ deleted: z.number() }),
   rest: { method: "DELETE", path: "/api/searches/:searchId" },

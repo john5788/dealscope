@@ -211,8 +211,8 @@ async function main(argv: string[]): Promise<number | undefined> {
             error: err instanceof Error ? (err.stack ?? err.message) : String(err),
           }),
       },
-      // Claude Code (a personal access token) and claude.ai and the desktop app (OAuth) connect here
-      // (design §4); before sign-in, on this computer, every call is the owner's own Claude.
+      // AI assistants connect here (design §4): command-line ones with a personal access token, apps
+      // such as claude.ai with OAuth; before sign-in, on this computer, every call is the owner's own.
       mcp: {
         ops: OPS,
         env,

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Claims about a listing's model and axes (design §7.4), from people, Claude and the owner.
+// Claims about a listing's model and axes (design §7.4), from people, their assistants and the owner.
 import type { Database } from "bun:sqlite";
 import { getModelByKey, loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
 import {
@@ -66,10 +66,12 @@ function checkValue(db: Database, userId: number, c: ClaimInput): { attr: string
   return { attr, value };
 }
 
-/** Add your claim (or Claude's, for you). Your earlier claim on the same attribute is withdrawn. */
+/** Add your claim (or your assistant's, for you). Your earlier claim on the same attribute is withdrawn. */
 export function addClaim(db: Database, userId: number, c: ClaimInput, at: string): number {
   if (c.by === "agent" && !c.evidence?.trim()) {
-    throw new ClaimError('Claude\'s claims need evidence, e.g. "case back photo shows 51mm".');
+    throw new ClaimError(
+      'An assistant\'s claims need evidence, e.g. "case back photo shows 51mm".',
+    );
   }
   const { attr, value } = checkValue(db, userId, c);
   return db.transaction(() => {

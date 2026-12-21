@@ -504,5 +504,19 @@ Covered by:
 - Found by the user acting as a new user: the bare `{"error":"host not allowed"}` and a silent log gave no lead to set-password or `public_url`.
 - The page is shown to anyone who reaches a misconfigured name; it says nothing the README doesn't.
 
+## 1.3.0: any AI assistant (2026-12-20)
+
+**State:** built, waiting for review. `bun run check` passes; `bun test` 691 pass, 6 skip, 0 fail. The Account section rendered in Firefox (dark) for the server and local cases.
+
+### What exists
+- **Connect an AI assistant** on the Account page (`src/ui/views/connect-assistant.ts`): first what any MCP client needs (the address to copy; OAuth with self-registration, or a token as `Authorization: Bearer`; a generic `mcpServers` file config), why apps that connect from their maker's servers can't reach this address when they can't (local, not https, not 443), the mcp-remote bridge on a local install, then Claude as a worked example: claude.ai's custom connector per Anthropic's help article (checked 2026-12-20: Customize → Connectors → + Add → Add custom connector; OAuth; "Automatic registration (DCR)", since Dealscope has no CIMD; Team/Enterprise owners add it first; Free allows one) and Claude Code. `copyBox` gives copy buttons; a new token shows the header, the token and the Claude Code command.
+- **No Claude vocabulary in the product.** The UI says "your assistant" ("created by your assistant", "Assistant's scratch", "Your assistant: looks like a scam"); Activity shows the connected app's name (token name or OAuth client name), "Your assistant" when unknown. MCP descriptions and errors address the assistant as "you". Renamed: `reviewedByClaude` → `reviewedByAgent` (find_deals output), the listing view's `claude` → `agent`, CSS `.by-claude` → `.by-agent`. Design principle 16 records the rule; the design still says "Claude" in prose for the agent.
+- Admin's People and Usage tables got the `table.compact` style they never had.
+
+### Open
+- Recipes for other clients (ChatGPT, Cursor, VS Code, Gemini CLI) only once someone has verified each; the generic config covers them meanwhile.
+- claude.ai's labels change often; recheck the example when it does. Supporting client ID metadata documents (CIMD) would let people keep claude.ai's default.
+- The owner's display name stays "Owner" when the password comes from `set-password` (the Account header reads "Owner (john5788)"); the Account page can't change it yet.
+
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

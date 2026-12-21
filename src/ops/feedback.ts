@@ -44,7 +44,7 @@ const before = (ctx: UndoContext, listingId: number): FeedbackBefore => ({
 export const giveFeedbackOp = op({
   name: "give_feedback",
   summary: "👍/👎 on a listing, with reasons",
-  description: `Record a judgment on a listing: vote 1 or -1, and reasons. Personal reasons (${PERSONAL_REASONS.join(", ")}) change only your ranking. Factual reasons (${FACTUAL_REASONS.join(", ")}) are facts others see as warnings; Claude must say what shows it in note ("photo 3 shows a cracked screen"). too_expensive takes targetPrice; wrong_product takes model (a model id or key) when known; sold checks the listing's page at once. Replaces the earlier feedback from the same author.`,
+  description: `Record a judgment on a listing: vote 1 or -1, and reasons. Personal reasons (${PERSONAL_REASONS.join(", ")}) change only your ranking. Factual reasons (${FACTUAL_REASONS.join(", ")}) are facts others see as warnings; an assistant must say what shows it in note ("photo 3 shows a cracked screen"). too_expensive takes targetPrice; wrong_product takes model (a model id or key) when known; sold checks the listing's page at once. Replaces the earlier feedback from the same author.`,
   input: z
     .object({
       listingId: Id,
@@ -100,7 +100,7 @@ export const giveFeedbackOp = op({
 
 export const clearFeedbackOp = op({
   name: "clear_feedback",
-  summary: "Remove your feedback on a listing (Claude removes its own)",
+  summary: "Remove your feedback on a listing (an assistant removes its own)",
   input: z.object({ listingId: Id }).strict(),
   output: z.object({ listingId: z.number() }),
   rest: { method: "DELETE", path: "/api/listings/:listingId/feedback" },
@@ -144,7 +144,7 @@ export const addClaimOp = op({
   name: "add_claim",
   summary: "Say what a listing is: its model, or an axis value, with evidence",
   description:
-    "A fact about the listing everyone's want matching uses (your own claim always wins in your view). Claude's claims need evidence (\"case back photo shows 51mm\"). Values must be catalog values: see get_model; never invent them. Replaces your earlier claim on the same attribute.",
+    "A fact about the listing everyone's want matching uses (your own claim always wins in your view). An assistant's claims need evidence (\"case back photo shows 51mm\"). Values must be catalog values: see get_model; never invent them. Replaces your earlier claim on the same attribute.",
   input: ClaimIn,
   output: ClaimOut,
   rest: { method: "POST", path: "/api/listings/:listingId/claims" },

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Feedback (design §7.5): personal rows, one per user, listing and author (you, or Claude for
+// Feedback (design §7.5): personal rows, one per user, listing and author (you, or your assistant for
 // you). Other users only ever see factual reasons, through the system query below.
 import type { Database } from "bun:sqlite";
 import { isFactual } from "../../domain/feedback.ts";
@@ -78,7 +78,7 @@ export function deleteFeedback(
   );
 }
 
-/** Your feedback (and Claude's for you) on these listings. */
+/** Your feedback (and your assistant's for you) on these listings. */
 export function userFeedbackFor(
   db: Database,
   userId: number,

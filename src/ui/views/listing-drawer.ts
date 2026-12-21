@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The listing drawer (design §13): opens on a row click, closes on the same row or Escape. Price
-// target, price history, availability, notes (seller notes are private), feedback with Claude's
+// target, price history, availability, notes (seller notes are private), feedback with your assistant's
 // take and friend warnings, classification with claims and disputes, condition signals, want
 // matches, the pricing panel, and full details with photos.
 import type { OpOutput } from "../api.ts";
@@ -388,7 +388,7 @@ function feedbackSection(
           "clear",
         ),
     ),
-    f.claude && take("Claude's take", f.claude),
+    f.agent && take("Your assistant's take", f.agent),
     Object.keys(f.friendWarnings).length > 0 &&
       h(
         "p",
@@ -423,7 +423,7 @@ function notesSection(ctx: Ctx, v: ListingView): HTMLElement {
           h(
             "div",
             { class: "muted small" },
-            n.author === "agent" ? "Claude" : "You",
+            n.author === "agent" ? "Your assistant" : "You",
             n.topic === "seller" && h("span", { class: "badge" }, "private"),
             ` · ${ago(n.createdAt)}`,
             h(

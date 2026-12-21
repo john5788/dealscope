@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The web UI's entry (design §13): the page layout, hash routes, the drawer, and keeping things
-// current: refresh when the window regains focus (Claude may have changed things) unless you're
+// current: refresh when the window regains focus (your assistant may have changed things) unless you're
 // editing, re-poll the sidebar every 15 s, and Escape closes the drawer.
 import { ApiError, createClient, type Routes } from "./api.ts";
 import { type Ctx, type Me, runWithToast, type View } from "./context.ts";

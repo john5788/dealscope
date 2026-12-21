@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Feedback (design §7.5): one 👍/👎 per person per listing (and one from Claude for them), with
+// Feedback (design §7.5): one 👍/👎 per person per listing (and one from their assistant), with
 // reasons. Personal reasons change only your view; factual ones also write the shared facts:
 // a model claim, a condition signal, or a request for an availability check.
 import type { Database } from "bun:sqlite";
@@ -96,7 +96,7 @@ export function giveFeedback(
     !f.note?.trim()
   ) {
     throw new FeedbackError(
-      'Claude\'s factual reasons need a note saying what shows it, e.g. "photo 3 shows a cracked screen".',
+      'An assistant\'s factual reasons need a note saying what shows it, e.g. "photo 3 shows a cracked screen".',
     );
   }
   const price = listingObservations(db, f.listingId).at(-1)?.price ?? null;

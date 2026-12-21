@@ -3,7 +3,7 @@
 // authorization spec and claude.ai's connector client expect (checked against
 // https://claude.com/docs/connectors/building/authentication, December 2026):
 //   - clients register themselves (RFC 7591) as public clients; redirect URIs are https, or
-//     loopback http for Claude Code, whose port changes per session and is matched without it
+//     loopback http for command-line clients such as Claude Code, whose port changes per session and is matched without it
 //   - authorization code with S256 PKCE only; the code works once, for 10 minutes
 //   - access tokens last an hour; refresh tokens 30 days, rotated on every refresh, and a stale one
 //     gets invalid_grant

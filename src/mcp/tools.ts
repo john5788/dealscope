@@ -49,7 +49,7 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   give_feedback: {
     title: "Give feedback",
     intro:
-      "Record your judgment of a listing as 👍 or 👎 with reasons; this is Claude's main way to say what it thinks. Factual reasons (wrong_product, damaged, for_parts, bad_condition, scam, sold) become claims everyone's ranking can use; personal ones (too_expensive, not_my_spec, too_far, not_interested) shape only this user's view. Always give reasons, not just a vote, and a short note saying what you saw.",
+      "Record your judgment of a listing as 👍 or 👎 with reasons; this is your main way to say what you think. Factual reasons (wrong_product, damaged, for_parts, bad_condition, scam, sold) become claims everyone's ranking can use; personal ones (too_expensive, not_my_spec, too_far, not_interested) shape only this user's view. Always give reasons, not just a vote, and a short note saying what you saw.",
     example: {
       listingId: 812,
       vote: -1,
@@ -60,7 +60,7 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   searches: {
     title: "Searches",
     intro:
-      "The user's saved searches and Claude's scratch searches: list, create, edit, run, and see past runs. Prefer an existing search over a near-duplicate; use a scratch search (kind: scratch) to explore. For a specific product, make a want instead (wants → create).",
+      "The user's saved searches and your scratch searches: list, create, edit, run, and see past runs. Prefer an existing search over a near-duplicate; use a scratch search (kind: scratch) to explore. For a specific product, make a want instead (wants → create).",
     example: { action: "create", query: "garmin fenix 8 -band", kind: "scratch" },
   },
   wants: {
@@ -130,7 +130,7 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   preferences: {
     title: "Preferences",
     intro:
-      "The user's free-text preferences note, and Claude's suggested preferences. Propose lasting taste changes with suggest rather than editing the note, unless the user says it directly.",
+      "The user's free-text preferences note, and your suggested preferences. Propose lasting taste changes with suggest rather than editing the note, unless the user says it directly.",
     example: {
       action: "suggest",
       body: "Skip listings for parts.",
@@ -139,7 +139,7 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   },
   activity: {
     title: "Activity",
-    intro: "Every change the user or Claude made, and undo for one of them.",
+    intro: "Every change the user or you made, and undo for one of them.",
     example: { action: "list", actor: "agent", limit: 20 },
   },
   settings: {

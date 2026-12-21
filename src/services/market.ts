@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Market knowledge (design §7.9): price signals, supply and timing, product knowledge, and seller
-// notes. Reported by people, often through Claude. Shared unless marked private; only the reporter
+// notes. Reported by people, often through their assistant. Shared unless marked private; only the reporter
 // or the owner can change an item.
 import type { Database } from "bun:sqlite";
 import { loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
@@ -155,7 +155,7 @@ function toRow(db: Database, userId: number, o: ObservationInput): NewObservatio
   };
 }
 
-/** Record observations, all or none. Claude shows what it understood and saves after you confirm. */
+/** Record observations, all or none. The assistant shows what it understood and saves after you confirm. */
 export function addMarketObservations(
   db: Database,
   userId: number,

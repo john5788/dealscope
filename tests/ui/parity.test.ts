@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // UI parity (build plan §1, design §9): every operation the registry offers is reachable from the
-// web UI, except the few listed here with the reason and the MCP-only ones. Claude reaches all of
+// web UI, except the few listed here with the reason and the MCP-only ones. an assistant reaches all of
 // them over MCP.
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
@@ -8,9 +8,9 @@ import { join } from "node:path";
 import { OPS } from "../../src/ops/registry.ts";
 
 const NOT_IN_UI: Record<string, string> = {
-  get_context: "Claude's one-call summary; the UI's pages load the same things one by one",
+  get_context: "the assistant's one-call summary; the UI's pages load the same things one by one",
   suggest_preference:
-    "Claude proposes preferences; you edit them directly and answer its suggestions",
+    "the assistant proposes preferences; you edit them directly and answer its suggestions",
   get_want_matches:
     "the want page reads its matches through get_results, which adds the listing data",
 };

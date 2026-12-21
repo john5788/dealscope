@@ -60,13 +60,13 @@ describe("find_deals", () => {
       search: { id: s.id, name: "garmin fenix" },
       want: null,
       price: 300,
-      reviewedByClaude: false,
+      reviewedByAgent: false,
     });
-    expect(r.deals[0]?.why).toEqual(["new", "Claude hasn't reviewed it yet"]);
+    expect(r.deals[0]?.why).toEqual(["new", "not reviewed by you yet"]);
     expect(r.deals[0]?.reasons.length).toBeGreaterThan(0);
   });
 
-  test("the cursor: news comes once; unreviewed listings stay until Claude gives feedback", async () => {
+  test("the cursor: news comes once; unreviewed listings stay until the assistant gives feedback", async () => {
     const { w, id, deals } = await world();
     const first = await deals();
     expect(first.previousCursor).toBe(0);
@@ -74,11 +74,11 @@ describe("find_deals", () => {
     expect(getAgentState(w.db, w.owner.userId, CURSOR_KEY)).toBe(String(first.cursor));
     expect(first.deals.every((d) => d.why.includes("new"))).toBe(true);
 
-    // Nothing changed: the best three Claude hasn't reviewed come back, without "new".
+    // Nothing changed: the best three the assistant hasn't reviewed come back, without "new".
     const second = await deals();
     expect(second.previousCursor).toBe(first.cursor);
     expect(second.deals).toHaveLength(3);
-    expect(second.deals.every((d) => d.why.join() === "Claude hasn't reviewed it yet")).toBe(true);
+    expect(second.deals.every((d) => d.why.join() === "not reviewed by you yet")).toBe(true);
 
     for (const d of second.deals)
       await w.call("give_feedback", w.ownerAgent, {
@@ -86,12 +86,12 @@ describe("find_deals", () => {
         vote: 1,
         note: "fine",
       });
-    // Claude judged the best ones and nothing changed: nothing to show.
+    // The assistant judged the best ones and nothing changed: nothing to show.
     expect((await deals()).deals).toEqual([]);
     expect(id("a")).toBeGreaterThan(0);
   });
 
-  test("a target met is news, even on a listing Claude already judged", async () => {
+  test("a target met is news, even on a listing the assistant already judged", async () => {
     const { w, s, id, deals } = await world();
     await w.call("give_feedback", w.ownerAgent, { listingId: id("a"), vote: 1, note: "clean" });
     await w.call("mark_listing", w.owner, { listingId: id("a"), targetPrice: 280 });
@@ -103,7 +103,7 @@ describe("find_deals", () => {
     const r = await deals({ refresh: false });
     const a = r.deals.find((d) => d.listingId === id("a"));
     expect(a?.why).toEqual(["price dropped $30", "at or under your $280 target"]);
-    expect(a?.reviewedByClaude).toBe(true);
+    expect(a?.reviewedByAgent).toBe(true);
   });
 
   test("stale searches are refreshed first, and the drops show; refresh: false skips that", async () => {
@@ -149,7 +149,7 @@ describe("find_deals", () => {
     expect(r.more).toBe(3);
   });
 
-  test("it's Claude's call in the activity log, and can't be undone", async () => {
+  test("it's the assistant's call in the activity log, and can't be undone", async () => {
     const { w, deals } = await world();
     await deals();
     const log = await w.call<{ items: { op: string; actor: string; undoable: boolean }[] }>(

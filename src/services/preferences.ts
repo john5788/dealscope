@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Preferences (design §7.5, §10): the free-text note (no automatic effect on ranking; the agent
-// applies it) and suggestions Claude proposes from your feedback, which become explicit ranking
+// applies it) and suggestions your assistant proposes from your feedback, which become explicit ranking
 // rules only when you accept them.
 import type { Database } from "bun:sqlite";
 import { allUserFeedback } from "../db/repo/feedback.ts";
@@ -73,7 +73,7 @@ export function resolveSuggestion(
 }
 
 /**
- * Patterns in your feedback worth suggesting (for Claude to propose with suggest_preference).
+ * Patterns in your feedback worth suggesting (for the assistant to propose with suggest_preference).
  * Suggestions already made, accepted or dismissed are never proposed again.
  */
 export function feedbackSuggestions(db: Database, userId: number) {

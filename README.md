@@ -1,12 +1,12 @@
 # Dealscope
 
-Dealscope collects search results from used marketplaces (Facebook Marketplace, Craigslist, OfferUp and eBay) and puts them in one place. It works out which product each listing is, compares prices against comparable sales, and ranks results by your own preferences, with the reasons shown. It has a web UI and an MCP interface, so Claude can do anything the UI can: "did you find anything good for me?", "I want a Fenix 8 51mm sapphire under $600".
+Dealscope collects search results from used marketplaces (Facebook Marketplace, Craigslist, OfferUp and eBay) and puts them in one place. It works out which product each listing is, compares prices against comparable sales, and ranks results by your own preferences, with the reasons shown. It has a web UI and an MCP interface, so an AI assistant (Claude, ChatGPT, or any other that supports MCP) can do anything the UI can: "did you find anything good for me?", "I want a Fenix 8 51mm sapphire under $600".
 
 It's self-hosted and open source, for one person or a small invite-only group: you, plus a few friends. It runs on your own computer or on your own server. No telemetry, no public sign-up.
 
-> **Status:** 1.2.1. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
+> **Status:** 1.3.0. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
 
-**Contents:** [Running it](#running-it) · [First run](#first-run) · [Connecting Claude](#connecting-claude) · [Running it on a server](#running-it-on-a-server) · [Friends](#friends) · [Sources and their limits](#sources-and-their-limits) · [eBay setup](#ebay-setup) · [Configuration](#configuration) · [Development](#development) · [License](#license)
+**Contents:** [Running it](#running-it) · [First run](#first-run) · [Connecting an AI assistant](#connecting-an-ai-assistant) · [Running it on a server](#running-it-on-a-server) · [Friends](#friends) · [Sources and their limits](#sources-and-their-limits) · [eBay setup](#ebay-setup) · [Configuration](#configuration) · [Development](#development) · [License](#license)
 
 ## Running it
 
@@ -34,36 +34,56 @@ Each archive includes the license (`LICENSE`), the licenses of the software bund
 1. Open <http://127.0.0.1:8780>. On your own computer you're the owner straight away, with no password, because nothing else can reach it.
 2. Open **Settings** and type your **home city or ZIP** and a **radius in miles**. Dealscope has no default location and never asks for coordinates; it looks the city up in an offline list of US places. In the **Sources** section, turn sources on or off and pick your **Craigslist regions** (the nearest are suggested).
 3. Optional: add eBay keys ([eBay setup](#ebay-setup)). Without them, Dealscope still searches the other three sites, but its product catalog is much weaker.
-4. Create a **search** ("garmin") to browse a category, or a **want** ("Fenix 8 51mm sapphire under $600") for one product. Press Run, or ask Claude.
+4. Create a **search** ("garmin") to browse a category, or a **want** ("Fenix 8 51mm sapphire under $600") for one product. Press Run, or ask your AI assistant.
 
 **Searches run when you ask.** Dealscope doesn't contact the marketplaces in the background unless you turn the scheduler on: set `enabled = true` under `[scheduler]` in `config.toml` and restart. Then searches and wants with a schedule (every 6 h, say) refresh on their own, politely spaced, and back off from a site that's failing.
 
-## Connecting Claude
+## Connecting an AI assistant
 
-Dealscope's MCP endpoint is `/mcp` on the same address as the web UI.
+Dealscope is a remote MCP server: its endpoint is `/mcp` on the same address as the web UI. Any AI assistant that supports remote MCP servers can use it (Claude, ChatGPT, editors such as Cursor and VS Code, command-line agents). The **Account** page's **Connect an AI assistant** section has the steps for the address you're on, with buttons to copy what you need.
+
+An assistant signs in one of two ways:
+
+- **OAuth**, for apps that sign in for you, such as chat apps on the web. Add `https://your-domain/mcp` as a remote MCP server (or "custom connector") and choose OAuth. The app registers itself with Dealscope (dynamic client registration) and sends you to Dealscope's sign-in page, where you approve it. Each person who adds it connects as themselves and sees only their own data. Connected apps are listed on the Account page, where you can disconnect them.
+- **A personal access token**, for apps you configure yourself: command-line agents, editors, scripts. Create one on your **Account** page and have the app send it as `Authorization: Bearer <token>`. Each token is named, so the activity log shows which one did what; revoke it there too. On your own computer, before sign-in is set up, no token is needed.
+
+Apps configured with a file usually take something like this (the file and the exact keys differ between apps):
+
+```json
+{
+  "mcpServers": {
+    "dealscope": {
+      "url": "https://your-domain/mcp",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+**Apps that connect from their maker's servers** (most chat apps, such as claude.ai) need Dealscope at a public https address on the standard port (443), so they work with Dealscope on a server, not on your own computer. A desktop app whose connectors work that way can still reach a local Dealscope through a local bridge such as [mcp-remote](https://github.com/geelen/mcp-remote), a community tool that needs Node.js, added as a local MCP server:
+
+```json
+{
+  "mcpServers": {
+    "dealscope": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "http://127.0.0.1:8780/mcp", "--allow-http"]
+    }
+  }
+}
+```
+
+**Claude, step by step** (the setup Dealscope is tested with):
 
 |                               | On your computer                                                      | On your server                                                                         |
 | ----------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
 | **Claude Code**               | `claude mcp add --transport http dealscope http://127.0.0.1:8780/mcp` | the same with `https://your-domain/mcp` and `--header "Authorization: Bearer <token>"` |
-| **claude.ai** (web and phone) | can't reach your computer                                             | Settings → Connectors → Add custom connector → `https://your-domain/mcp`               |
-| **Claude desktop app**        | through a local bridge (below)                                        | the same custom connector as claude.ai                                                 |
+| **claude.ai** (web and phone) | can't reach your computer                                             | Customize → Connectors → + Add → Add custom connector → `https://your-domain/mcp`      |
+| **Claude Desktop**            | through the local bridge above (`claude_desktop_config.json`)         | the same custom connector as claude.ai                                                 |
 
-- **Tokens:** once sign-in is on (always, on a server), Claude Code needs a **personal access token**. Create one on your **Account** page; the page shows the whole `claude mcp add` line to copy. Each token is named, so the activity log shows which client did what. Revoke it there too.
-- **claude.ai** connects from Anthropic's cloud, so it needs your server's public HTTPS address. When you add the connector, it sends you to Dealscope's sign-in page and asks you to approve the connection. Each friend who adds it connects as themselves and sees only their own data. Connected apps are listed on the Account page, where you can disconnect them.
-- **The Claude desktop app's** custom connectors also connect from Anthropic's cloud, not from your computer, so they can't reach `127.0.0.1`. To use a local Dealscope from the desktop app, run it as a local server through a bridge such as [mcp-remote](https://github.com/geelen/mcp-remote), a community tool that needs Node.js. In `claude_desktop_config.json`:
+For claude.ai, choose **OAuth** as the sign-in method and, if asked how Claude identifies itself, **Automatic registration (DCR)**, then click **Connect**. On a Team or Enterprise plan, an owner of the Claude organization adds the connector first (Organization settings → Connectors), then each member clicks Connect.
 
-  ```json
-  {
-    "mcpServers": {
-      "dealscope": {
-        "command": "npx",
-        "args": ["-y", "mcp-remote", "http://127.0.0.1:8780/mcp", "--allow-http"]
-      }
-    }
-  }
-  ```
-
-Then ask: "did you find anything good for me?" Everything Claude changes shows in the **Activity** page, attributed to it, and can be undone.
+Then ask: "did you find anything good for me?" Everything an assistant changes shows in the **Activity** page under its name, and can be undone.
 
 ## Running it on a server
 
@@ -101,18 +121,18 @@ Run Dealscope on a server (a VPS) to reach it from anywhere and connect claude.a
 
 ## Friends
 
-**Inviting:** on the **Admin** page, invite someone. You get a link that works once, for 7 days; send it yourself (Dealscope has no email). Your friend picks a username and password, and has their own searches, wants and Claude connection. Invites need sign-in set up first.
+**Inviting:** on the **Admin** page, invite someone. You get a link that works once, for 7 days; send it yourself (Dealscope has no email). Your friend picks a username and password, and has their own searches, wants and assistant connection. Invites need sign-in set up first.
 
 **Managing:** the Admin page lists everyone, can disable and re-enable people (disabling ends their sessions, tokens and connected apps at once), makes one-use password-reset links (valid 24 hours), and shows usage per person: runs, requests to each site, searches and wants. If you forget your own password, run `dealscope set-password` on the machine Dealscope runs on.
 
 **Quotas** apply to members; the owner has none. Change them on the Admin page or in `config.toml`'s `[quotas]`:
 
-|                                                            | Default   |
-| ---------------------------------------------------------- | --------- |
-| Saved searches per member                                  | 20        |
-| Wants per member                                           | 10        |
-| Active scratch searches (Claude's explorations) per member | 10        |
-| Schedules no more often than                               | every 2 h |
+|                                                                  | Default   |
+| ---------------------------------------------------------------- | --------- |
+| Saved searches per member                                        | 20        |
+| Wants per member                                                 | 10        |
+| Active scratch searches (an assistant's explorations) per member | 10        |
+| Schedules no more often than                                     | every 2 h |
 
 **Everyone's requests come from the same server address,** so politeness is shared. Each site has an hourly and a daily **request budget** for the whole instance (in `config.toml`; 0 means no limit), and the Admin page shows how much of it each person used. When a budget runs out, scheduled runs wait, and runs someone asks for skip that site and say so. Runs are taken in turn by person, so one person's many searches can't hold up everyone else's.
 
@@ -131,7 +151,7 @@ Run Dealscope on a server (a VPS) to reach it from anywhere and connect claude.a
 
 Every source is paced (one request at a time, with gaps between pages) and backs off after errors. A source that blocks Dealscope (403, a challenge page, a login wall) is marked **blocked** on the Sources page and left alone until a manual "test now" succeeds. Dealscope never spoofs, solves CAPTCHAs, or uses proxies to get around a block.
 
-**Sold prices:** none of these sites offers real sold prices to a tool like this. Dealscope's comparables are, strongest first: local listings that disappeared or that you bought ("Bought it"), sales people report (you can tell Claude "it sold for $450"), an estimate calibrated from eBay asking prices, and live eBay asking prices. Each is labeled for what it is. An asking price is never shown as a sold price.
+**Sold prices:** none of these sites offers real sold prices to a tool like this. Dealscope's comparables are, strongest first: local listings that disappeared or that you bought ("Bought it"), sales people report (you can tell your assistant "it sold for $450"), an estimate calibrated from eBay asking prices, and live eBay asking prices. Each is labeled for what it is. An asking price is never shown as a sold price.
 
 ## eBay setup
 
@@ -155,7 +175,7 @@ eBay is optional, but it's where Dealscope learns its product catalog: models, s
 ## Configuration
 
 - **`config.toml`** in the home folder: listen address, trusted hosts and proxies, `public_url`, the scheduler, quotas, and each source's on/off, page limits and request budget. Dealscope writes a commented copy on first run; [`config.example.toml`](config.example.toml) is the same file. Restart after editing it by hand. The Admin page changes sources, budgets, quotas and trusted hosts in the same file, without a restart.
-- **`.env`** in the home folder: secrets only (the eBay keys). See [`.env.example`](.env.example). Secrets are never shown in the UI or to Claude.
+- **`.env`** in the home folder: secrets only (the eBay keys). See [`.env.example`](.env.example). Secrets are never shown in the UI or to an assistant.
 - **Environment variables** override `config.toml`: `DEALSCOPE_HOST`, `DEALSCOPE_PORT`, `DEALSCOPE_TRUSTED_HOSTS`, `DEALSCOPE_TRUSTED_PROXIES` and `DEALSCOPE_PUBLIC_URL` (lists comma-separated), and `DEALSCOPE_HOME` for the home folder.
 - **Per person**, in Settings: home city and radius, default schedule, and each source's on/off, location, radius and options. Searches and wants can override them.
 

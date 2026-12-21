@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Account (design §13): your password (or, before sign-in is set up, the owner's first one),
-// personal access tokens for Claude Code and scripts, apps connected with OAuth such as claude.ai,
+// connecting an AI assistant, personal access tokens for assistants and scripts, apps connected with
+// OAuth such as claude.ai,
 // and signing out of other sessions.
 import { ApiError } from "../api.ts";
 import { createToken, setPassword, signOut, signOutOthers } from "../auth.ts";
 import type { Ctx, View } from "../context.ts";
 import { fill, h, toast } from "../dom.ts";
 import { ago } from "../format.ts";
+import { connectAssistantSection, copyBox } from "./connect-assistant.ts";
 import { passwordInput, textInput } from "./signin.ts";
 
 const message = (err: unknown) => (err instanceof ApiError ? err.message : String(err));
@@ -93,7 +95,7 @@ export function accountView(ctx: Ctx): View {
     const tokenName = h("input", {
       type: "text",
       name: "token-name",
-      placeholder: "Claude Code on my laptop",
+      placeholder: "e.g. assistant on my laptop",
       maxlength: 60,
     });
     const shown = h("div");
@@ -111,17 +113,24 @@ export function accountView(ctx: Ctx): View {
               h(
                 "div",
                 { class: "panel" },
-                h("p", null, h("strong", null, "Copy it now: "), "it won't be shown again."),
-                h("pre", { class: "secret" }, t.token),
+                h(
+                  "p",
+                  null,
+                  h("strong", null, `Token “${t.name}” created. `),
+                  "Copy what you need now: the token won't be shown again.",
+                ),
                 h(
                   "p",
                   { class: "muted small" },
-                  "Claude Code: ",
-                  h(
-                    "code",
-                    null,
-                    `claude mcp add --transport http dealscope ${origin}/mcp --header "Authorization: Bearer ${t.token}"`,
-                  ),
+                  "Your assistant or script sends it as this header, with the address in Connect an AI assistant above:",
+                ),
+                copyBox(`Authorization: Bearer ${t.token}`, "Copy header"),
+                h("p", { class: "muted small" }, "The token alone, for apps that ask for it:"),
+                copyBox(t.token, "Copy token"),
+                h("p", { class: "muted small" }, "For Claude Code, run this in a terminal:"),
+                copyBox(
+                  `claude mcp add --transport http dealscope ${origin}/mcp --header "Authorization: Bearer ${t.token}"`,
+                  "Copy command",
                 ),
               ),
             );
@@ -230,6 +239,7 @@ export function accountView(ctx: Ctx): View {
         ),
       ),
       passwordForm,
+      connectAssistantSection({ origin, signInEnabled: me.signInEnabled }),
       h(
         "section",
         null,
@@ -237,7 +247,7 @@ export function accountView(ctx: Ctx): View {
         h(
           "p",
           { class: "muted" },
-          "For Claude Code and scripts. Each acts as you; its name shows in your Activity.",
+          "For AI assistants you configure yourself (command-line tools, editors) and scripts. Each acts as you, and its name shows in your Activity next to what it did. Revoke one here if a machine is lost or you stop using it.",
         ),
         tokenForm,
         shown,
@@ -250,7 +260,7 @@ export function accountView(ctx: Ctx): View {
         h(
           "p",
           { class: "muted" },
-          `Apps you connected by signing in, such as claude.ai and the Claude desktop app (add ${origin}/mcp as a custom connector).`,
+          "Apps you connected by signing in (OAuth), such as claude.ai. Disconnect one here to cut it off.",
         ),
         appList,
       ),

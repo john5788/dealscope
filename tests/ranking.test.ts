@@ -78,17 +78,17 @@ describe("adjustments", () => {
       "flagged scam by 2 people",
     ],
     [
-      "Claude's 👍",
+      "the assistant's 👍",
       { agent: { vote: 1, reasons: [], note: "clean 51mm" } },
       6,
-      "Claude: clean 51mm",
+      "Your assistant: clean 51mm",
     ],
-    ["Claude's 👎", { agent: { vote: -1, reasons: [] } }, -15, "Claude gave it 👎"],
+    ["the assistant's 👎", { agent: { vote: -1, reasons: [] } }, -15, "your assistant gave it 👎"],
     [
-      "Claude's factual reason, at half weight",
+      "the assistant's factual reason, at half weight",
       { agent: { vote: null, reasons: ["damaged"] } },
       -15,
-      "Claude: damaged",
+      "Your assistant: damaged",
     ],
     ["want match", { want: { level: "match", reasons: [] } }, 10, "matches your want"],
     [

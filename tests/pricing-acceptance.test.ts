@@ -59,7 +59,7 @@ test("milestone 5: pasted sold prices change a want's range and offer, and calib
   expect(before?.comparables.calibration).toEqual({ factor: 1, points: 0, calibrated: false });
   expect(getCalibrationRow(db, "all", "used")).toBeNull();
 
-  // "Here's a screenshot of eBay sold prices": Claude reads six sales and records them.
+  // "Here's a screenshot of eBay sold prices": the assistant reads six sales and records them.
   const pasted = "Sold: $540, $555, $520, $560, $545, $530";
   const prices = [...pasted.matchAll(/\$(\d+)/g)].map((m) => Number(m[1]));
   addMarketObservations(

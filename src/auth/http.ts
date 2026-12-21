@@ -3,7 +3,7 @@
 // person (design §9: sign-in, accepting an invite, changing a password, creating a token), plus
 // OAuth for /mcp.
 //   - The web UI: a session cookie (HttpOnly, SameSite=Strict, Secure over https).
-//   - Claude Code, scripts: a personal access token as Authorization: Bearer.
+//   - command-line assistants and scripts: a personal access token as Authorization: Bearer.
 //   - claude.ai: an OAuth access token on /mcp.
 //   - On this computer with sign-in off and one user: the owner, with no credentials ("local").
 //   - X-Forwarded-For and X-Forwarded-Proto count only from a configured proxy address.

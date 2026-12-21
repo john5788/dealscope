@@ -84,7 +84,7 @@ export function changesView(ctx: Ctx): View {
           h(
             "p",
             { class: "muted" },
-            "Search above to start, or ask Claude for a product: it can create wants for you.",
+            "Search above to start, or ask your AI assistant for a product: it can create wants for you.",
           ),
         ),
       [...days].map(([day, list]) =>

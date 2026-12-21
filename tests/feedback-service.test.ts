@@ -168,7 +168,7 @@ describe("feedback", () => {
     ).not.toBe("match");
   });
 
-  test("Claude's feedback is attributed, needs evidence for facts, and counts at half weight", async () => {
+  test("the assistant's feedback is attributed, needs evidence for facts, and counts at half weight", async () => {
     const {
       ids: [id],
     } = await observe(me, [fenix(600)]);
@@ -189,7 +189,7 @@ describe("feedback", () => {
     expect(getFeedback(db, me, id as number, "agent")?.author).toBe("agent");
     const after = score(me, id as number);
     expect(after?.reasons).toContain("damaged");
-    expect(after?.reasons).toContain("Claude: damaged");
+    expect(after?.reasons).toContain("Your assistant: damaged");
   });
 
   test("new feedback replaces the old, effects included; clearing removes them", async () => {

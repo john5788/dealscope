@@ -178,7 +178,7 @@ describe("feedback", () => {
       [
         { userId: 2, reasons: ["damaged", "too_expensive"] },
         { userId: 3, reasons: ["damaged"] },
-        { userId: 3, reasons: ["damaged", "scam"] }, // Sam's Claude: still Sam
+        { userId: 3, reasons: ["damaged", "scam"] }, // Sam's assistant: still Sam
         { userId: 1, reasons: ["for_parts"] }, // mine: not a friend warning
       ],
       1,

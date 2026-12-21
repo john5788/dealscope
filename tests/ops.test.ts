@@ -148,7 +148,7 @@ describe("a search, end to end through the operations", () => {
     expect(urls).toEqual([["https://images.craigslist.org/a.jpg"]]);
   });
 
-  test("Claude may delete only its own scratch searches unless the user asked", async () => {
+  test("an assistant may delete only its own scratch searches unless the user asked", async () => {
     const w = opsWorld();
     const saved = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
     const scratch = await w.call<{ id: number }>("create_search", w.ownerAgent, {

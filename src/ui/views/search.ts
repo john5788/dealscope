@@ -414,11 +414,11 @@ export function searchView(ctx: Ctx, searchId: number): View {
           h(
             "span",
             { class: "badge" },
-            `Claude's scratch${days !== null ? ` · expires in ${days} d` : ""}`,
+            `Assistant's scratch${days !== null ? ` · expires in ${days} d` : ""}`,
           ),
         s.createdBy === "agent" &&
           s.kind !== "scratch" &&
-          h("span", { class: "badge" }, "created by Claude"),
+          h("span", { class: "badge" }, "created by your assistant"),
         s.archivedAt && h("span", { class: "badge badge-gone" }, "archived"),
       ),
       h("p", { class: "query" }, h("code", null, s.query)),

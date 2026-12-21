@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Preferences (design §7.5): the free-text note, and suggestions Claude proposes. An accepted
+// Preferences (design §7.5): the free-text note, and suggestions your assistant proposes. An accepted
 // suggestion carrying a rule becomes an explicit, visible ranking rule; nothing is applied
 // silently. Personal: every call takes the user.
 import type { Database } from "bun:sqlite";

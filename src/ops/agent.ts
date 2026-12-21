@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Claude's own operations (design §9.2 "Agent", §10): find_deals and a listing's photos. Both are
+// The assistant's own operations (design §9.2 "Agent", §10): find_deals and a listing's photos. Both are
 // MCP-only: the UI has its own pages for what changed, and shows photos through /api/image.
 import { z } from "zod";
 import {
@@ -14,10 +14,10 @@ import { Id, op, typed } from "./op.ts";
 
 export const findDealsOp = op({
   name: "find_deals",
-  summary: "Find what's worth a look now: Claude's answer to “anything good for me?”",
+  summary: "Find what's worth a look now: the answer to “anything good for me?”",
   description: [
     'The one call for "did you find anything good for me?" (or "any deals?", "anything new?").',
-    "It refreshes saved searches and active wants not run in the last 2 hours (stopping after about a minute), then returns a ranked shortlist since you last asked: new and likely want matches, new and dropped listings, targets met, and the best listings Claude hasn't reviewed yet.",
+    "It refreshes saved searches and active wants not run in the last 2 hours (stopping after about a minute), then returns a ranked shortlist since you last asked: new and likely want matches, new and dropped listings, targets met, and the best listings you haven't reviewed yet.",
     "Passed, gone, hidden, thumbs-downed and scam-flagged listings are left out. Your wants' matches come first, then saved searches.",
     "Each deal has why it's listed, the score's reasons, warnings, the want match level, the comparable range and which kind it is (sold or estimated from asking prices), a suggested offer and seller questions.",
     "Then look closer at the promising ones with get_listing (includePhotos for condition), and record your take with give_feedback.",
@@ -48,7 +48,7 @@ export const findDealsOp = op({
   rest: null,
   mcp: { tool: "find_deals" },
   permission: "member",
-  // It runs searches and moves Claude's change-log cursor on; neither can be undone.
+  // It runs searches and moves the assistant's change-log cursor on; neither can be undone.
   writes: true,
   async: true,
   undo: "never",
@@ -68,7 +68,7 @@ export const findDealsOp = op({
 
 export const getListingPhotosOp = op({
   name: "get_listing_photos",
-  summary: "A listing's photos, as images Claude can look at",
+  summary: "A listing's photos, as images you can look at",
   description:
     "Returns up to maxPhotos of the listing's photos as images, so you can check condition, size, lens or model. Without fetched details there's only the thumbnail: fetch them with listings → details first.",
   input: z

@@ -219,7 +219,7 @@ export const NOTE_KINDS: { value: string; label: string }[] = [
 export const noteKindLabel = (k: string): string =>
   NOTE_KINDS.find((x) => x.value === k)?.label ?? k;
 
-/** Where a listing's value came from (design §13: rules, Claude, you, a friend). */
+/** Where a listing's value came from (design §13: rules, your assistant, you, a friend). */
 export function fromLabel(from: string | null): string {
   if (!from) return "";
   return (
@@ -228,7 +228,7 @@ export function fromLabel(from: string | null): string {
         you: "you",
         owner: "the owner",
         people: "a friend",
-        agent: "Claude",
+        agent: "your assistant",
         rules: "rules",
       } as Record<string, string>
     )[from] ?? from
@@ -237,13 +237,15 @@ export function fromLabel(from: string | null): string {
 
 /** Who made a claim: yours by name, other people's without saying who (design §7.4). */
 export function claimSource(source: string, mine: boolean): string {
-  if (mine) return source === "agent" ? "your Claude" : "you";
+  if (mine) return source === "agent" ? "your assistant" : "you";
   return (
     (
-      { rules: "rules", agent: "someone's Claude", user: "a friend", owner: "the owner" } as Record<
-        string,
-        string
-      >
+      {
+        rules: "rules",
+        agent: "someone's assistant",
+        user: "a friend",
+        owner: "the owner",
+      } as Record<string, string>
     )[source] ?? source
   );
 }
@@ -306,7 +308,7 @@ export const opLabel = (op: string): string =>
   OP_LABELS[op] ?? op.charAt(0).toUpperCase() + op.slice(1).replaceAll("_", " ");
 
 export const actorLabel = (actor: string, via: string | null): string =>
-  actor === "agent" ? `Claude${via && via !== "local" ? ` (${via})` : ""}` : "You";
+  actor === "agent" ? (via && via !== "local" ? via : "Your assistant") : "You";
 
 /** Parse a money field: "" is null, otherwise a non-negative number or an error message. */
 export function parseMoney(s: string | boolean | string[] | undefined): number | null | Error {

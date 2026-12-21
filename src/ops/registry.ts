@@ -35,7 +35,7 @@ let byName = new Map<string, OpDef<never, unknown>>();
 export const listActivityOp = op({
   name: "list_activity",
   summary:
-    "Your activity log, newest first: every change you or Claude made, and whether it can be undone",
+    "Your activity log, newest first: every change you or your assistant made, and whether it can be undone",
   input: z
     .object({ actor: z.enum(["user", "agent"]).optional(), op: z.string().optional(), ...ListOpts })
     .strict(),

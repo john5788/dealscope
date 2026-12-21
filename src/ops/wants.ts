@@ -225,7 +225,7 @@ export const deleteWantOp = op({
   name: "delete_want",
   summary: "Delete a want and its generated searches",
   description:
-    'Can\'t be undone. Claude may delete a want only when the user explicitly asked (userAsked: true); otherwise pause it (update_want with status: "paused").',
+    'Can\'t be undone. You may delete a want only when the user explicitly asked (userAsked: true); otherwise pause it (update_want with status: "paused").',
   input: z.object({ wantId: Id, userAsked: z.boolean().optional() }).strict(),
   output: z.object({ deleted: z.number() }),
   rest: { method: "DELETE", path: "/api/wants/:wantId" },
@@ -237,7 +237,7 @@ export const deleteWantOp = op({
     const w = requireWant(ctx, i.wantId);
     if (ctx.caller.actor === "agent" && !i.userAsked) {
       throw new ServiceError(
-        "Claude can delete a want only when the user explicitly asked (userAsked: true). Pause it instead.",
+        "You can delete a want only when the user explicitly asked (userAsked: true). Pause it instead.",
         "forbidden",
       );
     }

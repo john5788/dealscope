@@ -262,7 +262,7 @@ export function restoreSearch(db: Database, userId: number, before: SearchRow): 
 
 /**
  * Delete a search with its runs, observations, hides and changes, then listings nobody needs any
- * more (design §5.1). Claude may delete only its own scratch searches unless you asked it to
+ * more (design §5.1). An assistant may delete only its own scratch searches unless you asked it to
  * (design §10.4). Want searches go with their want.
  */
 export function deleteSearch(
@@ -280,7 +280,7 @@ export function deleteSearch(
     !(s.kind === "scratch" && s.created_by === "agent")
   ) {
     throw new SearchError(
-      "Claude can delete only its own scratch searches. Archive it instead, or delete it if the user explicitly asked (userAsked: true).",
+      "You can delete only your own scratch searches. Archive it instead, or delete it if the user explicitly asked (userAsked: true).",
     );
   }
   db.transaction(() => {

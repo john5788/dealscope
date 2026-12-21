@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Preferences (design §13): the free-text note Claude follows, Ctrl/Cmd+S to save, "last updated
-// by Claude/you", unsaved edits that survive the refresh on window focus, and Claude's pending
+// Preferences (design §13): the free-text note your assistant follows, Ctrl/Cmd+S to save, "last updated
+// by your assistant/you", unsaved edits that survive the refresh on window focus, and the assistant's pending
 // suggestions with Accept and Dismiss.
 import type { OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
@@ -17,7 +17,7 @@ export function preferencesView(ctx: Ctx): View {
     rows: 16,
     "aria-label": "Your preferences",
     placeholder:
-      "What you're after, deal-breakers, price limits… Claude reads this before every shopping answer.",
+      "What you're after, deal-breakers, price limits… Your AI assistant reads this before every shopping answer.",
   });
   const status = h("p", { class: "muted small" });
   const save = h("button", { type: "button", class: "primary" }, "Save");
@@ -27,7 +27,8 @@ export function preferencesView(ctx: Ctx): View {
 
   const dirty = () => text.value !== saved;
   const showStatus = () => {
-    const by = prefs?.updatedBy === "agent" ? "Claude" : prefs?.updatedBy === "user" ? "you" : null;
+    const by =
+      prefs?.updatedBy === "agent" ? "your assistant" : prefs?.updatedBy === "user" ? "you" : null;
     status.textContent = dirty()
       ? "Unsaved changes (Ctrl+S or ⌘S saves)."
       : by
@@ -59,12 +60,12 @@ export function preferencesView(ctx: Ctx): View {
 
   function suggestionList(s: Suggestions) {
     return [
-      h("h2", null, `Suggestions from Claude (${s.total})`),
+      h("h2", null, `Suggestions from your assistant (${s.total})`),
       s.items.length === 0 &&
         h(
           "p",
           { class: "muted" },
-          "None waiting. When Claude notices a pattern in your feedback, it suggests a preference here instead of changing anything itself.",
+          "None waiting. When your assistant notices a pattern in your feedback, it suggests a preference here instead of changing anything itself.",
         ),
       h(
         "ul",
@@ -149,7 +150,7 @@ export function preferencesView(ctx: Ctx): View {
       h(
         "p",
         { class: "muted" },
-        "Your standing instructions. Claude follows them; you and Claude can both edit them.",
+        "Your standing instructions. Your AI assistant follows them; you and it can both edit them.",
       ),
     ),
     text,

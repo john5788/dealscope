@@ -107,7 +107,7 @@ export function settingsView(ctx: Ctx): View {
                 h(
                   "small",
                   { class: "muted" },
-                  "The scheduler is off on this instance, so schedules are kept but nothing runs them; searches run only when you or Claude ask. The owner turns it on with [scheduler] enabled = true in config.toml.",
+                  "The scheduler is off on this instance, so schedules are kept but nothing runs them; searches run only when you or your assistant ask. The owner turns it on with [scheduler] enabled = true in config.toml.",
                 ),
             ),
           ),

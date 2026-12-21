@@ -207,7 +207,7 @@ export function wantView(ctx: Ctx, wantId: number): View {
           "div",
           { class: "title-row" },
           h("h1", null, w.name),
-          w.createdBy === "agent" && h("span", { class: "badge" }, "created by Claude"),
+          w.createdBy === "agent" && h("span", { class: "badge" }, "created by your assistant"),
           h(
             "select",
             {

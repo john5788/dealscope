@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The run queue (design §12). Every run goes through it, whether the scheduler, the UI or Claude
+// The run queue (design §12). Every run goes through it, whether the scheduler, the UI or an assistant
 // asked for it:
 //   - at most one run per search at a time: asking for a search that's already queued or running
 //     joins that run instead of starting another
 //   - at most 2 runs at once overall, to stay polite
-//   - runs someone is waiting for (UI, Claude) start before scheduled ones; a scheduled run that
+//   - runs someone is waiting for (UI, assistant) start before scheduled ones; a scheduled run that
 //     someone asks for while it waits moves up and takes their trigger
 //   - fair across users: within each of those two lanes, runs are taken round-robin by user (the
 //     one served longest ago goes next), so one person's many searches can't starve the others

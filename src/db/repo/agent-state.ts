@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// What Claude keeps between conversations, per user (design §5 agent_state): today, the change-log
+// What your assistant keeps between conversations, per user (design §5 agent_state): today, the change-log
 // cursor find_deals reads from and moves on.
 import type { Database } from "bun:sqlite";
 

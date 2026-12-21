@@ -192,7 +192,7 @@ export function authorizePage(query: string, me: { username: string }): HTMLElem
             h(
               "p",
               { class: "warn" },
-              "This app runs on your own computer (it returns to a local address). Allow it only if you just started connecting it yourself, for example from Claude Code.",
+              "This app runs on your own computer (it returns to a local address). Allow it only if you just started connecting it yourself, for example from an AI assistant on the command line.",
             ),
           h(
             "div",

@@ -140,7 +140,7 @@ describe("every route needs sign-in when exposed (design §16)", () => {
 });
 
 describe("personal access tokens", () => {
-  test("made in the UI, used by Claude Code and scripts, revoked at once", async () => {
+  test("made in the UI, used by assistants and scripts, revoked at once", async () => {
     const w = authWorld();
     const owner = await w.setUp();
     const made = await json<{ token: string; id: number }>(

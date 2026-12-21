@@ -251,7 +251,7 @@ export const updatePreferencesOp = op({
   name: "update_preferences",
   summary: "Replace or append to your preferences note",
   description:
-    "The free-text note Claude follows (wanted models, deal-breakers, price limits). Only change it when the user says so directly; otherwise propose with suggest_preference.",
+    "The free-text note you follow (wanted models, deal-breakers, price limits). Only change it when the user says so directly; otherwise propose with suggest_preference.",
   input: z
     .object({
       body: z.string().max(20_000),

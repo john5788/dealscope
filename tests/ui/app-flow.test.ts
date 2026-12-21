@@ -152,7 +152,7 @@ describe("preferences", () => {
       "Only sapphire models.",
     );
 
-    // Claude edits it meanwhile; you have unsaved text; the window regains focus.
+    // Your assistant edits it meanwhile; you have unsaved text; the window regains focus.
     await w.call("update_preferences", w.ownerAgent, {
       body: "Only sapphire models. Nothing over $600.",
     });

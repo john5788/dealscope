@@ -210,7 +210,7 @@ describe("matches", () => {
 });
 
 describe("claims", () => {
-  test("values are checked; Claude needs evidence; only your own can be withdrawn", () => {
+  test("values are checked; an assistant needs evidence; only your own can be withdrawn", () => {
     const id = listing("Garmin Fenix 8 51mm");
     expect(() =>
       addClaim(db, me, { listingId: id, attr: "display type", value: "oled", by: "user" }, T1),

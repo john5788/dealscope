@@ -60,7 +60,7 @@ export const revokeTokenOp = op({
   name: "revoke_token",
   summary: "Revoke one of your personal access tokens; it stops working at once",
   description:
-    "Revoke a personal access token by id (from list_tokens). Whatever uses it (Claude Code, a script) loses access immediately; this can't be undone. Do it only when the user asks.",
+    "Revoke a personal access token by id (from list_tokens). Whatever uses it (an assistant, a script) loses access immediately; this can't be undone. Do it only when the user asks.",
   input: z.object({ tokenId: Id }).strict(),
   output: TokenOut,
   rest: { method: "DELETE", path: "/api/account/tokens/:tokenId" },

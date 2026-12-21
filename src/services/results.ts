@@ -66,7 +66,7 @@ export interface ResultItem {
   baseScore: number;
   reasons: string[];
   warnings: string[];
-  /** Your own 👍/👎 (not Claude's). */
+  /** Your own 👍/👎 (not your assistant's). */
   vote: 1 | -1 | null;
   noteCount: number;
 }

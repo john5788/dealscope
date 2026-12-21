@@ -2,7 +2,7 @@
 // Accounts and sign-in (design §4.1, §4.2, §4.5).
 //   - Sign-in is set up once the owner has a password. Until then, on this computer only, every
 //     request acts as the owner ("local convenience"), refused once a second user exists.
-//   - Sessions (the web UI), personal access tokens (Claude Code, scripts), invites and password
+//   - Sessions (the web UI), personal access tokens (assistants, scripts), invites and password
 //     reset links are random secrets shown once and stored only as SHA-256 hashes.
 //   - Disabling someone ends their sessions and revokes their tokens and connected apps at once.
 import type { Database } from "bun:sqlite";

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The activity log (design §5, §9): every write, by you or by Claude for you, with what undo needs.
+// The activity log (design §5, §9): every write, by you or by your assistant for you, with what undo needs.
 // Personal: every call takes the user. Undo marks a row undone and adds a row of its own; history
 // is never deleted.
 import type { Database } from "bun:sqlite";

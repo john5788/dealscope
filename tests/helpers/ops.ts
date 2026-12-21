@@ -21,7 +21,7 @@ export interface OpsWorld {
   instance: InstanceStore;
   owner: Caller;
   friend: Caller;
-  /** The owner's own Claude. */
+  /** The owner's own assistant. */
   ownerAgent: Caller;
   friendAgent: Caller;
   craigslist: FakeSource;

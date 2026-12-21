@@ -241,19 +241,19 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     warnings.push(...texts);
   }
 
-  // Claude's feedback: like yours, at half weight, attributed.
+  // The assistant's feedback: like yours, at half weight, attributed.
   const agent = input.agent;
   if (agent) {
-    const said = agent.note ? `Claude: ${agent.note}` : null;
-    if (agent.vote === 1) add(w.agentUp, said ?? "Claude liked it");
-    if (agent.vote === -1) add(w.agentDown, said ?? "Claude gave it 👎");
+    const said = agent.note ? `Your assistant: ${agent.note}` : null;
+    if (agent.vote === 1) add(w.agentUp, said ?? "your assistant liked it");
+    if (agent.vote === -1) add(w.agentDown, said ?? "your assistant gave it 👎");
     for (const r of agent.reasons) {
       if (!isFactual(r)) continue;
       if ((BAD_STATES as readonly string[]).includes(r))
-        add(w.badState * w.agentFactor, `Claude: ${REASON_LABELS[r]}`);
+        add(w.badState * w.agentFactor, `Your assistant: ${REASON_LABELS[r]}`);
       if (r === "scam") {
-        add(w.scam * w.agentFactor, "Claude: looks like a scam");
-        warnings.push("Claude: looks like a scam");
+        add(w.scam * w.agentFactor, "Your assistant: looks like a scam");
+        warnings.push("Your assistant: looks like a scam");
       }
     }
   }

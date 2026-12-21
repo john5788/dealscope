@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The sidebar (design §13): wants first (match counts, "created by Claude"), saved searches,
-// Claude's scratch searches collapsed with Promote, ★ Saved (N), comparisons, and the pages.
+// The sidebar (design §13): wants first (match counts, "created by your assistant"), saved searches,
+// the assistant's scratch searches collapsed with Promote, ★ Saved (N), comparisons, and the pages.
 import type { OpOutput } from "../api.ts";
 import type { Ctx } from "../context.ts";
 import { ask, fill, h, toast } from "../dom.ts";
@@ -102,7 +102,7 @@ export function renderSidebar(ctx: Ctx, el: HTMLElement, d: SidebarData, route: 
         h(
           "p",
           { class: "muted small" },
-          "No wants yet. Use “Want this kind” on a listing, or ask Claude.",
+          "No wants yet. Use “Want this kind” on a listing, or ask your AI assistant.",
         ),
       d.wants.map((w) =>
         link(
@@ -111,7 +111,7 @@ export function renderSidebar(ctx: Ctx, el: HTMLElement, d: SidebarData, route: 
           h("span", { class: "nav-name" }, w.name),
           w.status !== "active" && h("span", { class: "muted small" }, ` ${w.status}`),
           w.createdBy === "agent" &&
-            h("span", { class: "by-claude", title: "created by Claude" }, " ✦"),
+            h("span", { class: "by-agent", title: "created by your assistant" }, " ✦"),
           h(
             "span",
             { class: "count", title: `${w.matches.match} match, ${w.matches.likely} likely` },
@@ -148,7 +148,7 @@ export function renderSidebar(ctx: Ctx, el: HTMLElement, d: SidebarData, route: 
       h(
         "details",
         { class: "nav-group scratch" },
-        h("summary", null, `Claude's scratch (${scratch.length})`),
+        h("summary", null, `Assistant's scratch (${scratch.length})`),
         scratch.map((s) =>
           h(
             "div",

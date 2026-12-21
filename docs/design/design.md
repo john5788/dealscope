@@ -34,6 +34,7 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
 13. **Users never see each other's data.** Every personal row carries a `user_id`, and every operation runs as the calling user. One test loops over every operation to prove user A can't read or change user B's data.
 14. **No hand-written product lists.** The product catalog is mined from data, mainly eBay's structured listings, and voted on (§7.2). Searches, wants and agents never create products directly.
 15. **Never store eBay member data.** No seller usernames or IDs. This keeps eBay's account-deletion exemption accurate (§7.7).
+16. **Any MCP client, no vendor lock-in.** The agent is whatever AI assistant the person connects: Claude, ChatGPT, an editor, a command-line agent; anything that supports remote MCP servers with OAuth or a bearer token. The product's own words are generic: the UI says "your assistant" (or the connected app's name where it's known, as in Activity), and MCP descriptions address the assistant as "you". This document often says "Claude", the assistant it was designed and tested with; read it as "the agent" unless it's about claude.ai or Claude Code specifically.
 
 ## 3. Scope
 
@@ -80,8 +81,8 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
 - **Server deployment and remote access** (§4.2, §4.3):
   - configurable listen address
   - sign-in for the web UI
-  - personal access tokens for Claude Code and scripts
-  - OAuth on `/mcp`, so claude.ai on the web and phone can connect through your server's HTTPS address
+  - personal access tokens for assistants you configure (Claude Code, editors, CLIs) and scripts
+  - OAuth on `/mcp`, so chat apps such as claude.ai on the web and phone can connect through your server's HTTPS address
 - **Small users support** (§4.5):
   - owner and members, invite links
   - per-user data with shared listing facts
@@ -119,7 +120,7 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
             │  Static web UI at /  (calls /api only)                                         │
             └────────────────────────────────────────────────────────────────────────────────┘
                                ▲                         ▲
-                            browser          Claude Code / claude.ai / Claude desktop app
+                            browser          AI assistants (MCP clients): Claude, ChatGPT, editors, CLIs
 ```
 
 - **Language and runtime:** **TypeScript** (strict mode) on **Bun**, decided December 2026. Bun runs TypeScript directly and provides the package manager, test runner, bundler, SQLite, HTTP server, password hashing and TOML parsing. Ship as **one executable per platform** (§4.6).
@@ -128,7 +129,7 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
 - **Validation and types:** **Zod** schemas are the single source of truth. They validate REST input, generate the MCP tools' JSON Schemas, and give the web UI its types.
 - **Operation registry** (the parity mechanism, §9): each operation is declared once with a name, description, input schema, output schema, REST method and path, permission and handler. The REST adapter and the MCP adapter are both built from it.
 - **MCP:** the official TypeScript SDK (`@modelcontextprotocol/sdk`) in **streamable HTTP** mode, mounted at `/mcp` on the same server, using a fetch-style (web-standard) transport or adapter so it fits Hono.
-  - Claude Code connects with `claude mcp add --transport http dealscope <url>/mcp`, where the URL is `http://127.0.0.1:8780` locally or your server's HTTPS address. claude.ai on the web and phone connects from Anthropic's cloud, so it needs the server's public HTTPS address and OAuth (§4.2). **So does the Claude desktop app:** its custom connectors are brokered through the person's Claude account and connect from Anthropic's cloud too (checked December 2026), so they can't reach `127.0.0.1`. Against a local install, the desktop app needs a local bridge such as the community `mcp-remote` (Node.js) in its `claude_desktop_config.json`; the README shows it.
+  - Any MCP client that supports remote servers connects; Claude's apps are the tested examples. Claude Code connects with `claude mcp add --transport http dealscope <url>/mcp`, where the URL is `http://127.0.0.1:8780` locally or your server's HTTPS address. claude.ai on the web and phone connects from Anthropic's cloud, so it needs the server's public HTTPS address and OAuth (§4.2). **So does the Claude desktop app:** its custom connectors are brokered through the person's Claude account and connect from Anthropic's cloud too (checked December 2026), so they can't reach `127.0.0.1`. Against a local install, the desktop app needs a local bridge such as the community `mcp-remote` (Node.js) in its `claude_desktop_config.json`; the README shows it.
   - There's no separate MCP process and no shared-file database.
   - Stateless: each request gets a fresh server for its caller, so the tool list follows who is calling. A request carrying an `Origin` header must name a trusted host.
 - **Database:** **`bun:sqlite`** (built in), WAL mode, behind a small repository layer, with no ORM.
@@ -177,8 +178,8 @@ Adapters never import each other, and never touch `db/` or `sources/` directly.
 | Listens on | `127.0.0.1:8780` | `0.0.0.0:8780` or a private address, behind a reverse proxy |
 | HTTPS | not needed | the reverse proxy (Caddy, Apache or nginx) terminates TLS for your domain |
 | Sign-in | optional while you're the only user | **required**, one account per person: the app refuses to start exposed without it (set your password first: `dealscope set-password` on the server) |
-| Claude Code | `http://127.0.0.1:8780/mcp` | `https://your-domain/mcp` with a personal access token |
-| claude.ai web and phone, Claude desktop app | can't reach it (the desktop app only through a local bridge) | `https://your-domain/mcp` as a custom connector, with OAuth |
+| Assistants you configure (Claude Code, editors, CLIs) | `http://127.0.0.1:8780/mcp` | `https://your-domain/mcp` with a personal access token |
+| Apps that connect from their maker's servers (claude.ai web and phone, Claude Desktop, other chat apps) | can't reach it (desktop apps only through a local bridge) | `https://your-domain/mcp` as a custom connector, with OAuth |
 
 The code is the same in both modes. Only settings differ.
 
@@ -208,14 +209,14 @@ The code is the same in both modes. Only settings differ.
 - **Web UI sign-in:** each person has a username (2 to 32 lowercase letters, digits, dots, dashes, underscores) and a password (at least 10 characters), stored as an argon2id hash (`Bun.password`). An unknown name and a wrong password get the same answer, in the same time.
   - Session cookie: `HttpOnly`, `SameSite=Strict`, and `Secure` whenever the request came over https (directly or, per the trusted proxy, to it). Sessions last 30 days from their last use. Changing your password signs out your other sessions; the Account page can also sign out everywhere else.
   - Rate-limited: 5 failed sign-ins per username and 10 per client address in 15 minutes; invite and reset links 20 tries an hour per address.
-- **Personal access tokens** for Claude Code and scripts, sent as `Authorization: Bearer`.
+- **Personal access tokens** for assistants you configure (Claude Code, editors, CLIs) and scripts, sent as `Authorization: Bearer`.
   - Each user creates and revokes their own in their Account page. Tokens are created only in the UI, never through MCP (a token can't make another).
   - Shown once, stored as a SHA-256 hash; they start with `dsp_`, so they're easy to spot. They work on `/api` (actor `user`) and `/mcp` (actor `agent`).
   - Each token is named, so you can see which client did what in the activity log.
 - **OAuth 2.1 on `/mcp`** for claude.ai custom connectors: authorization code with PKCE, and dynamic client registration as the MCP authorization spec describes.
   - Dealscope acts as its own small authorization server. The "authorize" step is the sign-in page plus a consent screen, so each friend's claude.ai connects as that friend.
   - Built to claude.ai's connector documentation (December 2026): `/mcp` answers a request without credentials with 401 and `WWW-Authenticate: Bearer resource_metadata=".../.well-known/oauth-protected-resource/mcp"`; the protected resource metadata (RFC 9728) names `<public_url>/mcp` as the resource and Dealscope as the only authorization server; the authorization server metadata (RFC 8414) is at `/.well-known/oauth-authorization-server`.
-  - Clients register themselves (RFC 7591, `/oauth/register`) as public clients, with https redirect URIs or loopback http ones (Claude Code), which match on any port. Client ID metadata documents aren't supported; claude.ai falls back to registration. Clients that never connect are deleted after a day.
+  - Clients register themselves (RFC 7591, `/oauth/register`) as public clients, with https redirect URIs or loopback http ones (Claude Code), which match on any port. Client ID metadata documents aren't supported; claude.ai falls back to registration, and the Connect Claude steps say to pick "Automatic registration (DCR)" where claude.ai asks. Clients that never connect are deleted after a day.
   - Authorization code with S256 PKCE only; the code works once, for 10 minutes, and tokens are bound to the resource. The consent screen shows the app's name and where it returns to, with a warning when that's only this computer.
   - Access tokens last an hour; refresh tokens 30 days and rotate on every refresh (a stale one gets `invalid_grant`). The token and revocation endpoints take forms, as RFC 6749 says. Each grant is a "connected app" on the Account page, revocable at once; activity shows the app's name.
   - `public_url` in `config.toml` gives the address OAuth and invite links use; without it, it's taken from the request (Host, and the scheme the trusted proxy reports).
@@ -1020,7 +1021,7 @@ The MCP server's instructions text should tell the agent to:
 - Each person's agent acts only as that person, and sees only their data plus the shared facts.
 - The agent can hide, mark, give feedback, add claims and archive, all through the activity log with undo.
 - It can delete only its own scratch searches. Deleting saved searches or wants requires you, in the UI or by asking explicitly.
-- Claude's feedback and claims affect ranking only through visible reasons ("Claude: likely 47mm, not 51mm"). They never act silently.
+- Claude's feedback and claims affect ranking only through visible reasons ("Your assistant: likely 47mm, not 51mm"). They never act silently.
 - A member's agent can't merge, split or reject catalog models; those are owner operations. The owner's own Claude sees them in the `admin` tool, which is marked destructive so clients ask first, and the instructions say to use it only when the owner asks.
 
 ### 10.5 Photos
@@ -1133,7 +1134,7 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
 - [x] Preferences page: textarea, Ctrl/Cmd+S to save, "last updated by agent/you", and unsaved edits survive the reload on window focus.
 
 ### More features
-- [x] **Wants** group in the sidebar, above searches. Each shows its match count, and "created by Claude" where it applies.
+- [x] **Wants** group in the sidebar, above searches. Each shows its match count, and "created by your assistant" where it applies.
 - [x] **Want view:**
   - spec chips you can edit
   - target price
@@ -1149,16 +1150,16 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
   - want matches
   - the comparable range
   - full details and photos
-- [x] **Scratch searches** shown in a collapsed "Claude's scratch" group, with a Promote action.
+- [x] **Scratch searches** shown in a collapsed "Assistant's scratch" group, with a Promote action.
 - [x] **Activity view:** who did what, newest first, with Undo.
 - [x] **Suggestions:** pending preference suggestions with Accept and Dismiss.
 - [ ] **Sign-in page**, and an **invite acceptance page** for choosing a username and password. *(Milestone 11, with sign-in.)*
-- [x] **Account page:** set up sign-in (the owner's first password and username) or change password, personal access tokens (create, name, revoke; shown once, with the `claude mcp add` line), connected apps (OAuth grants), sign out of other sessions, sign out.
+- [x] **Account page:** set up sign-in (the owner's first password and username) or change password, a **Connect an AI assistant** section (for the address the page is open at: first what any MCP client needs, the address to copy, OAuth or a token, and a generic file config; why apps connecting from their maker's servers can't reach this address, when they can't; a local mcp-remote bridge on a local install; then Claude as a worked example: the claude.ai custom connector, and Claude Code with or without a token; copy buttons), personal access tokens (create, name, revoke; shown once, with the `claude mcp add` line to copy), connected apps (OAuth grants), sign out of other sessions, sign out.
 - [x] **Sign-in, invite and reset pages**, and the **OAuth consent screen** (`#/authorize`), which opens after sign-in when someone arrives from claude.ai.
 - [x] **Settings page:** home city (autocomplete) and radius in miles, default schedule, and a **Sources** section: one row per source the owner enabled, each with on/off, an optional location and radius, and the options generated from the source's settings schema; Craigslist adds the region picker with nearby regions suggested.
 - [x] **Source settings on searches and wants:** an "Options" panel to override the source settings for that search or want, and the effective-settings summary line in the header.
 - [x] **Admin page (owner):** users (disable, reset link), invites (create, copy link, revoke), usage per user, request budget per source, quotas, instance settings.
-- Shared values don't name who set them: per §7.4 the drawer says "you", "your Claude", "a friend" or "someone's Claude".
+- Shared values don't name who set them: per §7.4 the drawer says "you", "your assistant", "a friend" or "someone's assistant".
 - [x] **Feedback buttons** on every row (👍/👎); 👎 opens the reason tags, and "too expensive" asks for a target price.
 - [x] **eBay results in their own section**, visually separate from other sources, showing each listing's age.
 - [x] **Drawer pricing panel:** comparable range with its source labels, the estimated sale price with range and confidence, the suggested offer, retail ceiling and trade-in floor, timing advice, and questions to ask the seller.
@@ -1183,7 +1184,7 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
   - what it is
   - downloading the executable for your platform, running it from its own folder, and the first-run warnings on Windows and macOS
   - first-run setup of the home location
-  - connecting Claude Code, the Claude desktop app and claude.ai
+  - connecting an AI assistant: any MCP client (OAuth or a token), with Claude Code, Claude Desktop and claude.ai step by step
   - running it on a server: systemd, reverse proxy, HTTPS, sign-in, backups
   - inviting friends, quotas, and what's shared between users
   - each source's limits

@@ -25,7 +25,7 @@ export interface McpOptions {
   version: string;
   /** Who is calling; null answers 401. The adapter acts as their agent. */
   caller(c: Context): Caller | null;
-  /** Unexpected errors are logged here; Claude gets a plain message. */
+  /** Unexpected errors are logged here; the assistant gets a plain message. */
   onError?(err: unknown, op: string): void;
 }
 
@@ -83,7 +83,7 @@ const fieldList = (s: JsonSchema) =>
     .map((k) => (s.required?.includes(k) ? k : `${k}?`))
     .join(", ");
 
-/** Registry names in descriptions, as Claude sees them over MCP: "tool → action" (design §9.1). */
+/** Registry names in descriptions, as the assistant sees them over MCP: "tool → action" (design §9.1). */
 let mcpNames = new Map<string, string>();
 const asMcp = (s: string) => s.replace(/\b[a-z]+(?:_[a-z]+)+\b/g, (w) => mcpNames.get(w) ?? w);
 const sentence = (s: string) => (/[.!?)]$/.test(s.trim()) ? s.trim() : `${s.trim()}.`);
@@ -172,7 +172,7 @@ export function buildTools(ops: readonly OpDef<never, unknown>[]): BuiltTool[] {
       continue;
     }
 
-    // A resource tool: `action` picks the operation. The API that serves Claude refuses a union
+    // A resource tool: `action` picks the operation. Some MCP clients (Claude's API among them) refuse a union
     // at the top of a tool's schema, so the fields are merged into one object (each saying which
     // actions use it) and every call is checked against its action's own schema.
     const actions = new Map(actionDefs.map((d) => [d.mcp.action as string, d]));
@@ -251,7 +251,7 @@ function withImages(out: unknown): { json: unknown; images: CallToolResult["cont
 
 const keysOf = (def: OpDef<never, unknown>) => Object.keys(inputSchema(def).properties ?? {});
 
-/** Run one tool call as the caller's agent; refusals come back as tool errors Claude can fix. */
+/** Run one tool call as the caller's agent; refusals come back as tool errors the assistant can fix. */
 export async function callTool(
   tools: readonly BuiltTool[],
   name: string,
