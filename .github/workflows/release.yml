@@ -1,12 +1,13 @@
 # Release (design §4.6): build all six executables on Linux, smoke-test each on a real machine of
 # its platform (start with a temporary home, GET /health, stop, confirm nothing was written outside
 # the home), then attach the archives to the GitHub release.
-# Runs on a version tag (v1.2.3, which must match package.json), or by hand to test without releasing.
+# Runs on a version tag (1.2.3 or v1.2.3, which must match package.json), or by hand to test
+# without releasing.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["[0-9]*", "v[0-9]*"]
   workflow_dispatch:
 
 permissions:
@@ -90,7 +91,7 @@ jobs:
 
   publish:
     needs: [smoke, smoke-musl]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -102,7 +103,7 @@ jobs:
           path: dist/release
       # A release made by hand on GitHub (which creates the tag and starts this workflow) gets the
       # archives attached and keeps its own notes. Otherwise the release is created here, with
-      # notes from docs/releases/<tag>.md when it exists, or GitHub's generated list of changes.
+      # notes from docs/releases/<version>.md when it exists, or GitHub's generated list of changes.
       - name: Create the GitHub release, or attach the archives to it
         env:
           GH_TOKEN: ${{ github.token }}
@@ -112,6 +113,6 @@ jobs:
             gh release upload "$GITHUB_REF_NAME" dist/release/* --clobber
             exit 0
           fi
-          notes="docs/releases/$GITHUB_REF_NAME.md"
+          notes="docs/releases/${GITHUB_REF_NAME#v}.md"
           if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
           gh release create "$GITHUB_REF_NAME" dist/release/* --title "Dealscope ${GITHUB_REF_NAME#v}" "$@" --verify-tag

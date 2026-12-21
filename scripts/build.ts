@@ -50,7 +50,7 @@ function gitCommit(): string {
 }
 
 function releaseVersion(): string {
-  // On a tag build, GITHUB_REF_NAME is the tag (v1.2.3); it must match package.json.
+  // On a tag build, GITHUB_REF_NAME is the tag (1.2.3 or v1.2.3); it must match package.json.
   const tag = process.env.GITHUB_REF_TYPE === "tag" ? process.env.GITHUB_REF_NAME : undefined;
   if (tag) {
     const v = tag.replace(/^v/, "");

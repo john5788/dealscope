@@ -4,7 +4,7 @@ Decisions made while coding, and what the next session needs to know. The milest
 
 ## Milestone 1: Skeleton (2026-12-12)
 
-**State:** done. Release workflow run #1 (manual, 2026-12-12) built all six executables and smoke-tested each on its own platform: linux-x64, linux-arm64 (`ubuntu-24.04-arm`), darwin-arm64, darwin-x64 (`macos-15-intel`), windows-x64, and musl (Alpine via docker). The runner labels work as written. A manual run publishes nothing; only a `v*` tag creates a GitHub release, which the user wants only at beta.
+**State:** done. Release workflow run #1 (manual, 2026-12-12) built all six executables and smoke-tested each on its own platform: linux-x64, linux-arm64 (`ubuntu-24.04-arm`), darwin-arm64, darwin-x64 (`macos-15-intel`), windows-x64, and musl (Alpine via docker). The runner labels work as written. A manual run publishes nothing; only a version tag (1.2.3 or v1.2.3) creates a GitHub release, which the user wants only at beta.
 
 ### What exists
 - `src/main.ts`: the executable: `--home`, `--version`, `--help`. Resolves the home, creates the layout, rotates logs, loads config, refuses non-loopback, migrates (backing up first if the DB already exists), creates the owner, and serves.
