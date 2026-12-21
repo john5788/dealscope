@@ -224,6 +224,7 @@ async function main(argv: string[]): Promise<number | undefined> {
           }),
       },
       auth,
+      hostHelp: { signInSetUp: () => signInEnabled(db), warn: (message) => log.warn(message) },
     });
     const server = Bun.serve({
       hostname: instance.server.host,

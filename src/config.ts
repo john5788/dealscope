@@ -84,7 +84,13 @@ export function buildConfig(
     try {
       fileData = Bun.TOML.parse(tomlText) as Record<string, unknown>;
     } catch (err) {
-      throw new ConfigError(`config.toml is not valid TOML: ${(err as Error).message}`);
+      const message = (err as Error).message;
+      throw new ConfigError(
+        `config.toml is not valid TOML: ${message}` +
+          (/redefine/i.test(message)
+            ? ". Each section and setting appears once: edit the line that's already there (it may be commented out with #) instead of adding another."
+            : ""),
+      );
     }
   }
   const fileServer = (fileData.server ?? {}) as Record<string, unknown>;

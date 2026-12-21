@@ -491,5 +491,18 @@ Covered by:
 - **Writes next to the executable**, not in the home, when they differ (`--home` elsewhere): the rename must stay on one filesystem, and the executable's folder is the install.
 - 1.1.0 → 1.2.0 is a manual upgrade (1.1.0 has no command); the release notes say so.
 
+## 1.2.1: setup help (2026-12-20)
+
+**State:** built, waiting for review. `bun run check` passes; `bun test` 687 pass, 6 skip, 0 fail. Tried against a running default-config instance with a proxied request for dealscope.x5788.net: page, JSON hint and log warning all name the domain.
+
+### What exists
+- **The host check explains a refusal** (`src/app.ts`, `hostHelp`): an HTML page for browsers (strict CSP, uncached, host name escaped), a `hint` in the 421 JSON, and a log warning once per host name, ten at most. The set-password step shows only while sign-in is off.
+- **Duplicate TOML keys or tables** get a hint to edit the existing line (`buildConfig`).
+- **Docs say to edit the existing `[server]` lines**, not paste a new `[server]` block (the README's earlier wording led to "Cannot redefine table"). `deploy/apache.conf.example` covers hosting panels' `ProxyPass /.well-known !`.
+
+### Decisions
+- Found by the user acting as a new user: the bare `{"error":"host not allowed"}` and a silent log gave no lead to set-password or `public_url`.
+- The page is shown to anyone who reaches a misconfigured name; it says nothing the README doesn't.
+
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

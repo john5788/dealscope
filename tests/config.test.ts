@@ -80,6 +80,18 @@ describe("buildConfig", () => {
     expect(() => buildConfig("not toml ===", {})).toThrow(ConfigError);
     expect(() => buildConfig(undefined, { DEALSCOPE_PORT: "abc" })).toThrow(ConfigError);
   });
+  test("a second [server] or a repeated setting says to edit the line that's there", () => {
+    for (const toml of [
+      `${CONFIG_TEMPLATE}\n[server]\ntrusted_proxies = ["127.0.0.1"]\n`,
+      CONFIG_TEMPLATE.replace(
+        "trusted_proxies = []",
+        'trusted_proxies = []\ntrusted_proxies = ["127.0.0.1"]',
+      ),
+    ]) {
+      expect(() => buildConfig(toml, {})).toThrow(/edit the line that's already there/);
+    }
+  });
+
   test("secrets come from the environment and stay out of the instance config", () => {
     const loaded = buildConfig(undefined, {
       DEALSCOPE_EBAY_CLIENT_ID: "id",

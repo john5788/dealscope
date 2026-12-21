@@ -1,7 +1,7 @@
 # Example Caddy config for Dealscope behind HTTPS (design §4.1, §4.3). Caddy gets and renews the
 # certificate itself. Expose only 443 (and 80 for renewal); Dealscope's own port stays private.
 #
-# With Caddy on the same machine, Dealscope keeps listening on 127.0.0.1, and config.toml says:
+# With Caddy on the same machine, Dealscope keeps listening on 127.0.0.1, and config.toml says (edit the lines already in its [server] section):
 #
 #   [server]
 #   trusted_proxies = ["127.0.0.1"]

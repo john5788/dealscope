@@ -186,6 +186,7 @@ The code is the same in both modes. Only settings differ.
 
 **Everywhere:**
 - Check `Host` against a configured `trusted_hosts` list, plus the host name of `public_url` when there is one. This also protects against DNS rebinding on `/mcp`.
+  - A refusal (421) says what to change, since whoever sets up a server meets it first, behind their reverse proxy: browsers get a page with the steps (set the password if sign-in is off; set `trusted_proxies` and `public_url`, editing the lines already in `config.toml`; restart), API clients a `hint` next to the error, and the log a warning, once per host name and for ten names at most, so scanners can't flood it. None of it reveals anything beyond what the README says.
 - Every write takes a JSON body, so a plain form post can't trigger it. Return 415 otherwise.
 - Secrets are never readable through the UI, REST or MCP.
 - Image proxy:

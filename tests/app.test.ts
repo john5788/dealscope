@@ -72,6 +72,50 @@ describe("app", () => {
     expect((await req("/health", { host: "[::1]:8780" })).status).toBe(200);
   });
 
+  test("a refused host name says what to change: a page, a hint, a capped log warning", async () => {
+    let signedIn = false;
+    const warnings: string[] = [];
+    const helpful = createApp({
+      version: "1.2.3",
+      commit: "abc123",
+      sourceUrl: "https://example.org/dealscope",
+      trustedHosts: ["127.0.0.1"],
+      hostHelp: { signInSetUp: () => signedIn, warn: (m) => warnings.push(m) },
+    });
+    const get = (host: string, accept = "text/html,application/xhtml+xml") =>
+      helpful.request("/", {
+        headers: { host, accept, "x-forwarded-proto": "https", "x-forwarded-for": "203.0.113.9" },
+      });
+
+    const page = await get("deals.example.com");
+    expect(page.status).toBe(421);
+    expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
+    const html = (await page.text()).replaceAll("&#34;", '"');
+    expect(html).toContain("<strong>deals.example.com</strong>");
+    expect(html).toContain("./dealscope set-password");
+    expect(html).toContain('public_url = "https://deals.example.com"');
+    expect(html).toContain('trusted_proxies = ["127.0.0.1"]');
+
+    const api = await get("deals.example.com", "application/json");
+    expect(api.status).toBe(421);
+    const body = (await api.json()) as { error: string; hint: string };
+    expect(body.error).toBe("host not allowed");
+    expect(body.hint).toContain('public_url = "https://deals.example.com"');
+
+    // Once sign-in is on, the password step goes away.
+    signedIn = true;
+    expect(await (await get("deals.example.com")).text()).not.toContain("set-password");
+
+    // Logged once per host name, ten at most; the name is escaped in the page.
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("refused a request for deals.example.com");
+    expect(warnings[0]).toContain("dealscope set-password");
+    for (let i = 0; i < 20; i++) await get(`h${i}.example`);
+    expect(warnings).toHaveLength(10);
+    expect(warnings[9]).toContain("Further refused host names aren't logged");
+    expect(await (await get("<x>.example")).text()).not.toContain("<x>");
+  });
+
   test("writes must be JSON (design §4.2)", async () => {
     const form = await req("/anything", {
       method: "POST",

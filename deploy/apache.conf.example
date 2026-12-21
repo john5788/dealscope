@@ -5,7 +5,7 @@
 # Modules (Debian, Ubuntu):  sudo a2enmod proxy proxy_http headers ssl
 # Certificate:               sudo certbot --apache -d deals.example.com
 #
-# Dealscope's config.toml says:
+# Dealscope's config.toml says (edit the lines already in its [server] section):
 #
 #   [server]
 #   trusted_proxies = ["127.0.0.1"]
@@ -37,6 +37,15 @@
     # X-Forwarded-For itself.
     ProxyPreserveHost On
     RequestHeader set X-Forwarded-Proto "https"
+
+    # Hosting panels (Virtualmin, cPanel and others) often add `ProxyPass /.well-known !` so
+    # certificate renewals are answered from the document root. That also hides Dealscope's OAuth
+    # discovery from claude.ai. Keep the panel's line, but put these two above it; Apache uses
+    # the first ProxyPass that matches, and renewals (/.well-known/acme-challenge/) still match
+    # the panel's line.
+    #   ProxyPass /.well-known/oauth-authorization-server http://127.0.0.1:8780/.well-known/oauth-authorization-server
+    #   ProxyPass /.well-known/oauth-protected-resource  http://127.0.0.1:8780/.well-known/oauth-protected-resource
+
     ProxyPass        / http://127.0.0.1:8780/
     ProxyPassReverse / http://127.0.0.1:8780/
 

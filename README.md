@@ -4,7 +4,7 @@ Dealscope collects search results from used marketplaces (Facebook Marketplace, 
 
 It's self-hosted and open source, for one person or a small invite-only group: you, plus a few friends. It runs on your own computer or on your own server. No telemetry, no public sign-up.
 
-> **Status:** 1.2.0. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
+> **Status:** 1.2.1. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
 
 **Contents:** [Running it](#running-it) · [First run](#first-run) · [Connecting Claude](#connecting-claude) · [Running it on a server](#running-it-on-a-server) · [Friends](#friends) · [Sources and their limits](#sources-and-their-limits) · [eBay setup](#ebay-setup) · [Configuration](#configuration) · [Development](#development) · [License](#license)
 
@@ -80,13 +80,15 @@ Run Dealscope on a server (a VPS) to reach it from anywhere and connect claude.a
 
    It asks for a username and the password, and creates the database and `config.toml`. Sign-in is now on, for everyone. The same command replaces a forgotten password later, with Dealscope running or not.
 3. **Put HTTPS in front of it.** Use Caddy with [`deploy/Caddyfile.example`](deploy/Caddyfile.example), which gets and renews the certificate itself, or Apache with [`deploy/apache.conf.example`](deploy/apache.conf.example) and certbot. Dealscope keeps listening on `127.0.0.1`; only ports 443 (and 80, for renewals) are open in the firewall.
-4. **Tell Dealscope about the proxy and the domain** in `/opt/dealscope/config.toml`, then start it (`sudo systemctl enable --now dealscope`):
+4. **Tell Dealscope about the proxy and the domain** in `/opt/dealscope/config.toml`, then start it (`sudo systemctl enable --now dealscope`). Both lines are already in its `[server]` section (`public_url` commented out): edit them rather than adding a second `[server]`, which Dealscope would refuse.
 
    ```toml
    [server]
    trusted_proxies = ["127.0.0.1"]           # believe X-Forwarded-For/-Proto from the proxy only
    public_url = "https://deals.example.com"  # used by OAuth (claude.ai) and invite links
    ```
+
+   Until this is done, the proxy's address shows a page saying Dealscope isn't set up for it yet, with these steps.
 
    `public_url`'s host name is trusted automatically; add other names in `trusted_hosts` only if people reach Dealscope under more than one.
 5. **Check the sources from the server:** Sources page → "test now" for each. Marketplaces sometimes block or challenge datacenter addresses even at personal volume. A blocked source shows as blocked, and Dealscope doesn't try to get around it. If one matters to you, run Dealscope on a home machine instead and give claude.ai access through the reverse proxy or a tunnel.
