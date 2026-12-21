@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Release build (design §4.6): one executable per platform, all built from Linux, packaged with
-// README, LICENSE and config.example.toml, plus SHA256SUMS.
+// README, LICENSE, THIRD-PARTY-NOTICES.txt and config.example.toml, plus SHA256SUMS.
 //
 //   bun run build                     all targets
 //   bun run build bun-linux-x64       just these targets
@@ -8,6 +8,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import pkg from "../package.json" with { type: "json" };
+import { thirdPartyNotices } from "./notices.ts";
 
 export const TARGETS = [
   "bun-linux-x64",
@@ -83,7 +84,7 @@ function buildTarget(target: Target, version: string, commit: string): string {
   return out;
 }
 
-function packageTarget(target: Target, exePath: string, version: string): string {
+function packageTarget(target: Target, exePath: string, version: string, notices: string): string {
   const platform = target.replace(/^bun-/, "");
   const name = `dealscope-${version}-${platform}`;
   const staging = join(dist, "staging");
@@ -94,6 +95,7 @@ function packageTarget(target: Target, exePath: string, version: string): string
   copyFileSync(exePath, join(dir, exeName));
   for (const f of ["README.md", "LICENSE", "config.example.toml"])
     copyFileSync(join(root, f), join(dir, f));
+  writeFileSync(join(dir, "THIRD-PARTY-NOTICES.txt"), notices);
 
   const releaseDir = join(dist, "release");
   mkdirSync(releaseDir, { recursive: true });
@@ -132,6 +134,7 @@ if (import.meta.main) {
   const version = releaseVersion();
   const commit = gitCommit();
   if (!noPackage) rmSync(join(dist, "release"), { recursive: true, force: true });
+  const notices = noPackage ? "" : thirdPartyNotices(root);
 
   for (const target of targets) {
     process.stdout.write(`building ${target} … `);
@@ -140,7 +143,7 @@ if (import.meta.main) {
       console.log(exe);
       continue;
     }
-    console.log(packageTarget(target, exe, version));
+    console.log(packageTarget(target, exe, version, notices));
   }
   if (!noPackage && existsSync(join(dist, "release"))) {
     await writeChecksums(join(dist, "release"));

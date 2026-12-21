@@ -80,7 +80,7 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
 - **Server deployment and remote access** (§4.2, §4.3):
   - configurable listen address
   - sign-in for the web UI
-  - tokens for Claude Code and the desktop app
+  - personal access tokens for Claude Code and scripts
   - OAuth on `/mcp`, so claude.ai on the web and phone can connect through your server's HTTPS address
 - **Small users support** (§4.5):
   - owner and members, invite links
@@ -119,7 +119,7 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
             │  Static web UI at /  (calls /api only)                                         │
             └────────────────────────────────────────────────────────────────────────────────┘
                                ▲                         ▲
-                            browser          Claude Code / Claude desktop app
+                            browser          Claude Code / claude.ai / Claude desktop app
 ```
 
 - **Language and runtime:** **TypeScript** (strict mode) on **Bun**, decided December 2026. Bun runs TypeScript directly and provides the package manager, test runner, bundler, SQLite, HTTP server, password hashing and TOML parsing. Ship as **one executable per platform** (§4.6).
@@ -128,7 +128,7 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
 - **Validation and types:** **Zod** schemas are the single source of truth. They validate REST input, generate the MCP tools' JSON Schemas, and give the web UI its types.
 - **Operation registry** (the parity mechanism, §9): each operation is declared once with a name, description, input schema, output schema, REST method and path, permission and handler. The REST adapter and the MCP adapter are both built from it.
 - **MCP:** the official TypeScript SDK (`@modelcontextprotocol/sdk`) in **streamable HTTP** mode, mounted at `/mcp` on the same server, using a fetch-style (web-standard) transport or adapter so it fits Hono.
-  - Claude Code connects with `claude mcp add --transport http dealscope <url>/mcp`, where the URL is `http://127.0.0.1:8780` locally or your server's HTTPS address. The Claude desktop app connects the same way. claude.ai on the web and phone connects from Anthropic's cloud, so it needs the server's public HTTPS address and OAuth (§4.2).
+  - Claude Code connects with `claude mcp add --transport http dealscope <url>/mcp`, where the URL is `http://127.0.0.1:8780` locally or your server's HTTPS address. claude.ai on the web and phone connects from Anthropic's cloud, so it needs the server's public HTTPS address and OAuth (§4.2). **So does the Claude desktop app:** its custom connectors are brokered through the person's Claude account and connect from Anthropic's cloud too (checked December 2026), so they can't reach `127.0.0.1`. Against a local install, the desktop app needs a local bridge such as the community `mcp-remote` (Node.js) in its `claude_desktop_config.json`; the README shows it.
   - There's no separate MCP process and no shared-file database.
   - Stateless: each request gets a fresh server for its caller, so the tool list follows who is calling. A request carrying an `Origin` header must name a trusted host.
 - **Database:** **`bun:sqlite`** (built in), WAL mode, behind a small repository layer, with no ORM.
@@ -177,8 +177,8 @@ Adapters never import each other, and never touch `db/` or `sources/` directly.
 | Listens on | `127.0.0.1:8780` | `0.0.0.0:8780` or a private address, behind a reverse proxy |
 | HTTPS | not needed | the reverse proxy (Caddy or nginx) terminates TLS for your domain |
 | Sign-in | optional while you're the only user | **required**, one account per person: the app refuses to start exposed without it (set your password first, from this computer or through an SSH tunnel) |
-| Claude Code / desktop app | `http://127.0.0.1:8780/mcp` | `https://your-domain/mcp` with a personal access token |
-| claude.ai web and phone | can't reach it | `https://your-domain/mcp` with OAuth |
+| Claude Code | `http://127.0.0.1:8780/mcp` | `https://your-domain/mcp` with a personal access token |
+| claude.ai web and phone, Claude desktop app | can't reach it (the desktop app only through a local bridge) | `https://your-domain/mcp` as a custom connector, with OAuth |
 
 The code is the same in both modes. Only settings differ.
 
@@ -205,7 +205,7 @@ The code is the same in both modes. Only settings differ.
 - **Web UI sign-in:** each person has a username (2 to 32 lowercase letters, digits, dots, dashes, underscores) and a password (at least 10 characters), stored as an argon2id hash (`Bun.password`). An unknown name and a wrong password get the same answer, in the same time.
   - Session cookie: `HttpOnly`, `SameSite=Strict`, and `Secure` whenever the request came over https (directly or, per the trusted proxy, to it). Sessions last 30 days from their last use. Changing your password signs out your other sessions; the Account page can also sign out everywhere else.
   - Rate-limited: 5 failed sign-ins per username and 10 per client address in 15 minutes; invite and reset links 20 tries an hour per address.
-- **Personal access tokens** for Claude Code, the desktop app and scripts, sent as `Authorization: Bearer`.
+- **Personal access tokens** for Claude Code and scripts, sent as `Authorization: Bearer`.
   - Each user creates and revokes their own in their Account page. Tokens are created only in the UI, never through MCP (a token can't make another).
   - Shown once, stored as a SHA-256 hash; they start with `dsp_`, so they're easy to spot. They work on `/api` (actor `user`) and `/mcp` (actor `agent`).
   - Each token is named, so you can see which client did what in the activity log.
@@ -222,7 +222,7 @@ The code is the same in both modes. Only settings differ.
 
 ### 4.3 Running on a server
 
-- **Install** by putting the release folder in place, for example `/opt/dealscope`, owned by the service user, and run it under a **systemd unit** with `Restart=on-failure` and `--home /opt/dealscope`. Code, data, config and logs all stay in that one folder. The README includes an example unit and an example Caddy config. There's no Docker image.
+- **Install** by putting the release folder in place, for example `/opt/dealscope`, owned by the service user, and run it under a **systemd unit** with `Restart=on-failure` and `--home /opt/dealscope`. Code, data, config and logs all stay in that one folder. The README walks through it, with the example unit and Caddy config in `deploy/`. There's no Docker image.
 - **Firewall:** expose only 443 (and 80 for certificate renewal). Dealscope's own port stays private behind the proxy.
 - **Backups:** a daily SQLite online backup (`VACUUM INTO`, written under a temporary name and then renamed) of `dealscope.db` into `data/backups/dealscope-YYYY-MM-DD.db`, at startup and daily, keeping the last 7; the backups taken before migrations are kept separately. Cached images don't need backing up. The same daily housekeeping drops expired sessions and OAuth codes, and request counts older than 35 days.
 - `deploy/dealscope.service` (a hardened systemd unit) and `deploy/Caddyfile.example` are the examples, with the first-start steps in their comments.
@@ -239,7 +239,7 @@ Everything Dealscope reads or writes at runtime lives under one folder, the **De
 dealscope/                  the home folder
   dealscope                 the executable (dealscope.exe on Windows)
   config.toml               instance settings (owner-editable)
-  .env                      secrets (eBay keys, DEALSCOPE_TOKEN …)
+  .env                      secrets (the eBay keys)
   data/
     dealscope.db            plus its -wal and -shm files
     images/                 image cache
@@ -1168,8 +1168,9 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
 ## 14. Open-source readiness
 
 - **License:** **GNU AGPL v3.0** (`AGPL-3.0-or-later`), decided December 2026. Put the full text in `LICENSE`, set `"license": "AGPL-3.0-or-later"` in `package.json`, and add the short SPDX header (`// SPDX-License-Identifier: AGPL-3.0-or-later`) to source files.
-  - Anyone who runs a modified copy as a network service has to offer its source to their users. Add a "Source" link in the web UI footer pointing to the running version's repository, so instances stay compliant without extra work.
-  - All planned dependencies (Hono, Zod, the MCP SDK, cheerio, smol-toml) and Bun itself use permissive licenses that are compatible with AGPL.
+  - Anyone who runs a modified copy as a network service has to offer its source to their users. The web UI footer has a "Source" link to the running version's source (the exact commit for a build from a clean checkout, otherwise the repository in `package.json`, which a fork points at its own), so instances stay compliant without extra work.
+  - All dependencies (Hono, Zod, the MCP SDK, cheerio, smol-toml and what they pull in) and Bun itself use permissive licenses that are compatible with AGPL. A test walks the production dependency tree and fails on any license outside an allowlist (MIT, ISC, BSD, Apache-2.0 and similar).
+  - **Third-party notices:** the executable bundles those dependencies and the Bun runtime, whose licenses require their notices to travel with copies. The release build writes `THIRD-PARTY-NOTICES.txt` (each package's license text, Bun's runtime licensing, and the Census places data, which is public domain) into every archive (`scripts/notices.ts`).
   - CONTRIBUTING states that contributions are accepted under the same license (inbound = outbound).
 - **README:**
   - what it is
@@ -1186,81 +1187,95 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
   - how catalog mining works, and how to improve the generic normalization rules
   - how to record and **sanitize** fixtures: strip real names, seller ids, phone numbers and exact locations
   - running the tests
+  - reporting a security problem privately (GitHub's private vulnerability reporting, not a public issue)
 - **CI:** GitHub Actions running Biome, `tsc --noEmit`, dependency-cruiser and `bun test`, plus the release workflow in §4.6. Live tests are never run in CI.
 - **No personal data in the repo:**
   - no default coordinates
   - `.gitignore` covers `.env`, `dev-home/`, `data/`, `logs/`, `.test-tmp/`, `.cache/`, `node_modules/` and `dist/`
-  - a pre-commit check for those files
+  - a pre-commit check (`.githooks/pre-commit`, turned on per clone with `bun run hooks`) that refuses those files, and files whose content looks like an eBay production key, a Dealscope token or a private key; `bun run check` runs the same check over every tracked file
 - `.env.example` and `config.example.toml` hold placeholders only.
 
 ## 15. Project layout
 
 ```
 dealscope/
-  package.json              # name "dealscope"; scripts: dev, test, test:live, check, build, eval:tools
+  package.json              # name "dealscope"; scripts: dev, start, test, test:live, eval:tools, check,
+                            #   format, hooks, build, notices, smoke
   bunfig.toml               # package cache inside the project
   tsconfig.json  biome.json  .dependency-cruiser.cjs
   README.md  CONTRIBUTING.md  LICENSE
   .env.example  config.example.toml  .gitignore
+  .githooks/pre-commit      # refuses secrets and personal data (bun run hooks turns it on)
   .github/workflows/ci.yml  .github/workflows/release.yml
   docs/
-    design/                 # plan.md, architecture.html, decision records: for people to read
-    claude/                 # Claude Code's working notes: progress, decisions while coding, TODOs
+    design/                 # this design and its diagram: for people to read
+    claude/                 # Claude Code's working notes: build plan, progress, reference notes
+  scripts/
+    build.ts                # release executables and archives for all six platforms
+    notices.ts              # dependency licenses and THIRD-PARTY-NOTICES.txt
+    check-repo.ts           # the commit check (file names and secret-looking content)
+    smoke.ts                # start, /health, stop, nothing written outside the home
+    build-places.ts         # the embedded US places list, from the Census Gazetteer
+    eval-tools.ts           # the tool selection eval
   src/
-    main.ts                 # the dealscope executable: parse --home/--version, start the daemon
-    config.ts               # TOML + env, home folder resolution (§4.4)
-    app.ts                  # Hono app: mounts /api, /mcp, the UI
+    main.ts                 # the dealscope executable: --home/--version, config, migrate, serve
+    home.ts  config.ts  log.ts  version.ts
+    app.ts                  # Hono app: host check, JSON-only writes, /api, /mcp, /auth, the UI
     db/
       connection.ts         # single writer, WAL, pragmas
       migrations/0001_init.sql
-      migrate.ts
-      repo/                 # listings, searches, wants, runs, catalog, claims, feedback, comps, marks, activity, changes …
+      migrate.ts            # numbered migrations, backup first, schema guard
+      repo/                 # all SQL: listings, searches, wants, runs, catalog, claims, feedback,
+                            #   comps, marks, activity, changes, users, auth, oauth, usage …
     domain/                 # pure logic, no I/O
-      schemas.ts            # Zod schemas shared by REST, MCP and the UI
       query-syntax.ts       # search operators
       derive.ts             # derived-state queries (§5.2)
       normalize.ts          # generic text, unit and generation-marker normalization
       classify.ts           # listing → model, axes, confidence, leftover flags
-      claims.ts             # your value / shared value / disputed
+      claims.ts  conditions.ts  feedback.ts  market.ts
       matching.ts           # want match levels, query generation
       ranking.ts            # pure rank() (§11)
       estimate.ts           # estimated sale price, calibration, suggested offers (§8)
-      text.ts               # normalize, similarity, accessory terms
+      text.ts               # prices, similarity, accessory terms
+      location.ts  places.ts  data/   # miles, distances, the embedded places list (§6.3)
+      source-settings.ts    # the three-layer settings merge
+      instance-config.ts    # config.toml's schema, exposure, quotas, budgets
+      schedule.ts  images.ts
     catalog/
-      mining.ts             # eBay sampling, voting, MPN anchoring, axis and alias learning
+      mining.ts             # voting, MPN anchoring, axis and alias learning (§7.2)
       clusters.ts           # price-cluster axis discovery
-      maintenance.ts        # merge, split, reclassify, catalog report
-      worker.ts             # Bun Worker entry for heavy catalog jobs
     sources/
-      types.ts              # Source interface, SourceQuery, SourcePage, errors
+      types.ts  errors.ts   # Source interface, SourceQuery, SourcePage, errors
       registry.ts
       facebook.ts  craigslist.ts  offerup.ts  ebay.ts
-      http.ts               # fetch wrapper: per-source limits, delays, backoff
+      http.ts               # fetch wrapper: per-source pacing, retries, blocks, request metering
+      test-source.ts        # the one-query check behind "test now" and the live tests
     services/
-      runs.ts               # RunExecutor + classification + availability pass + change log
-      queue.ts              # the run queue: one run per search, 2 at once, people before the schedule
+      env.ts                # what services share: db, config, sources, queue, clock
+      runs.ts               # the run executor, classification, availability pass, change log
+      queue.ts              # the run queue: one run per search, 2 at once, fair between people
       scheduler.ts          # due searches and wants, catch-up, scratch cleanup
       lookups.ts            # catalog lookups in the background
       usage.ts              # request counting per person, the shared request budget
       quotas.ts  housekeeping.ts (daily backups and pruning)
-      searches.ts  wants.ts  listings.ts  comps.ts  context.ts
-      preferences.ts  agent.ts (find_deals)  activity.ts  settings.ts
-      market.ts             # market observations, model notes, purchases (§7.9)
-      admin.ts              # users, invites, usage, quotas, instance settings
+      searches.ts  wants.ts  listings.ts  results.ts  comparables.ts  comps.ts  ranking.ts
+      catalog.ts  catalog-admin.ts (merge, split, reject, report)  classification.ts  claims.ts
+      feedback.ts  market.ts  preferences.ts  comparisons.ts  agent.ts (find_deals)
+      activity.ts  settings.ts  images.ts  availability.ts  setup.ts …
     auth/
-      accounts.ts           # passwords, sessions, tokens, invites, resets, disabling; sign-in set up?
+      accounts.ts           # passwords, sessions, tokens, invites, resets, disabling
       oauth.ts              # the authorization server for /mcp: registration, codes, grants
       http.ts               # who's calling; /auth and /oauth routes; .well-known; trusted proxies
-    ops/registry.ts         # the operation list (§9)
-    api/adapter.ts          # REST built from ops
+    ops/                    # the operation registry (§9): one file per area, registry.ts lists them
+    api/rest.ts             # REST built from ops
     mcp/adapter.ts          # MCP tools built from ops (§9.1), served at /mcp
     mcp/tools.ts            # each tool's title, when to use it, one example
     mcp/instructions.md     # the server instructions (§10.3)
-    images.ts               # image proxy and cache
-    ui/                     # index.html, app.css, *.ts views; bundled and embedded at build time
+    ui/                     # index.html, app.css, views/*.ts; bundled and embedded at build time
   tests/
-    fixtures/<source>/…     # saved, sanitized responses; synthetic eBay-shaped fixtures
-    *.test.ts               # bun test; mirrors src/
+    fixtures/<source>/…     # sanitized or synthetic responses, each folder with a README
+    *.test.ts               # bun test
+    ui/                     # web UI tests (happy-dom) and the parity test
     live/*.live.test.ts     # real network checks, run only with `bun run test:live`
     evals/tool-selection.yaml  # realistic requests and expected tools; run on demand
   deploy/

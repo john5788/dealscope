@@ -237,7 +237,7 @@ export function accountView(ctx: Ctx): View {
         h(
           "p",
           { class: "muted" },
-          "For Claude Code, the Claude desktop app and scripts reaching Dealscope from elsewhere. Each acts as you; its name shows in your Activity.",
+          "For Claude Code and scripts. Each acts as you; its name shows in your Activity.",
         ),
         tokenForm,
         shown,
@@ -250,7 +250,7 @@ export function accountView(ctx: Ctx): View {
         h(
           "p",
           { class: "muted" },
-          `Apps you connected by signing in, such as claude.ai (add ${origin}/mcp as a custom connector).`,
+          `Apps you connected by signing in, such as claude.ai and the Claude desktop app (add ${origin}/mcp as a custom connector).`,
         ),
         appList,
       ),

@@ -173,7 +173,7 @@ function main(argv: string[]): number | undefined {
             error: err instanceof Error ? (err.stack ?? err.message) : String(err),
           }),
       },
-      // Claude Code, the desktop app (a personal access token) and claude.ai (OAuth) connect here
+      // Claude Code (a personal access token) and claude.ai and the desktop app (OAuth) connect here
       // (design §4); before sign-in, on this computer, every call is the owner's own Claude.
       mcp: {
         ops: OPS,

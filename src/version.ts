@@ -13,5 +13,13 @@ export const COMMIT: string =
 /** True in the release executable, false under `bun run`. */
 export const COMPILED: boolean =
   typeof __DEALSCOPE_COMPILED__ === "boolean" ? __DEALSCOPE_COMPILED__ : false;
-/** Where the running version's source lives (AGPL "Source" link). */
-export const SOURCE_URL: string = pkg.repository;
+/**
+ * Where the running version's source lives (the AGPL "Source" link, design §14): the exact commit
+ * for a build from a clean checkout, otherwise the repository. A fork that runs a modified copy as
+ * a service sets `repository` in package.json to its own.
+ */
+export function sourceUrl(repository: string, commit: string): string {
+  const repo = repository.replace(/^git\+/, "").replace(/\.git$/, "");
+  return /^[0-9a-f]{7,40}$/.test(commit) ? `${repo}/tree/${commit}` : repo;
+}
+export const SOURCE_URL: string = sourceUrl(pkg.repository, COMMIT);

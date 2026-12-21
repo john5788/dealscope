@@ -440,5 +440,27 @@ Covered by:
 - Per-person quota overrides; email; client ID metadata documents (CIMD) for OAuth.
 - A live run from the VPS (acceptance, the user's).
 
+## Milestone 12: Open-source readiness and docs (2026-12-20)
+
+**State:** built, waiting for review. `bun run check` passes; `bun test` 659 pass, 6 skip, 0 fail. The linux-x64 release builds, its archive carries `THIRD-PARTY-NOTICES.txt`, and it passes the smoke test.
+
+### What exists
+- **README.md**, rewritten for people running Dealscope: download and first-start warnings (macOS now says "Open Anyway" in Privacy & Security, or `xattr`, since right-click Open no longer works for unsigned binaries), first run (home city, sources, eBay optional, the scheduler off by default), connecting Claude (Claude Code, claude.ai, the desktop app), running on a server (the five steps from `deploy/`, sessions, backups and restoring, logs), friends (invites, admin, quotas, the request budget, what's private and what's shared), each source's limits and where sold prices come from, eBay setup (production keys, the account-deletion exemption, what's kept, Marketplace Insights), configuration, development, license and disclaimer.
+- **CONTRIBUTING.md**: inbound = outbound AGPL, dependency rules, the ground rules, layout and layers, tests (unit, live, the tool eval), adding a source (every touch point), how mining works and how to fix it with rules rather than products, recording and sanitizing fixtures, pull requests, private security reports.
+- **`scripts/notices.ts`**: walks the production dependency tree; `THIRD-PARTY-NOTICES.txt` (Bun's runtime licensing, the Census data, each package's license text) goes into every release archive. `bun run notices` prints it. A repo test fails on any license outside the allowlist (all 115 packages are MIT, ISC or BSD today).
+- **Commit check**: `scripts/check-repo.ts` now also scans content (eBay production App and Cert IDs, `dsp_`/`dsa_`/`dsr_` tokens, private keys, uncommented eBay keys in `.env` lines; placeholders starting `your-` pass). `.githooks/pre-commit` runs it on the staged content; `bun run hooks` sets `core.hooksPath` (per clone, opt-in).
+- **Source link**: `sourceUrl()` points at `<repo>/tree/<commit>` for a clean build, the repository otherwise.
+
+### Decisions
+- **The Claude desktop app doesn't connect like Claude Code.** Its custom connectors are brokered from Anthropic's cloud (support article, checked 2026-12-20), so against a local install it needs a local bridge (`mcp-remote`, community, Node.js); on a server it's the same custom connector as claude.ai. Design §4, §4.1 and §4.2, the Account page text and comments corrected.
+- **The pre-commit hook is opt-in** (`bun run hooks`), not installed by `bun install`: changing someone's git config silently is worse than one documented command. CI's `bun run check` runs the same check on every push.
+- **Notices cover every installed production dependency**, not just what the bundler keeps: simpler, and over-inclusion is harmless.
+- **Trademark (open question 10):** a web search found no registered "DealScope" mark, but the name is crowded: dealscope.io (sales AI), DealScope Inc. (real estate), a Canadian deals app, and a GitHub eBay deal scanner (Mr-neiN/dealscope). A USPTO search is still the user's.
+- Design §14 and §15 updated: notices, the hook, the Source link, security reporting; the layout redrawn from the real tree.
+
+### For the user
+- Turn on GitHub's private vulnerability reporting (repository Settings → Security) so CONTRIBUTING's instructions work.
+- Run `bun run hooks` in this clone if you want the pre-commit check.
+
 ## Standing instructions from the user
 - **No commits, pushes or tags from the agent.** The user handles all git.

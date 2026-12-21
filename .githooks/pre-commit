@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Refuses commits that include secrets, personal data or build output (design §14).
+# Turn it on once per clone with: bun run hooks
+exec bun scripts/check-repo.ts --staged

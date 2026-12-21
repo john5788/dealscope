@@ -1,37 +1,168 @@
 # Dealscope
 
-Dealscope collects search results from used marketplaces (Facebook Marketplace, Craigslist, OfferUp, eBay) and puts them in one place. It works out which product each listing is, compares prices against comparable sales, and ranks results using your own preferences. It has a web UI and an MCP interface, so an agent like Claude can do everything the UI can.
+Dealscope collects search results from used marketplaces (Facebook Marketplace, Craigslist, OfferUp and eBay) and puts them in one place. It works out which product each listing is, compares prices against comparable sales, and ranks results by your own preferences, with the reasons shown. It has a web UI and an MCP interface, so Claude can do anything the UI can: "did you find anything good for me?", "I want a Fenix 8 51mm sapphire under $600".
 
-It's self-hosted and open source, for one person or a small invite-only group.
+It's self-hosted and open source, for one person or a small invite-only group: you, plus a few friends. It runs on your own computer or on your own server. No telemetry, no public sign-up.
 
-> **Status:** early development. The design is in [docs/design/design.md](docs/design/design.md).
+> **Status:** early development, no releases yet. The design is in [docs/design/design.md](docs/design/design.md).
+
+**Contents:** [Running it](#running-it) · [First run](#first-run) · [Connecting Claude](#connecting-claude) · [Running it on a server](#running-it-on-a-server) · [Friends](#friends) · [Sources and their limits](#sources-and-their-limits) · [eBay setup](#ebay-setup) · [Configuration](#configuration) · [Development](#development) · [License](#license)
 
 ## Running it
 
-Download the archive for your platform from the releases page, unpack it into its own folder, and run `./dealscope` (or `dealscope.exe` on Windows). That folder becomes Dealscope's home: its config, database and logs all stay there, and nothing is written anywhere else. Then open <http://127.0.0.1:8780>.
+Download the archive for your platform from the [releases page](https://github.com/john5788/dealscope/releases), unpack it into its own folder, and run `./dealscope` (`dealscope.exe` on Windows). Then open <http://127.0.0.1:8780>.
 
-The executables are unsigned for now:
+**That folder is Dealscope's home.** Its settings (`config.toml`), secrets (`.env`), database, image cache, backups and logs all stay there, and nothing is written anywhere else. To move or remove Dealscope, move or delete the folder. `dealscope --home <folder>` uses another folder as the home; `dealscope --version` prints the version.
 
-- **Windows SmartScreen:** click "More info", then "Run anyway".
-- **macOS Gatekeeper:** right-click the executable, then choose Open.
-- **Linux:** run `chmod +x dealscope` if the executable bit was lost.
+The executables aren't signed yet, so the first start needs one extra step:
 
-`dealscope --home <folder>` uses another folder as the home. `dealscope --version` prints the version.
+- **Windows:** SmartScreen says it protected your PC. Click "More info", then "Run anyway".
+- **macOS:** run it once, then open System Settings → Privacy & Security and click "Open Anyway" next to the message about `dealscope`. Or clear the download flag in Terminal: `xattr -d com.apple.quarantine ./dealscope`.
+- **Linux:** run `chmod +x dealscope` if the archive tool dropped the executable bit.
+
+Each archive includes the license (`LICENSE`), the licenses of the software bundled in the executable (`THIRD-PARTY-NOTICES.txt`) and a commented `config.example.toml`.
+
+**Upgrading:** stop Dealscope, replace the executable with the new one, and start it. It backs up the database before changing its layout (`data/backups/pre-migrate-*.db`).
+
+## First run
+
+1. Open <http://127.0.0.1:8780>. On your own computer you're the owner straight away, with no password, because nothing else can reach it.
+2. Open **Settings** and type your **home city or ZIP** and a **radius in miles**. Dealscope has no default location and never asks for coordinates; it looks the city up in an offline list of US places. In the **Sources** section, turn sources on or off and pick your **Craigslist regions** (the nearest are suggested).
+3. Optional: add eBay keys ([eBay setup](#ebay-setup)). Without them, Dealscope still searches the other three sites, but its product catalog is much weaker.
+4. Create a **search** ("garmin") to browse a category, or a **want** ("Fenix 8 51mm sapphire under $600") for one product. Press Run, or ask Claude.
+
+**Searches run when you ask.** Dealscope doesn't contact the marketplaces in the background unless you turn the scheduler on: set `enabled = true` under `[scheduler]` in `config.toml` and restart. Then searches and wants with a schedule (every 6 h, say) refresh on their own, politely spaced, and back off from a site that's failing.
+
+## Connecting Claude
+
+Dealscope's MCP endpoint is `/mcp` on the same address as the web UI.
+
+|                               | On your computer                                                      | On your server                                                                         |
+| ----------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| **Claude Code**               | `claude mcp add --transport http dealscope http://127.0.0.1:8780/mcp` | the same with `https://your-domain/mcp` and `--header "Authorization: Bearer <token>"` |
+| **claude.ai** (web and phone) | can't reach your computer                                             | Settings → Connectors → Add custom connector → `https://your-domain/mcp`               |
+| **Claude desktop app**        | through a local bridge (below)                                        | the same custom connector as claude.ai                                                 |
+
+- **Tokens:** once sign-in is on (always, on a server), Claude Code needs a **personal access token**. Create one on your **Account** page; the page shows the whole `claude mcp add` line to copy. Each token is named, so the activity log shows which client did what. Revoke it there too.
+- **claude.ai** connects from Anthropic's cloud, so it needs your server's public HTTPS address. When you add the connector, it sends you to Dealscope's sign-in page and asks you to approve the connection. Each friend who adds it connects as themselves and sees only their own data. Connected apps are listed on the Account page, where you can disconnect them.
+- **The Claude desktop app's** custom connectors also connect from Anthropic's cloud, not from your computer, so they can't reach `127.0.0.1`. To use a local Dealscope from the desktop app, run it as a local server through a bridge such as [mcp-remote](https://github.com/geelen/mcp-remote), a community tool that needs Node.js. In `claude_desktop_config.json`:
+
+  ```json
+  {
+    "mcpServers": {
+      "dealscope": {
+        "command": "npx",
+        "args": ["-y", "mcp-remote", "http://127.0.0.1:8780/mcp", "--allow-http"]
+      }
+    }
+  }
+  ```
+
+Then ask: "did you find anything good for me?" Everything Claude changes shows in the **Activity** page, attributed to it, and can be undone.
+
+## Running it on a server
+
+Run Dealscope on a server (a VPS) to reach it from anywhere and connect claude.ai. The same executable runs there; only settings differ. [`deploy/`](deploy/) has a hardened systemd unit and a Caddy config, with these steps in their comments.
+
+**Sign-in comes first.** Dealscope refuses to start reachable from other machines until the owner has a password. "Reachable" means any of: a listen address other than loopback, a trusted reverse proxy, a non-loopback name in `trusted_hosts`, or a `public_url`. So the first start happens with the default local-only settings:
+
+1. **Install** the release into `/opt/dealscope`, owned by a `dealscope` system user, and install [`deploy/dealscope.service`](deploy/dealscope.service) (`Restart=on-failure`, `--home /opt/dealscope`, writes only to that folder). Start it with the default `config.toml`.
+2. **Set your password through an SSH tunnel:** `ssh -L 8780:127.0.0.1:8780 you@your-server`, then open <http://127.0.0.1:8780> on your own computer, go to **Account** and set a username and password. Sign-in is now on, for everyone.
+3. **Put HTTPS in front of it.** Install Caddy with [`deploy/Caddyfile.example`](deploy/Caddyfile.example). It gets and renews the certificate itself. Dealscope keeps listening on `127.0.0.1`; only ports 443 (and 80, for renewals) are open in the firewall.
+4. **Tell Dealscope about the proxy and the domain** in `config.toml`, then restart it:
+
+   ```toml
+   [server]
+   host = "127.0.0.1"
+   port = 8780
+   trusted_hosts = ["localhost", "127.0.0.1", "[::1]", "deals.example.com"]
+   trusted_proxies = ["127.0.0.1"]           # believe X-Forwarded-For/-Proto from Caddy only
+   public_url = "https://deals.example.com"  # used by OAuth (claude.ai) and invite links
+   ```
+
+5. **Check the sources from the server:** Sources page → "test now" for each. Marketplaces sometimes block or challenge datacenter addresses even at personal volume. A blocked source shows as blocked, and Dealscope doesn't try to get around it. If one matters to you, run Dealscope on a home machine instead and give claude.ai access through the reverse proxy or a tunnel.
+
+**Sessions:** sign-in cookies are `HttpOnly`, `SameSite=Strict` and `Secure` over HTTPS, and last 30 days from their last use. Failed sign-ins are rate-limited per username and per address. Changing your password signs out your other sessions.
+
+**Backups:** Dealscope copies its database to `data/backups/dealscope-YYYY-MM-DD.db` at startup and daily, keeping the last 7. To restore one: stop Dealscope, delete `data/dealscope.db` and its `-wal` and `-shm` files, copy the backup to `data/dealscope.db`, and start it. The image cache doesn't need backing up. To keep copies off the server, copy `data/backups/` elsewhere with your usual tools.
+
+**Logs** are in `logs/`, rotated. With systemd, `journalctl -u dealscope` shows them too.
+
+## Friends
+
+**Inviting:** on the **Admin** page, invite someone. You get a link that works once, for 7 days; send it yourself (Dealscope has no email). Your friend picks a username and password, and has their own searches, wants and Claude connection. Invites need sign-in set up first.
+
+**Managing:** the Admin page lists everyone, can disable and re-enable people (disabling ends their sessions, tokens and connected apps at once), makes one-use password-reset links (valid 24 hours), and shows usage per person: runs, requests to each site, searches and wants.
+
+**Quotas** apply to members; the owner has none. Change them on the Admin page or in `config.toml`'s `[quotas]`:
+
+|                                                            | Default   |
+| ---------------------------------------------------------- | --------- |
+| Saved searches per member                                  | 20        |
+| Wants per member                                           | 10        |
+| Active scratch searches (Claude's explorations) per member | 10        |
+| Schedules no more often than                               | every 2 h |
+
+**Everyone's requests come from the same server address,** so politeness is shared. Each site has an hourly and a daily **request budget** for the whole instance (in `config.toml`; 0 means no limit), and the Admin page shows how much of it each person used. When a budget runs out, scheduled runs wait, and runs someone asks for skip that site and say so. Runs are taken in turn by person, so one person's many searches can't hold up everyone else's.
+
+**What's private to each person:** searches and wants, hides, verdicts and target prices, notes, preferences, feedback reasons marked personal, activity, settings (home city, sources), tokens and connected apps. Nobody sees anyone else's, the owner included.
+
+**What's shared, because it's about the world rather than about you:** the listings themselves and their price history, availability checks, the product catalog and how listings are classified (with who claimed what; your own claim wins in your view), condition signals, comparable prices and source health. Factual feedback ("this is a scam pattern", "already sold") shows to others as a warning; personal reasons ("too far for me") stay private.
+
+## Sources and their limits
+
+| Source                   | How                        | Limits                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Facebook Marketplace** | Its search API, logged out | Up to 4 pages of 15–24 results per run. Logged out, details are only the title, a summary, category and main photo; the seller's description and other photos need a login, which Dealscope doesn't do. Photo links expire after about 5 days, so photos are cached early. The search query id (`doc_id` in `config.toml`) changes now and then; a newer release brings the new one. |
+| **Craigslist**           | Search pages, per region   | One request per region per run, up to 5 regions per person (the owner sets the cap). Full details and photos from the posting page.                                                                                                                                                                                                                                                  |
+| **OfferUp**              | Its search page            | One page of up to 50 results per run. Item pages are behind Cloudflare, so there are no details and no availability checks: whether an OfferUp listing is still up shows as unknown.                                                                                                                                                                                                 |
+| **eBay** (optional)      | The official Browse API    | Needs your own production keys. Up to 2 pages of 50 per run. Powers the product catalog and live asking-price comparables. eBay listings are kept at most 6 hours and shown in their own section. Never stores seller names or IDs.                                                                                                                                                  |
+
+Every source is paced (one request at a time, with gaps between pages) and backs off after errors. A source that blocks Dealscope (403, a challenge page, a login wall) is marked **blocked** on the Sources page and left alone until a manual "test now" succeeds. Dealscope never spoofs, solves CAPTCHAs, or uses proxies to get around a block.
+
+**Sold prices:** none of these sites offers real sold prices to a tool like this. Dealscope's comparables are, strongest first: local listings that disappeared or that you bought ("Bought it"), sales people report (you can tell Claude "it sold for $450"), an estimate calibrated from eBay asking prices, and live eBay asking prices. Each is labeled for what it is. An asking price is never shown as a sold price.
+
+## eBay setup
+
+eBay is optional, but it's where Dealscope learns its product catalog: models, sizes, editions and part numbers, mined from eBay's structured listings. Without it, the catalog is built from listing titles alone, which works noticeably worse.
+
+1. **Create a developer account** at [developer.ebay.com](https://developer.ebay.com) and create an application keyset. Use the **Production** keys. Sandbox keys are refused: the sandbox has almost no real listings.
+2. **Apply for the Marketplace Account Deletion exemption.** eBay disables production keys until you either run an endpoint for its account-deletion notices or are exempt. In the developer portal, under your production keyset's Alerts & Notifications, choose the exemption and the reason "I do not persist eBay data". Dealscope never stores eBay member data (no seller names, IDs or feedback), and keeps eBay listing data at most 6 hours. Check that the keyset shows as enabled afterwards.
+3. **Put the keys in `.env`** in the home folder (see `.env.example`), and restart:
+
+   ```sh
+   DEALSCOPE_EBAY_CLIENT_ID=your-production-client-id
+   DEALSCOPE_EBAY_CLIENT_SECRET=your-production-client-secret
+   ```
+
+4. Check it on the Sources page with "test now".
+
+**What Dealscope keeps from eBay:** plain product facts (model names, size and edition values, aliases, part numbers). eBay prices and counts are used in memory while mining and never stored; live eBay listings are cached at most 6 hours, then dropped. This follows eBay's API License Agreement as read in December 2026; the details are in [design §7.7](docs/design/design.md#77-ebay-data-rules).
+
+**Marketplace Insights** (eBay's sold-price API) is partner-only, and its terms don't allow passing its data to an AI tool. Dealscope doesn't use it. You can apply through the developer portal, but don't count on it.
+
+## Configuration
+
+- **`config.toml`** in the home folder: listen address, trusted hosts and proxies, `public_url`, the scheduler, quotas, and each source's on/off, page limits and request budget. Dealscope writes a commented copy on first run; [`config.example.toml`](config.example.toml) is the same file. Restart after editing it by hand. The Admin page changes sources, budgets, quotas and trusted hosts in the same file, without a restart.
+- **`.env`** in the home folder: secrets only (the eBay keys). See [`.env.example`](.env.example). Secrets are never shown in the UI or to Claude.
+- **Environment variables** override `config.toml`: `DEALSCOPE_HOST`, `DEALSCOPE_PORT`, `DEALSCOPE_TRUSTED_HOSTS`, `DEALSCOPE_TRUSTED_PROXIES` and `DEALSCOPE_PUBLIC_URL` (lists comma-separated), and `DEALSCOPE_HOME` for the home folder.
+- **Per person**, in Settings: home city and radius, default schedule, and each source's on/off, location, radius and options. Searches and wants can override them.
 
 ## Development
 
-Requires [Bun](https://bun.sh) 1.4.
+Requires [Bun](https://bun.com) 1.4.5 or later. See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized, adding a source, the catalog, fixtures and tests.
 
 ```sh
 bun install
-bun run dev        # server with file watching, using dev-home/
+bun run hooks      # once per clone: refuse commits with secrets or personal data
+bun run dev        # server with file watching, using dev-home/ as the home
 bun test
 bun run check      # Biome, tsc, dependency-cruiser, repo checks
-bun run build      # release executables for all platforms in dist/
+bun run build      # release executables for all six platforms in dist/
 ```
 
 ## License
 
-[GNU AGPL v3.0 or later](LICENSE). If you run a modified copy as a network service, you must offer its source to its users; the "Source" link in the web UI footer points to it.
+[GNU AGPL v3.0 or later](LICENSE). If you run a modified copy as a network service, you must offer its source to its users. The web UI's footer has a "Source" link to the running version's source; a fork should point `repository` in `package.json` at its own repository.
 
-Use Dealscope for personal shopping, respect each site's terms, and don't use it to get around blocks.
+**Use it for your own shopping.** Respect each site's terms, keep request rates low, and don't use Dealscope, or change it, to get around blocks or to collect other people's data. Dealscope isn't affiliated with Facebook, Craigslist, OfferUp or eBay.

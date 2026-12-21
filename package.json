@@ -18,7 +18,9 @@
     "eval:tools": "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 bun scripts/eval-tools.ts",
     "check": "biome check . && tsc --noEmit && depcruise src --config .dependency-cruiser.cjs && bun scripts/check-repo.ts",
     "format": "biome check --write .",
+    "hooks": "git config core.hooksPath .githooks",
     "build": "bun scripts/build.ts",
+    "notices": "bun scripts/notices.ts",
     "smoke": "bun scripts/smoke.ts"
   },
   "dependencies": {
