@@ -79,7 +79,7 @@ test("the repo's tracked files pass the commit check", () => {
 });
 
 test(".gitignore keeps runtime, personal and build files out", () => {
-  const ignored = readFileSync(join(REPO_ROOT, ".gitignore"), "utf8").split("\n");
+  const ignored = readFileSync(join(REPO_ROOT, ".gitignore"), "utf8").split(/\r?\n/);
   for (const entry of [
     ".env",
     "/dev-home/",
