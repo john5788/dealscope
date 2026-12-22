@@ -5,7 +5,7 @@
 // Also provides asking-price comps and catalog samples (item specifics, MPN, category).
 import { load } from "cheerio/slim";
 import { z } from "zod";
-import { EBAY_MARKETPLACES } from "../domain/ebay-marketplaces.ts";
+import { EBAY_MARKETPLACE_LABELS, EBAY_MARKETPLACES } from "../domain/ebay-marketplaces.ts";
 import { parsePrice } from "../domain/text.ts";
 import {
   type Availability,
@@ -30,16 +30,31 @@ export const ebaySettings = z
     marketplaces: z.array(z.enum(EBAY_MARKETPLACES)).min(1).default(["EBAY_US"]).meta({
       label: "eBay sites",
       applies: "site",
-      description: "EBAY_US is ebay.com. Each extra site is another request per run.",
+      description: "Each extra site is another request per run.",
+      choiceLabels: EBAY_MARKETPLACE_LABELS,
     }),
     sort: z
       .enum(["best_match", "price", "newlyListed", "endingSoonest"])
       .default("best_match")
-      .meta({ label: "Sort", applies: "site" }),
+      .meta({
+        label: "Sort",
+        applies: "site",
+        choiceLabels: {
+          best_match: "Best match",
+          price: "Lowest price first",
+          newlyListed: "Newly listed",
+          endingSoonest: "Ending soonest",
+        },
+      }),
+    // All three by default; that leaves out only classified ads.
     buyingOptions: z
       .array(z.enum(["FIXED_PRICE", "BEST_OFFER", "AUCTION"]))
-      .default([])
-      .meta({ label: "Buying options", applies: "site" }),
+      .default(["FIXED_PRICE", "BEST_OFFER", "AUCTION"])
+      .meta({
+        label: "Buying options",
+        applies: "site",
+        choiceLabels: { FIXED_PRICE: "Buy It Now", BEST_OFFER: "Best Offer", AUCTION: "Auction" },
+      }),
     itemLocationCountry: z
       .string()
       .regex(/^[A-Z]{2}$/)

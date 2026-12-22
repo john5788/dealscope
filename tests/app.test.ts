@@ -65,6 +65,27 @@ describe("app", () => {
     expect(css.headers.get("cache-control")).toContain("no-store");
   });
 
+  test("the mark: favicon, dark logo and home-screen icon, linked from the page", async () => {
+    const html = await (await req("/")).text();
+    expect(html).toContain('<link rel="icon" href="/favicon.svg" type="image/svg+xml"');
+    expect(html).toContain('<link rel="apple-touch-icon" href="/apple-touch-icon.png"');
+    for (const path of ["/favicon.svg", "/logo-dark.svg"]) {
+      const res = await req(path);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("image/svg+xml");
+      expect(res.headers.get("content-security-policy")).toBe("default-src 'none'");
+      expect(await res.text()).toStartWith("<svg");
+    }
+    const png = await req("/apple-touch-icon.png");
+    expect(png.headers.get("content-type")).toBe("image/png");
+    const bytes = new Uint8Array(await png.arrayBuffer());
+    expect([...bytes.subarray(1, 4)]).toEqual([0x50, 0x4e, 0x47]); // "PNG"
+    // Served again: the same file, not a body used up by the first response.
+    expect((await (await req("/apple-touch-icon.png")).arrayBuffer()).byteLength).toBe(
+      bytes.length,
+    );
+  });
+
   test("an untrusted Host header is refused (DNS rebinding)", async () => {
     expect((await req("/health", { host: "evil.example:8780" })).status).toBe(421);
     expect((await req("/health", { host: "" })).status).toBe(421);

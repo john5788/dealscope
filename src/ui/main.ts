@@ -147,16 +147,12 @@ export function start(root: HTMLElement, boot: Boot): () => void {
     await refreshSidebar();
   }
 
-  fill(
-    root,
-    h(
-      "div",
-      { class: "layout" },
-      sidebar,
-      h("main", { class: "main" }, searchBar(ctx), viewSlot),
-      drawer.el,
-    ),
-  );
+  const main = h("main", { class: "main" }, searchBar(ctx), viewSlot);
+  // The page's footer goes under the main column, not under the whole layout, where it would
+  // push the sticky sidebar up at the bottom of the page.
+  const footer = document.querySelector("body > footer.footer");
+  if (footer) main.append(footer);
+  fill(root, h("div", { class: "layout" }, sidebar, main, drawer.el));
 
   const onHash = () => void render();
   const onFocus = () => {
@@ -191,6 +187,7 @@ export function start(root: HTMLElement, boot: Boot): () => void {
     document.removeEventListener("keydown", onKey);
     window.removeEventListener("unhandledrejection", onRejection);
     clearInterval(poll);
+    if (footer) document.body.append(footer);
   };
 }
 

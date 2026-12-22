@@ -1,3 +1,5 @@
+<img src="src/ui/logo.svg" alt="" width="64" height="64">
+
 # Dealscope
 
 Dealscope collects search results from used marketplaces (Facebook Marketplace, Craigslist, OfferUp and eBay) and puts them in one place. It works out which product each listing is, compares prices against comparable sales, and ranks results by your own preferences, with the reasons shown. It has a web UI and an MCP interface, so an AI assistant (Claude, ChatGPT, or any other that supports MCP) can do anything the UI can: "did you find anything good for me?", "I want a Fenix 8 51mm sapphire under $600".

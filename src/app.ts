@@ -6,7 +6,10 @@ import { mountRest, type RestOptions } from "./api/rest.ts";
 import type { AuthHttp } from "./auth/http.ts";
 import { type McpOptions, mountMcp } from "./mcp/adapter.ts";
 import appCss from "./ui/app.css" with { type: "text" };
+import touchIconPath from "./ui/apple-touch-icon.png" with { type: "file" };
 import pageImport from "./ui/index.html" with { type: "text" };
+import logoSvg from "./ui/logo.svg" with { type: "text" };
+import logoDarkSvg from "./ui/logo-dark.svg" with { type: "text" };
 import { bundleUi } from "./ui-bundle.ts" with { type: "macro" };
 
 /** The image cache (services/images.ts), described structurally so the app stays an adapter. */
@@ -256,16 +259,22 @@ export function createApp(opts: AppOptions): Hono {
     c.header("Referrer-Policy", "no-referrer");
     return c.html(page.replace('"__BOOT__"', () => scriptJson(boot)));
   });
-  const asset = (body: string, type: string) => () =>
+  const asset = (body: string | Blob, type: string) => () =>
     new Response(body, {
       headers: {
         "Content-Type": type,
         "Cache-Control": NO_CACHE,
         "X-Content-Type-Options": "nosniff",
+        // An SVG opened on its own is a document: it may run nothing.
+        "Content-Security-Policy": "default-src 'none'",
       },
     });
   app.get("/app.js", asset(appJs, "text/javascript; charset=utf-8"));
   app.get("/app.css", asset(appCss, "text/css; charset=utf-8"));
+  // The mark: the favicon, the top-left logo (light and dark) and the home-screen icon.
+  app.get("/favicon.svg", asset(logoSvg, "image/svg+xml"));
+  app.get("/logo-dark.svg", asset(logoDarkSvg, "image/svg+xml"));
+  app.get("/apple-touch-icon.png", asset(Bun.file(touchIconPath), "image/png"));
 
   app.notFound((c) => c.json({ error: "not found" }, 404));
   return app;

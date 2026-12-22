@@ -4,6 +4,7 @@
 // you. Each finishes by reloading, so the page starts again as the signed-in person.
 import { ApiError } from "../api.ts";
 import { acceptInvite, authorize, authorizeInfo, checkInvite, signIn, useReset } from "../auth.ts";
+import { brand } from "../brand.ts";
 import { fill, h } from "../dom.ts";
 
 const message = (err: unknown) => (err instanceof ApiError ? err.message : String(err));
@@ -37,7 +38,7 @@ function card(
   return h(
     "main",
     { class: "signin" },
-    h("h1", null, "Dealscope"),
+    h("h1", { class: "brand-title" }, brand()),
     h(
       "form",
       {
@@ -96,7 +97,7 @@ export function invitePage(token: string): HTMLElement {
           h(
             "main",
             { class: "signin" },
-            h("h1", null, "Dealscope"),
+            h("h1", { class: "brand-title" }, brand()),
             h("p", { class: "error" }, r.reason ?? "This invite can't be used."),
           ),
         );
@@ -169,7 +170,7 @@ export function authorizePage(query: string, me: { username: string }): HTMLElem
       };
       fill(
         el,
-        h("h1", null, "Dealscope"),
+        h("h1", { class: "brand-title" }, brand()),
         h(
           "section",
           { class: "panel" },

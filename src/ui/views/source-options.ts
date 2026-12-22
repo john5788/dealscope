@@ -26,6 +26,8 @@ interface JsonSchema {
   offLabel?: string;
   /** Set for one search only (a category): never one of your defaults for every search. */
   perSearch?: boolean;
+  /** Names to show for fixed values that are codes (sort orders, buying options, eBay sites). */
+  choiceLabels?: Record<string, string>;
   title?: string;
   description?: string;
 }
@@ -89,22 +91,25 @@ export function placeInput(ctx: Ctx, initial: string, placeholder = "City or ZIP
 
 // --------------------------------------------------------------------------- schema-driven fields
 
-/** A default as people read it: Yes / No, "none" for nothing. */
-function shown(v: unknown, offLabel = "No"): string {
+/** A value as people read it: Yes / No (or Any), "none" for nothing, codes by their names. */
+function shown(v: unknown, s: JsonSchema = {}): string {
   if (v === true) return "Yes";
-  if (v === false) return offLabel;
+  if (v === false) return s.offLabel ?? "No";
   if (v === null || v === undefined) return "none";
-  if (Array.isArray(v)) return v.length ? v.join(", ") : "none";
-  return String(v);
+  if (Array.isArray(v)) return v.length ? v.map((x) => shown(x, s)).join(", ") : "none";
+  return s.choiceLabels?.[String(v)] ?? String(v);
 }
+
+const sameSet = (a: readonly unknown[], b: readonly unknown[]) =>
+  a.length === b.length && a.every((x) => b.includes(x));
 
 /**
  * One option from a source's settings schema. Every field can be left unset, so the layer below
  * applies. Fields come back with `wide` when they need a row of their own (lists of tick boxes).
  */
-function schemaField(key: string, s: JsonSchema, value: unknown) {
+function schemaField(key: string, s: JsonSchema, value: unknown, mode: "defaults" | "override") {
   const label = s.label ?? s.title ?? key;
-  const dflt = s.default === undefined ? "" : shown(s.default, s.offLabel);
+  const dflt = s.default === undefined ? "" : shown(s.default, s);
   const note = (extra = "") =>
     (s.description || extra) &&
     h("small", { class: "muted" }, [s.description, extra].filter(Boolean).join(" "));
@@ -116,8 +121,11 @@ function schemaField(key: string, s: JsonSchema, value: unknown) {
   const type = Array.isArray(base.type) ? base.type[0] : base.type;
 
   // A list of fixed choices (eBay sites, buying options): tick any; none ticked means the default.
+  // Your defaults show the built-in default ticked; a search's options start blank, so they
+  // follow your defaults until you tick something.
   if (s.items?.enum) {
-    const chosen = new Set(Array.isArray(value) ? value : []);
+    const fallback = mode === "defaults" && Array.isArray(s.default) ? s.default : [];
+    const chosen = new Set(Array.isArray(value) ? value : fallback);
     const boxes = s.items.enum.map((v) => ({
       v,
       cb: h("input", { type: "checkbox", value: String(v), checked: chosen.has(v) }),
@@ -131,12 +139,14 @@ function schemaField(key: string, s: JsonSchema, value: unknown) {
         h(
           "div",
           { class: "chips" },
-          boxes.map((b) => h("label", { class: "check chip-check" }, b.cb, ` ${String(b.v)}`)),
+          boxes.map((b) => h("label", { class: "check chip-check" }, b.cb, ` ${shown(b.v, s)}`)),
         ),
         note(`None ticked: ${dflt}.`),
       ),
       read: (): unknown => {
         const on = boxes.filter((b) => b.cb.checked).map((b) => b.v);
+        // The built-in default needn't be stored as one of your defaults.
+        if (mode === "defaults" && Array.isArray(s.default) && sameSet(on, s.default)) return;
         return on.length ? on : undefined;
       },
     };
@@ -153,9 +163,7 @@ function schemaField(key: string, s: JsonSchema, value: unknown) {
       "select",
       null,
       h("option", { value: "", selected: value === undefined }, `Default (${dflt})`),
-      all.map((v) =>
-        h("option", { value: JSON.stringify(v), selected: v === value }, shown(v, s.offLabel)),
-      ),
+      all.map((v) => h("option", { value: JSON.stringify(v), selected: v === value }, shown(v, s))),
     );
     read = () => (input.value === "" ? undefined : JSON.parse(input.value));
   } else if (type === "array") {
@@ -335,7 +343,7 @@ function optionsForm(
             wide: true,
             ...regionPicker(ctx, Array.isArray(values[key]) ? (values[key] as string[]) : [], home),
           }
-        : schemaField(key, s, values[key]);
+        : schemaField(key, s, values[key], mode);
     if (f.wide) f.el.classList.add("wide");
     return { key, ...f };
   });

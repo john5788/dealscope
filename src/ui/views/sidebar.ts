@@ -2,6 +2,7 @@
 // The sidebar (design §13): wants first (match counts, "created by your assistant"), saved searches,
 // the assistant's scratch searches collapsed with Promote, ★ Saved (N), comparisons, and the pages.
 import type { OpOutput } from "../api.ts";
+import { brand } from "../brand.ts";
 import type { Ctx } from "../context.ts";
 import { ask, fill, h, toast } from "../dom.ts";
 import { ago, parseMoney } from "../format.ts";
@@ -88,7 +89,7 @@ export function renderSidebar(ctx: Ctx, el: HTMLElement, d: SidebarData, route: 
   const wantCount = (w: Want) => w.matches.match + w.matches.likely;
   fill(
     el,
-    h("a", { href: "#/", class: "brand" }, "Dealscope"),
+    h("a", { href: "#/", class: "brand" }, brand()),
     h(
       "div",
       { class: "nav-group" },

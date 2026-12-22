@@ -72,7 +72,7 @@ describe("configuration", () => {
     expect(ebay.settings.parse({})).toEqual({
       marketplaces: ["EBAY_US"],
       sort: "best_match",
-      buyingOptions: [],
+      buyingOptions: ["FIXED_PRICE", "BEST_OFFER", "AUCTION"],
       itemLocationCountry: "US",
       freeShippingOnly: false,
       maxShipping: null,
@@ -123,7 +123,11 @@ describe("search request", () => {
     expect(url.searchParams.get("limit")).toBe("50");
     expect(url.searchParams.get("offset")).toBe("0");
     expect(url.searchParams.get("sort")).toBeNull();
-    expect(url.searchParams.get("filter")).toBe("itemLocationCountry:US");
+    // All three buying options by default, which leaves out classified ads.
+    expect(url.searchParams.get("filter")?.split(",")).toEqual([
+      "buyingOptions:{FIXED_PRICE|BEST_OFFER|AUCTION}",
+      "itemLocationCountry:US",
+    ]);
     const req = requests.find((r) => r.url.includes("item_summary"));
     expect(req?.headers?.["X-EBAY-C-MARKETPLACE-ID"]).toBe("EBAY_US");
     expect(req?.headers?.["X-EBAY-C-ENDUSERCTX"]).toBe(
@@ -180,6 +184,7 @@ describe("search request", () => {
       "price:[..300.00]",
       "priceCurrency:USD",
       "conditionIds:{1000}",
+      "buyingOptions:{FIXED_PRICE|BEST_OFFER|AUCTION}",
       "maxDeliveryCost:15",
     ]);
   });

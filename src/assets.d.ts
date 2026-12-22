@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Files embedded as text at build time (imported with { type: "text" }).
+// Files embedded at build time: as text (imported with { type: "text" }), or as files.
 declare module "*.sql" {
   const text: string;
   export default text;
@@ -19,4 +19,13 @@ declare module "*.css" {
 declare module "*.md" {
   const text: string;
   export default text;
+}
+declare module "*.svg" {
+  const text: string;
+  export default text;
+}
+// Imported with { type: "file" }: a path, inside the compiled binary when built.
+declare module "*.png" {
+  const path: string;
+  export default path;
 }

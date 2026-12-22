@@ -273,8 +273,16 @@ legend {
   min-height: 0;
 }
 .main {
-  padding: 0 1.4rem 2rem;
+  padding: 0 1.4rem;
   min-width: 0;
+  /* A column so the footer sits at the bottom on short pages. */
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+.main > .footer {
+  margin-top: auto;
+  padding-top: 2rem;
 }
 .footer {
   padding: 0.8rem;
@@ -290,6 +298,24 @@ legend {
   max-width: 30rem;
   margin: 12vh auto;
   text-align: center;
+}
+.brand-mark,
+.brand-mark img {
+  display: block;
+  width: 24px;
+  height: 24px;
+  flex: none;
+}
+.brand-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+}
+.brand-title .brand-mark,
+.brand-title .brand-mark img {
+  width: 32px;
+  height: 32px;
 }
 .signin form,
 .signin .panel {
@@ -363,7 +389,9 @@ ul.plain li {
   overflow-y: auto;
 }
 .brand {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   font-weight: 700;
   font-size: 1.1rem;
   color: var(--text);

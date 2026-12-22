@@ -32,7 +32,17 @@ export const offerupSettings = z
     sort: z
       .enum(["-posted", "best_match", "distance", "price", "-price"])
       .default("-posted")
-      .meta({ label: "Sort", applies: "site" }),
+      .meta({
+        label: "Sort",
+        applies: "site",
+        choiceLabels: {
+          "-posted": "Newest first",
+          best_match: "Best match",
+          distance: "Closest first",
+          price: "Price: low to high",
+          "-price": "Price: high to low",
+        },
+      }),
   })
   .strict();
 
