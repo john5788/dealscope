@@ -1,4 +1,4 @@
-# Release (design §4.6): build all six executables on Linux, smoke-test each on a real machine of
+# Release (design §4.6): build all four executables on Linux, smoke-test each on a real machine of
 # its platform (start with a temporary home, GET /health, stop, confirm nothing was written outside
 # the home), then attach the archives to the GitHub release.
 # Runs on a version tag (1.2.3 or v1.2.3, which must match package.json), or by hand to test
@@ -39,8 +39,6 @@ jobs:
         include:
           - { platform: linux-x64, os: ubuntu-latest }
           - { platform: linux-arm64, os: ubuntu-24.04-arm }
-          - { platform: darwin-arm64, os: macos-latest }
-          - { platform: darwin-x64, os: macos-15-intel }
           - { platform: windows-x64, os: windows-latest }
     runs-on: ${{ matrix.os }}
     steps:
@@ -52,7 +50,7 @@ jobs:
         with:
           name: release
           path: dist/release
-      - name: Smoke test (Linux, macOS)
+      - name: Smoke test (Linux)
         if: runner.os != 'Windows'
         shell: bash
         run: |

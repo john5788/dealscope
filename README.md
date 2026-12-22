@@ -19,7 +19,6 @@ Download the archive for your platform from the [releases page](https://github.c
 The executables aren't signed yet, so the first start needs one extra step:
 
 - **Windows:** SmartScreen says it protected your PC. Click "More info", then "Run anyway".
-- **macOS:** run it once, then open System Settings → Privacy & Security and click "Open Anyway" next to the message about `dealscope`. Or clear the download flag in Terminal: `xattr -d com.apple.quarantine ./dealscope`.
 - **Linux:** run `chmod +x dealscope` if the archive tool dropped the executable bit.
 
 Each archive includes the license (`LICENSE`), the licenses of the software bundled in the executable (`THIRD-PARTY-NOTICES.txt`) a commented `config.example.toml`, and an `.env.example` to copy to `.env` for your secrets.
@@ -191,7 +190,7 @@ bun run hooks      # once per clone: refuse commits with secrets or personal dat
 bun run dev        # server with file watching, using dev-home/ as the home
 bun test
 bun run check      # Biome, tsc, dependency-cruiser, repo checks
-bun run build      # release executables for all six platforms in dist/
+bun run build      # release executables for all four platforms in dist/
 ```
 
 ## License

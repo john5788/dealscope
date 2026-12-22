@@ -15,8 +15,6 @@ export const TARGETS = [
   "bun-linux-arm64",
   "bun-linux-x64-musl",
   "bun-windows-x64",
-  "bun-darwin-arm64",
-  "bun-darwin-x64",
 ] as const;
 type Target = (typeof TARGETS)[number];
 

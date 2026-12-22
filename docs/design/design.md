@@ -300,16 +300,16 @@ dealscope/                  the home folder
 | `bun-linux-arm64` | `dealscope` | ARM servers, Raspberry Pi |
 | `bun-linux-x64-musl` | `dealscope` | Alpine and other musl-based systems |
 | `bun-windows-x64` | `dealscope.exe` | Windows 10 and 11 |
-| `bun-darwin-arm64`, `bun-darwin-x64` | `dealscope` | macOS on Apple Silicon and Intel |
 
-- **Packaging:** each release asset contains the executable, `README`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `config.example.toml`, in a folder named `dealscope-<version>-<platform>`. Linux and macOS ship as `.tar.gz`, which keeps the executable bit; Windows ships as `.zip`. A `SHA256SUMS` file goes alongside.
+- **No macOS build.** Linux and Windows only; GitHub's macOS runners kept stalling CI and releases.
+
+- **Packaging:** each release asset contains the executable, `README`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `config.example.toml`, in a folder named `dealscope-<version>-<platform>`. Linux ships as `.tar.gz`, which keeps the executable bit; Windows ships as `.zip`. A `SHA256SUMS` file goes alongside.
 - **GitHub Actions:**
   - on every push: `bun run check` and `bun test`
-  - on a version tag: build all targets on an Ubuntu runner, then run a **smoke test on real Linux, Windows and macOS runners** (start it with a temporary home, check `GET /health`, stop it, and confirm nothing was written outside the home), then attach the archives to the GitHub release
+  - on a version tag: build all targets on an Ubuntu runner, then run a **smoke test on real Linux and Windows runners** (start it with a temporary home, check `GET /health`, stop it, and confirm nothing was written outside the home), then attach the archives to the GitHub release
 - **Versioning:** semver tags. `dealscope --version` prints the version and the git commit.
 - **Unsigned for now.** The README explains the first-run warnings:
   - Windows SmartScreen: "More info", then "Run anyway"
-  - macOS Gatekeeper: right-click, then Open
   - Linux: `chmod +x` if the executable bit was lost
 - **Updating:** replace the executable, by hand or with `dealscope upgrade`. The home folder's `data/`, config and `.env` stay. Migrations run automatically on start, after an automatic database backup.
   - **`dealscope upgrade`** runs only when asked; there's no auto-updater, and nothing checks for updates in the background. It asks GitHub for the latest release of the repository the build came from (`repository` in package.json), picks the archive for the build's own platform (the build embeds its target), and checks it against the release's `SHA256SUMS`. It reads `.tar.gz` and `.zip` itself, without `tar` or `unzip`.
@@ -1182,7 +1182,7 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
   - CONTRIBUTING states that contributions are accepted under the same license (inbound = outbound).
 - **README:**
   - what it is
-  - downloading the executable for your platform, running it from its own folder, and the first-run warnings on Windows and macOS
+  - downloading the executable for your platform, running it from its own folder, and the first-run warnings on Windows and Linux
   - first-run setup of the home location
   - connecting an AI assistant: any MCP client (OAuth or a token), with Claude Code, Claude Desktop and claude.ai step by step
   - running it on a server: systemd, reverse proxy, HTTPS, sign-in, backups
@@ -1219,7 +1219,7 @@ dealscope/
     design/                 # this design and its diagram: for people to read
     claude/                 # Claude Code's working notes: build plan, progress, reference notes
   scripts/
-    build.ts                # release executables and archives for all six platforms
+    build.ts                # release executables and archives for all four platforms
     notices.ts              # dependency licenses and THIRD-PARTY-NOTICES.txt
     check-repo.ts           # the commit check (file names and secret-looking content)
     smoke.ts                # start, /health, stop, nothing written outside the home

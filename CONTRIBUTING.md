@@ -71,7 +71,7 @@ bun run check            # Biome (lint and format), tsc, dependency-cruiser, the
 bun run format           # fix formatting
 ```
 
-Tests write only inside the repo, each to its own temporary home under the gitignored `.test-tmp/`. CI runs `bun run check` and `bun test` on Linux, Windows and macOS for every push and pull request.
+Tests write only inside the repo, each to its own temporary home under the gitignored `.test-tmp/`. CI runs `bun run check` and `bun test` on Linux and Windows for every push and pull request.
 
 **Live tests** make one small real request to each site. They're never run in CI, and they're run by hand only when a source changes:
 
