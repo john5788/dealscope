@@ -119,10 +119,10 @@ describe("request", () => {
     expect(p.commerce_search_and_rp_ctime_days).toBe("7");
   });
 
-  test("the search's condition maps: new is new, used is good or fair", async () => {
+  test("the search's condition maps: new is new, used is like new, good or fair", async () => {
     for (const [condition, expected] of [
       ["new", "new"],
-      ["used", "used_good,used_fair"],
+      ["used", "used_like_new,used_good,used_fair"],
     ] as const) {
       const { http, requests } = fakeHttp(routes());
       await facebook.search(query({ condition }), ctx(http));

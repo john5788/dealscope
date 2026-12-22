@@ -4,6 +4,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { CONFIG_TEMPLATE, fileInstanceStore, loadConfig } from "../src/config.ts";
 import { Home } from "../src/home.ts";
+import { ebay } from "../src/sources/ebay.ts";
+import type { Source } from "../src/sources/types.ts";
 import { ctx, fakeHttp } from "./helpers/fake-http.ts";
 import { item, page } from "./helpers/fake-source.ts";
 import { opsWorld, refusal } from "./helpers/ops.ts";
@@ -52,6 +54,23 @@ describe("your settings", () => {
       },
     );
     expect(back.sources.facebook?.enabled).toBe(true);
+  });
+
+  test("a category is set per search, never as a default for every search", async () => {
+    const w = opsWorld({ sources: [ebay as Source<unknown>] });
+    const bad = await refusal(
+      w.call("update_settings", w.owner, {
+        sources: { ebay: { options: { categoryIds: ["178893"] } } },
+      }),
+    );
+    expect(bad?.status).toBe(400);
+    expect(bad?.message).toContain("categoryIds");
+    const ok = await w.call<{ sources: Record<string, { settings: unknown }> }>(
+      "update_settings",
+      w.owner,
+      { sources: { ebay: { options: { sort: "price" } } } },
+    );
+    expect(ok.sources.ebay?.settings).toEqual({ options: { sort: "price" } });
   });
 
   test("list_sources gives each source's state and settings schema; test_source saves nothing", async () => {

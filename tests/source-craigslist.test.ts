@@ -43,9 +43,8 @@ describe("settings", () => {
       category: "sss",
       seller: "any",
       titlesOnly: true,
-      hasPhoto: false,
+      hasPhoto: true,
       postedToday: false,
-      condition: [],
     });
   });
   test("bad region names and categories are rejected", () => {
@@ -56,7 +55,7 @@ describe("settings", () => {
 });
 
 describe("search URL", () => {
-  test("region, query, newest first, titles only", async () => {
+  test("region, query, newest first, titles only, with photos", async () => {
     const { http, requests } = fakeHttp(() => ({
       body: fixture("craigslist", "search-empty.html"),
     }));
@@ -65,6 +64,7 @@ describe("search URL", () => {
     expect(url.origin + url.pathname).toBe("https://www.craigslist.org/search/area/austin");
     expect(Object.fromEntries(url.searchParams)).toEqual({
       cat: "sss",
+      hasPic: "1",
       query: "garmin",
       sort: "date",
       srchType: "T",
@@ -85,7 +85,6 @@ describe("search URL", () => {
           hasPhoto: true,
           postedToday: true,
           withinRadius: true,
-          condition: ["like_new", "excellent"],
         },
       ),
       ctx(http),
@@ -100,10 +99,9 @@ describe("search URL", () => {
     expect(url.searchParams.get("max_price")).toBe("400");
     expect(url.searchParams.get("postal")).toBe("78701");
     expect(url.searchParams.get("search_distance")).toBe("25");
-    expect(url.searchParams.getAll("condition")).toEqual(["20", "30"]);
   });
 
-  test("the coarse condition filter maps when no specific conditions are set", async () => {
+  test("the search's condition maps to Craigslist's codes", async () => {
     const { http, requests } = fakeHttp(() => ({
       body: fixture("craigslist", "search-empty.html"),
     }));
@@ -115,6 +113,7 @@ describe("search URL", () => {
       "30",
       "40",
       "50",
+      "60",
     ]);
   });
 

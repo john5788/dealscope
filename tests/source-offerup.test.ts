@@ -34,7 +34,7 @@ const page = () => fakeHttp(() => ({ body: fixture("offerup", "search.html") }))
 
 describe("settings", () => {
   test("defaults: newest first, any condition", () => {
-    expect(offerup.settings.parse({})).toEqual({ sort: "-posted", condition: null });
+    expect(offerup.settings.parse({})).toEqual({ sort: "-posted" });
   });
   test("search only: no availability check or details (design §6.2)", () => {
     expect(offerup.check).toBeUndefined();
@@ -81,19 +81,20 @@ describe("request", () => {
     expect(await radius(200)).toBe("80");
   });
 
-  test("condition: the setting wins over the coarse filter", async () => {
-    const cond = async (
-      o: Partial<SourceQuery<OfferUpSettings>>,
-      s: Partial<OfferUpSettings> = {},
-    ) => {
+  test("condition: new is new; everything else is used", async () => {
+    const cond = async (o: Partial<SourceQuery<OfferUpSettings>>) => {
       const { http, requests } = page();
-      await offerup.search(query(o, s), ctx(http));
+      await offerup.search(query(o), ctx(http));
       return new URL(requests[0]?.url ?? "").searchParams.get("CONDITION");
     };
     expect(await cond({})).toBeNull();
-    expect(await cond({ condition: "used" })).toBe("USED");
     expect(await cond({ condition: "new" })).toBe("NEW");
-    expect(await cond({ condition: "used" }, { condition: "BROKEN" })).toBe("BROKEN");
+    // OfferUp's USED would leave out open box, refurbished and broken: ask for all, drop new.
+    expect(await cond({ condition: "used" })).toBeNull();
+    const { http } = page();
+    const used = await offerup.search(query({ condition: "used" }), ctx(http));
+    expect(used.listings.map((l) => l.condition)).not.toContain("new");
+    expect(used.listings.length).toBeGreaterThan(0);
   });
 
   test("needs a location", async () => {

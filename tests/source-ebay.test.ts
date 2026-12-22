@@ -155,7 +155,7 @@ describe("search request", () => {
     expect(url.searchParams.get("filter")?.split(",")).toEqual([
       "price:[100.00..700.00]",
       "priceCurrency:USD",
-      "conditionIds:{3000}",
+      "conditionIds:{1500|1750|2000|2010|2020|2030|2500|2750|2990|3000|3010|4000|5000|6000|7000}",
       "buyingOptions:{FIXED_PRICE|BEST_OFFER}",
       "itemLocationCountry:US",
       "maxDeliveryCost:0",

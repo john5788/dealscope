@@ -34,8 +34,9 @@ export const facebookSettings = z
   .object({
     localOnly: z.boolean().default(true).meta({
       label: "Local pickup only",
-      description: "No includes items that ship.",
+      description: "Any includes items that ship.",
       applies: "site",
+      offLabel: "Any",
     }),
     listedWithinDays: z
       .union([z.literal(1), z.literal(7), z.literal(30), z.null()])
@@ -113,7 +114,7 @@ async function fetchToken(text: string, ctx: SourceContext): Promise<Cursor> {
 
 function conditionParam(q: SourceQuery<FacebookSettings>): string | null {
   if (q.condition === "new") return "new";
-  if (q.condition === "used") return "used_good,used_fair";
+  if (q.condition === "used") return "used_like_new,used_good,used_fair";
   return null;
 }
 

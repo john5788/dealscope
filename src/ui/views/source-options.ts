@@ -22,6 +22,10 @@ interface JsonSchema {
   properties?: Record<string, JsonSchema>;
   default?: unknown;
   label?: string;
+  /** What "off" means for a yes/no filter whose off is no filter at all: "Any", not "No". */
+  offLabel?: string;
+  /** Set for one search only (a category): never one of your defaults for every search. */
+  perSearch?: boolean;
   title?: string;
   description?: string;
 }
@@ -86,9 +90,9 @@ export function placeInput(ctx: Ctx, initial: string, placeholder = "City or ZIP
 // --------------------------------------------------------------------------- schema-driven fields
 
 /** A default as people read it: Yes / No, "none" for nothing. */
-function shown(v: unknown): string {
+function shown(v: unknown, offLabel = "No"): string {
   if (v === true) return "Yes";
-  if (v === false) return "No";
+  if (v === false) return offLabel;
   if (v === null || v === undefined) return "none";
   if (Array.isArray(v)) return v.length ? v.join(", ") : "none";
   return String(v);
@@ -100,7 +104,7 @@ function shown(v: unknown): string {
  */
 function schemaField(key: string, s: JsonSchema, value: unknown) {
   const label = s.label ?? s.title ?? key;
-  const dflt = s.default === undefined ? "" : shown(s.default);
+  const dflt = s.default === undefined ? "" : shown(s.default, s.offLabel);
   const note = (extra = "") =>
     (s.description || extra) &&
     h("small", { class: "muted" }, [s.description, extra].filter(Boolean).join(" "));
@@ -149,7 +153,9 @@ function schemaField(key: string, s: JsonSchema, value: unknown) {
       "select",
       null,
       h("option", { value: "", selected: value === undefined }, `Default (${dflt})`),
-      all.map((v) => h("option", { value: JSON.stringify(v), selected: v === value }, shown(v))),
+      all.map((v) =>
+        h("option", { value: JSON.stringify(v), selected: v === value }, shown(v, s.offLabel)),
+      ),
     );
     read = () => (input.value === "" ? undefined : JSON.parse(input.value));
   } else if (type === "array") {
@@ -311,9 +317,18 @@ function regionPicker(ctx: Ctx, chosen: string[], home?: HomeHint) {
   };
 }
 
-function optionsForm(ctx: Ctx, src: SourceInfo, values: Record<string, unknown>, home?: HomeHint) {
+function optionsForm(
+  ctx: Ctx,
+  src: SourceInfo,
+  values: Record<string, unknown>,
+  mode: "defaults" | "override",
+  home?: HomeHint,
+) {
   const schema = (src.settingsSchema ?? {}) as JsonSchema;
-  const fields = Object.entries(schema.properties ?? {}).map(([key, s]) => {
+  const props = Object.entries(schema.properties ?? {}).filter(
+    ([, s]) => mode === "override" || !s.perSearch,
+  );
+  const fields = props.map(([key, s]) => {
     const f =
       src.name === "craigslist" && key === "regions"
         ? {
@@ -379,7 +394,7 @@ export function layerEditor(
     value: l.maxPages === undefined ? "" : String(l.maxPages),
     placeholder: "default",
   });
-  const options = optionsForm(ctx, src, (l.options ?? {}) as Record<string, unknown>, home);
+  const options = optionsForm(ctx, src, (l.options ?? {}) as Record<string, unknown>, mode, home);
   const blocked = !src.ownerEnabled;
   return {
     el: h(

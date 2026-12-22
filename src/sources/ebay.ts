@@ -49,7 +49,7 @@ export const ebaySettings = z
     freeShippingOnly: z
       .boolean()
       .default(false)
-      .meta({ label: "Free shipping only", applies: "site" }),
+      .meta({ label: "Free shipping only", applies: "site", offLabel: "Any" }),
     maxShipping: z
       .number()
       .min(0)
@@ -59,15 +59,17 @@ export const ebaySettings = z
     localPickup: z
       .boolean()
       .default(false)
-      .meta({ label: "Local pickup within my radius", applies: "site" }),
+      .meta({ label: "Local pickup within my radius", applies: "site", offLabel: "Any" }),
     returnsAccepted: z
       .boolean()
       .default(false)
-      .meta({ label: "Returns accepted", applies: "site" }),
-    categoryIds: z
-      .array(z.string().regex(/^\d+$/))
-      .default([])
-      .meta({ label: "eBay category ids", applies: "site" }),
+      .meta({ label: "Returns accepted", applies: "site", offLabel: "Any" }),
+    categoryIds: z.array(z.string().regex(/^\d+$/)).default([]).meta({
+      label: "eBay category ids",
+      description: "The number in a category page's address, e.g. 178893 for Smart Watches.",
+      applies: "site",
+      perSearch: true,
+    }),
     shipToMyZip: z
       .boolean()
       .default(true)
@@ -179,6 +181,15 @@ const str = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim() ? v.trim() : undefined;
 const amount = (v: unknown): number | null => parsePrice(obj(v)?.value ?? null);
 
+/**
+ * eBay's condition ids for a search. New is new; everything else is used: open box, new with
+ * defects, refurbished, pre-owned grades, and for parts.
+ */
+const NEW_ID = 1000;
+const USED_IDS = [
+  1500, 1750, 2000, 2010, 2020, 2030, 2500, 2750, 2990, 3000, 3010, 4000, 5000, 6000, 7000,
+];
+
 export function conditionFrom(conditionId: unknown, text: unknown): ListingCondition {
   const id = Number(conditionId);
   if (id === 1000) return "new";
@@ -284,8 +295,8 @@ export function searchUrl(a: SearchArgs): string {
     const hi = a.priceMax !== undefined ? a.priceMax.toFixed(2) : "";
     filters.push(`price:[${lo}..${hi}]`, "priceCurrency:USD");
   }
-  if (a.condition === "new") filters.push("conditionIds:{1000}");
-  if (a.condition === "used") filters.push("conditionIds:{3000}");
+  if (a.condition === "new") filters.push(`conditionIds:{${NEW_ID}}`);
+  if (a.condition === "used") filters.push(`conditionIds:{${USED_IDS.join("|")}}`);
   if (s.buyingOptions.length) filters.push(`buyingOptions:{${s.buyingOptions.join("|")}}`);
   if (s.itemLocationCountry) filters.push(`itemLocationCountry:${s.itemLocationCountry}`);
   if (s.freeShippingOnly) filters.push("maxDeliveryCost:0");

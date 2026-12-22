@@ -45,7 +45,7 @@ export function accountView(ctx: Ctx): View {
     const passwordForm = h(
       "form",
       {
-        class: "panel",
+        class: "panel form-narrow",
         oninput: () => (editing = true),
         onsubmit: async (e: Event) => {
           e.preventDefault();

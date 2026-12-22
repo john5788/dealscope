@@ -502,6 +502,10 @@ details.panel > summary {
   font-weight: 600;
   padding: 0.2rem 0;
 }
+/* A short form (a password, a name): full-width boxes would only spread it out. */
+.form-narrow {
+  max-width: 30rem;
+}
 .panel-open {
   background: var(--panel);
   border: 1px solid var(--line);

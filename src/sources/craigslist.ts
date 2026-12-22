@@ -45,28 +45,35 @@ export const craigslistSettings = z
       .array(z.string().regex(/^[a-z0-9]+$/, "a Craigslist region hostname, e.g. austin"))
       .default([])
       .meta({ label: "Regions", applies: "site" }),
-    withinRadius: z
-      .boolean()
-      .default(false)
-      .meta({ label: "Within my radius", description: "Uses your ZIP.", applies: "site" }),
+    withinRadius: z.boolean().default(false).meta({
+      label: "Within my radius",
+      description: "Uses your ZIP.",
+      applies: "site",
+      offLabel: "Any",
+    }),
     category: z
       .string()
       .regex(/^[a-z]{3}$/)
       .default("sss")
-      .meta({ label: "Category", description: "sss is all for sale.", applies: "site" }),
+      .meta({
+        label: "Category",
+        description: "sss is all for sale.",
+        applies: "site",
+        perSearch: true,
+      }),
     seller: z
       .enum(["any", "owner", "dealer"])
       .default("any")
       .meta({ label: "Seller", applies: "site" }),
     titlesOnly: z.boolean().default(true).meta({ label: "Search titles only", applies: "site" }),
-    hasPhoto: z.boolean().default(false).meta({ label: "Has photos", applies: "site" }),
-    postedToday: z.boolean().default(false).meta({ label: "Posted today", applies: "site" }),
-    condition: z
-      .array(
-        z.enum(Object.keys(CONDITION_CODES) as [CraigslistCondition, ...CraigslistCondition[]]),
-      )
-      .default([])
-      .meta({ label: "Condition", applies: "site" }),
+    hasPhoto: z
+      .boolean()
+      .default(true)
+      .meta({ label: "Has photos", applies: "site", offLabel: "Any" }),
+    postedToday: z
+      .boolean()
+      .default(false)
+      .meta({ label: "Posted today", applies: "site", offLabel: "Any" }),
   })
   .strict();
 
@@ -85,14 +92,13 @@ export function searchUrl(region: string, q: SourceQuery<CraigslistSettings>): s
     p.set("postal", q.location.zip);
     p.set("search_distance", String(Math.round(q.location.radiusMiles)));
   }
+  // The search's condition is the only one. New is new; everything else is used.
   const conditions: CraigslistCondition[] =
-    s.condition.length > 0
-      ? s.condition
-      : q.condition === "new"
-        ? ["new"]
-        : q.condition === "used"
-          ? ["like_new", "excellent", "good", "fair"]
-          : [];
+    q.condition === "new"
+      ? ["new"]
+      : q.condition === "used"
+        ? ["like_new", "excellent", "good", "fair", "salvage"]
+        : [];
   for (const c of conditions) p.append("condition", CONDITION_CODES[c]);
   return `${BASE}/search/area/${region}?${p}`;
 }

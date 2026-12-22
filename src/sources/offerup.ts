@@ -27,19 +27,12 @@ const HEADERS = {
 /** OfferUp's distance choices in miles; 80 is its "Maximum". */
 export const RADIUS_STEPS = [5, 10, 20, 30, 50, 80] as const;
 
-const CONDITIONS = ["NEW", "OPEN_BOX", "REFURBISHED", "USED", "BROKEN", "OTHER"] as const;
-
 export const offerupSettings = z
   .object({
     sort: z
       .enum(["-posted", "best_match", "distance", "price", "-price"])
       .default("-posted")
       .meta({ label: "Sort", applies: "site" }),
-    condition: z
-      .enum(CONDITIONS)
-      .nullable()
-      .default(null)
-      .meta({ label: "Condition", applies: "site" }),
   })
   .strict();
 
@@ -57,10 +50,10 @@ export function searchRequest(q: SourceQuery<OfferUpSettings>): { url: string; c
     radius: String(radiusParam(loc.radiusMiles)),
     SORT: q.settings.sort,
   });
-  const condition =
-    q.settings.condition ??
-    (q.condition === "new" ? "NEW" : q.condition === "used" ? "USED" : null);
-  if (condition) p.set("CONDITION", condition);
+  // The search's condition is the only one. New is new; everything else is used. OfferUp takes
+  // one condition, and its USED leaves out open box, refurbished and broken, so a used search
+  // asks for everything and drops the new listings after parsing.
+  if (q.condition === "new") p.set("CONDITION", "NEW");
   if (q.priceMin !== undefined) p.set("PRICE_MIN", String(Math.floor(q.priceMin)));
   if (q.priceMax !== undefined) p.set("PRICE_MAX", String(Math.ceil(q.priceMax)));
   const location = {
@@ -163,6 +156,9 @@ export const offerup: Source<OfferUpSettings> = {
     const { url, cookie } = searchRequest(q);
     const res = await ctx.http.request({ url, headers: { ...HEADERS, Cookie: cookie } });
     if (res.status !== 200) throw new SourceError(`offerup: search returned HTTP ${res.status}`);
-    return { listings: parseSearch(res.text, q) };
+    const listings = parseSearch(res.text, q);
+    return {
+      listings: q.condition === "used" ? listings.filter((l) => l.condition !== "new") : listings,
+    };
   },
 };

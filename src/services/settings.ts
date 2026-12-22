@@ -95,6 +95,16 @@ function snapshot(db: Database, userId: number): SettingsSnapshot {
   };
 }
 
+/** A source's options that only make sense for one search (a category), never as your defaults. */
+function perSearchOptions(settings: z.ZodType): string[] {
+  const js = z.toJSONSchema(settings, { io: "input", unrepresentable: "any" }) as {
+    properties?: Record<string, { perSearch?: boolean }>;
+  };
+  return Object.entries(js.properties ?? {})
+    .filter(([, p]) => p.perSearch)
+    .map(([k]) => k);
+}
+
 export function updateSettings(
   env: Env,
   userId: number,
@@ -121,6 +131,12 @@ export function updateSettings(
             ? err.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
             : String(err);
         throw new ServiceError(`${src.displayName} options: ${msg}`);
+      }
+      const perSearch = perSearchOptions(src.settings).filter((k) => k in (parsed.options ?? {}));
+      if (perSearch.length) {
+        throw new ServiceError(
+          `${src.displayName} options: ${perSearch.join(", ")} can't be a default for every search; set it in one search's options.`,
+        );
       }
       checked.push([name, parsed]);
     } else checked.push([name, null]);
