@@ -29,6 +29,14 @@ interface JsonSchema {
 /** A city or ZIP with suggestions as you type; resolves to a place from the built-in list. */
 export function placeInput(ctx: Ctx, initial: string, placeholder = "City or ZIP") {
   let suggestions: Place[] = [];
+  const listeners: ((text: string) => void)[] = [];
+  let settle: ReturnType<typeof setTimeout> | undefined;
+  const changed = () => {
+    clearTimeout(settle);
+    settle = setTimeout(() => {
+      for (const f of listeners) f(input.value.trim());
+    }, 400);
+  };
   const listId = `places-${Math.random().toString(36).slice(2, 8)}`;
   const list = h("datalist", { id: listId });
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -38,7 +46,9 @@ export function placeInput(ctx: Ctx, initial: string, placeholder = "City or ZIP
     list: listId,
     placeholder,
     autocomplete: "off",
+    onchange: changed,
     oninput: () => {
+      changed();
       clearTimeout(timer);
       const q = input.value.trim();
       if (q.length < 2) return;
@@ -55,6 +65,8 @@ export function placeInput(ctx: Ctx, initial: string, placeholder = "City or ZIP
   return {
     el: h("span", { class: "place-input" }, input, list),
     text: () => input.value.trim(),
+    /** Called shortly after the text changes (typing or picking a suggestion). */
+    onChange: (f: (text: string) => void) => void listeners.push(f),
     /** The chosen place; null when cleared; undefined when unchanged from `initial`. */
     async place(): Promise<Place | null | undefined> {
       const t = input.value.trim();
@@ -73,6 +85,36 @@ export function placeInput(ctx: Ctx, initial: string, placeholder = "City or ZIP
 
 /** "default / yes / no" etc.: every field can be left unset, so the layer below applies. */
 function schemaField(key: string, s: JsonSchema, value: unknown) {
+  // A list of fixed choices (eBay sites, buying options): tick any; none ticked means the default.
+  if (s.items?.enum) {
+    const chosen = new Set(Array.isArray(value) ? value : []);
+    const boxes = s.items.enum.map((v) => ({
+      v,
+      cb: h("input", { type: "checkbox", value: String(v), checked: chosen.has(v) }),
+    }));
+    const dflt = Array.isArray(s.default) ? s.default.join(", ") || "none" : "";
+    return {
+      el: h(
+        "div",
+        { class: "field" },
+        h("span", null, s.label ?? s.title ?? key),
+        h(
+          "div",
+          { class: "chips" },
+          boxes.map((b) => h("label", { class: "check chip-check" }, b.cb, ` ${String(b.v)}`)),
+        ),
+        h(
+          "small",
+          { class: "muted" },
+          `${s.description ? `${s.description} ` : ""}None ticked uses the default (${dflt}).`,
+        ),
+      ),
+      read: (): unknown => {
+        const on = boxes.filter((b) => b.cb.checked).map((b) => b.v);
+        return on.length ? on : undefined;
+      },
+    };
+  }
   const label = s.label ?? s.title ?? key;
   const type = Array.isArray(s.type) ? s.type[0] : s.type;
   const dflt =
@@ -141,9 +183,23 @@ function schemaField(key: string, s: JsonSchema, value: unknown) {
   };
 }
 
-/** Craigslist's regions: nearby ones to tick, plus any others typed in. */
-function regionPicker(ctx: Ctx, chosen: string[]) {
-  const picked = new Set(chosen);
+/** Where the region list centres: the home being typed on the Settings page, if any. */
+export interface HomeHint {
+  text(): string;
+  onChange(f: (text: string) => void): void;
+}
+
+const REGION_STEP = 12;
+const REGION_MAX = 100;
+
+/**
+ * Craigslist's regions: the nearest ones to tick, plus any others typed in. The list follows the
+ * home city or ZIP as it's typed (so it needn't be saved first) and can show more.
+ */
+function regionPicker(ctx: Ctx, chosen: string[], home?: HomeHint) {
+  let picked = new Set(chosen);
+  let limit = REGION_STEP;
+  let boxes: HTMLInputElement[] = [];
   const box = h(
     "div",
     { class: "regions" },
@@ -153,17 +209,39 @@ function regionPicker(ctx: Ctx, chosen: string[]) {
     type: "text",
     placeholder: "other regions, comma-separated (e.g. sfbay)",
   });
-  const boxes: HTMLInputElement[] = [];
-  void ctx
-    .call("list_craigslist_regions", { limit: 12 })
-    .then((r) => {
-      const near = new Set(r.regions.map((x) => x.hostname));
-      extra.value = chosen.filter((c) => !near.has(c)).join(", ");
+  const typed = () =>
+    extra.value
+      .split(",")
+      .map((x) => x.trim().toLowerCase())
+      .filter(Boolean);
+  const read = (): string[] | undefined => {
+    const all = [...boxes.filter((b) => b.checked).map((b) => b.value), ...typed()];
+    return all.length ? [...new Set(all)] : undefined;
+  };
+
+  async function fetchRegions() {
+    const near = home?.text() || undefined;
+    try {
+      return await ctx.call("list_craigslist_regions", { limit, ...(near ? { near } : {}) });
+    } catch (err) {
+      if (!near) throw err;
+      // The typed place isn't one yet; fall back to the saved home.
+      return ctx.call("list_craigslist_regions", { limit });
+    }
+  }
+
+  async function load() {
+    picked = new Set(read() ?? picked);
+    try {
+      const r = await fetchRegions();
+      const listed = new Set(r.regions.map((x) => x.hostname));
+      extra.value = [...picked].filter((c) => !listed.has(c)).join(", ");
+      boxes = [];
       box.replaceChildren(
         h(
           "small",
           { class: "muted" },
-          r.near ? `Nearest ${r.near} first` : "Set your home to see the nearest first",
+          r.near ? `Nearest to ${r.near} first` : "Set your home to see the nearest first",
         ),
         h(
           "div",
@@ -185,33 +263,47 @@ function regionPicker(ctx: Ctx, chosen: string[]) {
             );
           }),
         ),
+        ...(r.regions.length >= limit && limit < REGION_MAX
+          ? [
+              h(
+                "button",
+                {
+                  type: "button",
+                  class: "link",
+                  onclick: () => {
+                    limit = Math.min(REGION_MAX, limit + REGION_STEP);
+                    void load();
+                  },
+                },
+                "Show more",
+              ),
+            ]
+          : []),
       );
-    })
-    .catch(() => {
-      extra.value = chosen.join(", ");
+    } catch {
+      extra.value = [...picked].join(", ");
       box.replaceChildren(
         h("small", { class: "muted" }, "Couldn't list regions; type them below."),
       );
-    });
+    }
+  }
+  void load();
+  home?.onChange(() => {
+    limit = REGION_STEP;
+    void load();
+  });
   return {
     el: h("div", { class: "field" }, h("span", null, "Regions"), box, extra),
-    read: (): string[] | undefined => {
-      const typed = extra.value
-        .split(",")
-        .map((x) => x.trim().toLowerCase())
-        .filter(Boolean);
-      const all = [...boxes.filter((b) => b.checked).map((b) => b.value), ...typed];
-      return all.length ? [...new Set(all)] : undefined;
-    },
+    read,
   };
 }
 
-function optionsForm(ctx: Ctx, src: SourceInfo, values: Record<string, unknown>) {
+function optionsForm(ctx: Ctx, src: SourceInfo, values: Record<string, unknown>, home?: HomeHint) {
   const schema = (src.settingsSchema ?? {}) as JsonSchema;
   const fields = Object.entries(schema.properties ?? {}).map(([key, s]) => {
     const f =
       src.name === "craigslist" && key === "regions"
-        ? regionPicker(ctx, Array.isArray(values[key]) ? (values[key] as string[]) : [])
+        ? regionPicker(ctx, Array.isArray(values[key]) ? (values[key] as string[]) : [], home)
         : schemaField(key, s, values[key]);
     return { key, ...f };
   });
@@ -235,7 +327,7 @@ function optionsForm(ctx: Ctx, src: SourceInfo, values: Record<string, unknown>)
 // ------------------------------------------------------------------------------- one source layer
 
 /**
- * One source's layer: enabled/disabled, (for a search only) a location and radius other than home, pages, and its
+ * One source's layer: enabled/disabled, (for a search only) a location, radius and pages per run other than your defaults, and its
  * own options. Left blank, each falls through to the layer below (your defaults, then the owner's).
  */
 export function layerEditor(
@@ -243,6 +335,7 @@ export function layerEditor(
   src: SourceInfo,
   layer: SourceLayer | undefined,
   mode: "defaults" | "override",
+  home?: HomeHint,
 ) {
   const l: SourceLayer = layer ?? {};
   const enabled = h(
@@ -272,7 +365,7 @@ export function layerEditor(
     value: l.maxPages === undefined ? "" : String(l.maxPages),
     placeholder: "default",
   });
-  const options = optionsForm(ctx, src, (l.options ?? {}) as Record<string, unknown>);
+  const options = optionsForm(ctx, src, (l.options ?? {}) as Record<string, unknown>, home);
   const blocked = !src.ownerEnabled;
   return {
     el: h(
@@ -286,8 +379,8 @@ export function layerEditor(
         mode === "override" && [
           h("label", { class: "field" }, h("span", null, "Location"), place.el),
           h("label", { class: "field" }, h("span", null, "Radius (miles)"), radius),
+          h("label", { class: "field" }, h("span", null, "Pages per run"), pages),
         ],
-        h("label", { class: "field" }, h("span", null, "Pages per run"), pages),
       ),
       options.el,
     ),
@@ -299,8 +392,8 @@ export function layerEditor(
         if (p !== undefined) out.place = p;
         else if (l.place) out.place = l.place;
         if (radius.value.trim()) out.radiusMiles = Number(radius.value);
+        if (pages.value.trim()) out.maxPages = Number(pages.value);
       }
-      if (pages.value.trim()) out.maxPages = Number(pages.value);
       const o = options.read();
       if (o) out.options = o;
       return out;

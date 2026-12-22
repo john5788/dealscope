@@ -94,7 +94,7 @@ export interface ListingDetails {
 /** Instance-level source configuration, passed in by services (sources can't read config.ts). */
 export interface SourceEnv {
   facebook: { docId: string };
-  ebay?: { clientId: string; clientSecret: string; marketplaceId: string } | undefined;
+  ebay?: { clientId: string; clientSecret: string; marketplaceIds: string[] } | undefined;
 }
 
 export interface SourceContext {

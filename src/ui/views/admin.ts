@@ -3,6 +3,8 @@
 // and the request budget per source, and the instance settings (sources and their budgets,
 // quotas, trusted hosts, ranking weights), which apply at once and are written to config.toml
 // (its comments aren't kept).
+
+import { EBAY_MARKETPLACE_LABELS, EBAY_MARKETPLACES } from "../../domain/ebay-marketplaces.ts";
 import type { OpInput, OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { fill, h } from "../dom.ts";
@@ -287,15 +289,53 @@ export function adminView(ctx: Ctx): View {
     const sourceRows = (Object.keys(cfg.sources) as SourceKey[]).map((name) => {
       const src = cfg.sources[name] as Record<string, unknown>;
       const inputs = Object.entries(src).map(([k, v]) => {
-        const input =
-          typeof v === "boolean"
-            ? h("input", { type: "checkbox", checked: v })
-            : h("input", {
-                type: typeof v === "number" ? "number" : "text",
-                value: String(v),
-                step: "1",
-              });
-        return { k, v, input };
+        const name = k.replaceAll("_", " ");
+        if (Array.isArray(v)) {
+          const on = new Set(v as string[]);
+          const boxes = EBAY_MARKETPLACES.map((m) => ({
+            m,
+            cb: h("input", { type: "checkbox", checked: on.has(m) }),
+          }));
+          return {
+            k,
+            el: h(
+              "div",
+              { class: "field" },
+              h("span", null, `${name} people may pick`),
+              h(
+                "div",
+                { class: "chips" },
+                boxes.map((b) =>
+                  h(
+                    "label",
+                    { class: "check chip-check" },
+                    b.cb,
+                    ` ${EBAY_MARKETPLACE_LABELS[b.m]}`,
+                  ),
+                ),
+              ),
+            ),
+            read: (): unknown => boxes.filter((b) => b.cb.checked).map((b) => b.m),
+          };
+        }
+        if (typeof v === "boolean") {
+          const cb = h("input", { type: "checkbox", checked: v });
+          return {
+            k,
+            el: h("label", { class: "check" }, cb, ` ${name}`),
+            read: (): unknown => cb.checked,
+          };
+        }
+        const input = h("input", {
+          type: typeof v === "number" ? "number" : "text",
+          value: String(v),
+          step: "1",
+        });
+        return {
+          k,
+          el: h("label", { class: "field" }, h("span", null, name), input),
+          read: (): unknown => (typeof v === "number" ? Number(input.value) : input.value),
+        };
       });
       return {
         name,
@@ -306,28 +346,10 @@ export function adminView(ctx: Ctx): View {
           h(
             "div",
             { class: "options-grid" },
-            inputs.map((i) =>
-              h(
-                "label",
-                { class: i.input.type === "checkbox" ? "check" : "field" },
-                i.input.type === "checkbox"
-                  ? [i.input, ` ${i.k.replaceAll("_", " ")}`]
-                  : [h("span", null, i.k.replaceAll("_", " ")), i.input],
-              ),
-            ),
+            inputs.map((i) => i.el),
           ),
         ),
-        read: () =>
-          Object.fromEntries(
-            inputs.map((i) => [
-              i.k,
-              i.input.type === "checkbox"
-                ? i.input.checked
-                : typeof i.v === "number"
-                  ? Number(i.input.value)
-                  : i.input.value,
-            ]),
-          ),
+        read: () => Object.fromEntries(inputs.map((i) => [i.k, i.read()])),
       };
     });
     const weights = Object.entries(s.rankingWeights).map(([k, dflt]) => {

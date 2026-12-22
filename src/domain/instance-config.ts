@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The instance settings in config.toml (design §4, §4.5): their schema, and the owner's edits.
 // Pure: reading and writing the file is config.ts's job. Secrets never appear here.
+
 import { z } from "zod";
+import { EBAY_MARKETPLACES } from "./ebay-marketplaces.ts";
 import { RANKING_WEIGHTS, type RankingWeights } from "./ranking.ts";
 
 export const DEFAULT_PORT = 8780;
@@ -75,7 +77,7 @@ const budget = (hourly: number, daily: number) => ({
   daily_requests: z.number().int().min(0).max(1_000_000).default(daily),
 });
 const docId = z.string().regex(/^\d+$/);
-const marketplaceId = z.string().regex(/^[A-Z_]+$/);
+const marketplaceIds = z.array(z.enum(EBAY_MARKETPLACES)).min(1);
 
 const SourcesSchema = z
   .object({
@@ -100,7 +102,7 @@ const SourcesSchema = z
       .object({
         enabled,
         max_pages: maxPages(2, 10),
-        marketplace_id: marketplaceId.default("EBAY_US"),
+        marketplace_ids: marketplaceIds.default([...EBAY_MARKETPLACES]),
         ...budget(500, 4000),
       })
       .strict()
@@ -192,7 +194,7 @@ export const InstancePatchSchema = z
           .object({
             enabled: z.boolean(),
             max_pages: z.number().int(),
-            marketplace_id: marketplaceId,
+            marketplace_ids: marketplaceIds,
             hourly_requests: z.number().int(),
             daily_requests: z.number().int(),
           })

@@ -11,18 +11,36 @@ import {
 export interface UserSettings {
   home: Place | null;
   radiusMiles: number | null;
+  /** Pages per run for every source; null means the owner's limit. */
+  maxPages: number | null;
 }
 
 export function getUserSettings(db: Database, userId: number): UserSettings {
   const row = db
-    .query<{ home_json: string | null; radius_miles: number | null }, [number]>(
-      "SELECT home_json, radius_miles FROM user_settings WHERE user_id = ?",
-    )
+    .query<
+      { home_json: string | null; radius_miles: number | null; default_max_pages: number | null },
+      [number]
+    >("SELECT home_json, radius_miles, default_max_pages FROM user_settings WHERE user_id = ?")
     .get(userId);
   return {
     home: row?.home_json ? PlaceSchema.parse(JSON.parse(row.home_json)) : null,
     radiusMiles: row?.radius_miles ?? null,
+    maxPages: row?.default_max_pages ?? null,
   };
+}
+
+export function setDefaultMaxPages(
+  db: Database,
+  userId: number,
+  pages: number | null,
+  at: string,
+): void {
+  db.run(
+    `INSERT INTO user_settings (user_id, default_max_pages, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT (user_id) DO UPDATE SET default_max_pages = excluded.default_max_pages,
+       updated_at = excluded.updated_at`,
+    [userId, pages, at],
+  );
 }
 
 export function setHome(

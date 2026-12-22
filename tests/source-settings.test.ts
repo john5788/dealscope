@@ -88,10 +88,16 @@ describe("mergeSourceSettings", () => {
   });
 
   test("pages are clamped to the owner's limit, with a note", () => {
-    const e = fb({ user: { maxPages: 10 } });
+    const e = fb({ defaultMaxPages: 10 });
     expect(e.maxPages).toBe(3);
     expect(e.notes).toContain("pages limited to 3 by the owner");
-    expect(fb({ user: { maxPages: 1 } }).maxPages).toBe(1);
+    expect(fb({ defaultMaxPages: 1 }).maxPages).toBe(1);
+    expect(fb({ defaultMaxPages: null }).maxPages).toBe(3);
+  });
+
+  test("your pages per run apply to every source; a search can override one source", () => {
+    expect(fb({ defaultMaxPages: 2 }).maxPages).toBe(2);
+    expect(fb({ defaultMaxPages: 2, override: { maxPages: 1 } }).maxPages).toBe(1);
   });
 
   test("radius is kept within 1 to 500 miles", () => {
@@ -139,6 +145,7 @@ describe("stored layers (design §6.3)", () => {
     expect(() => SourceLayerSchema.parse({ condition: "used" })).toThrow();
     expect(() => UserSourceLayerSchema.parse({ enabled: true })).toThrow();
     expect(() => UserSourceLayerSchema.parse({ radiusMiles: 5 })).toThrow();
+    expect(() => UserSourceLayerSchema.parse({ maxPages: 2 })).toThrow();
   });
 
   test("a stored place must be a resolved place, never bare coordinates", () => {

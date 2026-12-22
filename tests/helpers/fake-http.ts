@@ -50,7 +50,7 @@ export function fakeHttp(route: Route): { http: HttpClient; requests: HttpReques
 
 export const TEST_ENV: SourceEnv = {
   facebook: { docId: "1234567890" },
-  ebay: { clientId: "test-client", clientSecret: "test-secret", marketplaceId: "EBAY_US" },
+  ebay: { clientId: "test-client", clientSecret: "test-secret", marketplaceIds: ["EBAY_US"] },
 };
 
 export function ctx(http: HttpClient, env: SourceEnv = TEST_ENV): SourceContext {

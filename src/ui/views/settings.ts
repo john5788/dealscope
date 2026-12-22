@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Settings (design §13): home city or ZIP (with suggestions) and radius, the default schedule, and
-// your defaults per source: enabled/disabled, pages, and the source's own options.
+// Settings (design §13): home city or ZIP (with suggestions), radius and pages per run, the default schedule, and
+// your defaults per source: enabled/disabled and the source's own options.
 import type { OpInput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { fill, h } from "../dom.ts";
@@ -25,6 +25,14 @@ export function settingsView(ctx: Ctx): View {
       value: s.radiusMiles === null ? "" : String(s.radiusMiles),
       placeholder: "25",
     });
+    const pages = h("input", {
+      type: "number",
+      min: "1",
+      max: "100",
+      step: "1",
+      value: s.maxPages === null ? "" : String(s.maxPages),
+      placeholder: "owner's limit",
+    });
     const schedule = h(
       "select",
       null,
@@ -47,6 +55,7 @@ export function settingsView(ctx: Ctx): View {
           ...(s.sources[x.name]?.settings ?? {}),
         } as SourceLayer,
         "defaults",
+        home,
       ),
     }));
     const error = h("p", { class: "error", hidden: true });
@@ -67,6 +76,7 @@ export function settingsView(ctx: Ctx): View {
               const typed = home.text();
               if (typed !== (s.home?.label ?? "")) input.home = typed || null;
               input.radiusMiles = radius.value.trim() ? Number(radius.value) : null;
+              input.maxPages = pages.value.trim() ? Number(pages.value) : null;
               input.defaultScheduleMinutes = schedule.value ? Number(schedule.value) : null;
               const per: Record<string, SourceLayer> = {};
               for (const l of layers) per[l.name] = await l.ed.read();
@@ -87,17 +97,28 @@ export function settingsView(ctx: Ctx): View {
         h(
           "section",
           null,
-          h("h2", null, "Home"),
+          h("h2", null, "Search defaults"),
           h(
             "p",
             { class: "muted small" },
-            "Searches look around here. Dealscope stores the place you pick, never your exact coordinates.",
+            "Apply to every source; a search's Options can override them for one source. Searches look around your home. Dealscope stores the place you pick, never your exact coordinates.",
           ),
           h(
             "div",
             { class: "options-grid" },
             h("label", { class: "field" }, h("span", null, "Home city or ZIP"), home.el),
             h("label", { class: "field" }, h("span", null, "Radius (miles)"), radius),
+            h(
+              "label",
+              { class: "field" },
+              h("span", null, "Pages per run"),
+              pages,
+              h(
+                "small",
+                { class: "muted" },
+                "How many pages of results each source fetches. The owner sets a limit.",
+              ),
+            ),
             h(
               "label",
               { class: "field" },

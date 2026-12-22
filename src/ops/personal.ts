@@ -416,11 +416,13 @@ export const getSettingsOp = op({
 export const updateSettingsOp = op({
   name: "update_settings",
   summary:
-    "Change your home location (a city or ZIP), radius, default schedule, or a source's settings",
+    "Change your home location (a city or ZIP), radius, pages per run, default schedule, or a source's settings",
   input: z
     .object({
       home: z.string().min(1).nullable().optional(),
       radiusMiles: z.number().positive().max(500).nullable().optional(),
+      /** Pages per run for every source; the owner's limit still applies. */
+      maxPages: z.number().int().min(1).max(100).nullable().optional(),
       defaultScheduleMinutes: Schedule.optional(),
       /** Per source: your settings for it (replacing the old ones), or null for the defaults. */
       sources: z.record(z.string(), SourceLayer.nullable()).optional(),

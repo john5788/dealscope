@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Release build (design §4.6): one executable per platform, all built from Linux, packaged with
-// README, LICENSE, THIRD-PARTY-NOTICES.txt and config.example.toml, plus SHA256SUMS.
+// README, LICENSE, THIRD-PARTY-NOTICES.txt, config.example.toml and .env.example, plus SHA256SUMS.
 //
 //   bun run build                     all targets
 //   bun run build bun-linux-x64       just these targets
@@ -96,7 +96,7 @@ function packageTarget(target: Target, exePath: string, version: string, notices
   mkdirSync(dir, { recursive: true });
   const exeName = exePath.endsWith(".exe") ? "dealscope.exe" : "dealscope";
   copyFileSync(exePath, join(dir, exeName));
-  for (const f of ["README.md", "LICENSE", "config.example.toml"])
+  for (const f of ["README.md", "LICENSE", "config.example.toml", ".env.example"])
     copyFileSync(join(root, f), join(dir, f));
   writeFileSync(join(dir, "THIRD-PARTY-NOTICES.txt"), notices);
 

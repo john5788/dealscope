@@ -8,7 +8,7 @@ import { listChanges } from "../src/db/repo/changes.ts";
 import { setMark } from "../src/db/repo/marks.ts";
 import { failInterruptedRuns, getRun, RunInProgressError, startRun } from "../src/db/repo/runs.ts";
 import { insertSearch } from "../src/db/repo/searches.ts";
-import { setHome, setUserSourceLayer } from "../src/db/repo/settings.ts";
+import { setDefaultMaxPages, setHome, setUserSourceLayer } from "../src/db/repo/settings.ts";
 import { getSourceHealth } from "../src/db/repo/source-health.ts";
 import { findPlaces, type Place } from "../src/domain/places.ts";
 import { checkWithSource, recordAvailabilityCheck } from "../src/services/availability.ts";
@@ -164,7 +164,7 @@ describe("paging, dedupe and filters", () => {
 
   test("the owner's page limit wins over the user's", async () => {
     deps.owner = owner({ facebook: { maxPages: 1 } });
-    setUserSourceLayer(db, me, "facebook", { maxPages: 3 }, T0);
+    setDefaultMaxPages(db, me, 3, T0);
     const s = newSearch();
     fb.script = [{ listings: [item("f1", 1)], nextCursor: "p2" }];
     const r = await run(s);
@@ -199,8 +199,9 @@ describe("paging, dedupe and filters", () => {
 
 describe("settings", () => {
   test("home, the user's per-source defaults and the search's overrides are merged and recorded", async () => {
-    setUserSourceLayer(db, me, "facebook", { maxPages: 2, options: { flavor: "spicy" } }, T0);
-    setUserSourceLayer(db, friend, "facebook", { maxPages: 1, options: { flavor: "friend" } }, T0);
+    setUserSourceLayer(db, me, "facebook", { options: { flavor: "spicy" } }, T0);
+    setDefaultMaxPages(db, me, 2, T0);
+    setUserSourceLayer(db, friend, "facebook", { options: { flavor: "friend" } }, T0);
     const s = newSearch(me, "garmin fenix", {
       condition: "used",
       sources: { facebook: { options: { tags: ["x"] } } },

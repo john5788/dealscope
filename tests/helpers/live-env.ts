@@ -22,7 +22,7 @@ export const ebayKeys =
     ? {
         clientId: secrets.DEALSCOPE_EBAY_CLIENT_ID,
         clientSecret: secrets.DEALSCOPE_EBAY_CLIENT_SECRET,
-        marketplaceId: "EBAY_US",
+        marketplaceIds: ["EBAY_US"],
       }
     : undefined;
 

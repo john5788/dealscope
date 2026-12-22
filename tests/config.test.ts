@@ -22,7 +22,12 @@ describe("buildConfig", () => {
       facebook: { enabled: true, max_pages: 4, doc_id: "7111939778879383", ...budget(120, 600) },
       craigslist: { enabled: true, max_regions: 5, ...budget(300, 2000) },
       offerup: { enabled: true, max_pages: 1, ...budget(120, 600) },
-      ebay: { enabled: true, max_pages: 2, marketplace_id: "EBAY_US", ...budget(500, 4000) },
+      ebay: {
+        enabled: true,
+        max_pages: 2,
+        marketplace_ids: ["EBAY_US", "EBAY_MOTORS_US"],
+        ...budget(500, 4000),
+      },
     });
     expect(instance.server).toEqual({
       host: "127.0.0.1",

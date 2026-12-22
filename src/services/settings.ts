@@ -9,6 +9,7 @@ import {
   getDefaultSchedule,
   getUserSettings,
   getUserSourceLayers,
+  setDefaultMaxPages,
   setDefaultSchedule,
   setHome,
   setUserSourceLayer,
@@ -29,6 +30,8 @@ import { ServiceError } from "./service-error.ts";
 export interface SettingsView {
   home: Place | null;
   radiusMiles: number | null;
+  /** Pages per run for every source; null means the owner's limit. */
+  maxPages: number | null;
   defaultScheduleMinutes: number | null;
   /** Whether this instance runs schedules at all; off, schedules are kept but nothing runs them. */
   schedulerEnabled: boolean;
@@ -47,6 +50,7 @@ export function getSettings(env: Env, userId: number): SettingsView {
   return {
     home: s.home,
     radiusMiles: s.radiusMiles,
+    maxPages: s.maxPages,
     defaultScheduleMinutes: getDefaultSchedule(env.db, userId),
     schedulerEnabled: env.scheduling(),
     sources,
@@ -65,6 +69,7 @@ export interface SettingsEdit {
   /** A city or ZIP; null clears it. */
   home?: string | null;
   radiusMiles?: number | null;
+  maxPages?: number | null;
   defaultScheduleMinutes?: number | null;
   /** Per source: a new layer (replacing yours), or null to go back to the defaults. */
   sources?: Record<string, SourceLayer | null>;
@@ -74,6 +79,7 @@ export interface SettingsEdit {
 export interface SettingsSnapshot {
   home: Place | null;
   radiusMiles: number | null;
+  maxPages: number | null;
   defaultScheduleMinutes: number | null;
   sources: Record<string, SourceLayer>;
 }
@@ -83,6 +89,7 @@ function snapshot(db: Database, userId: number): SettingsSnapshot {
   return {
     home: s.home,
     radiusMiles: s.radiusMiles,
+    maxPages: s.maxPages,
     defaultScheduleMinutes: getDefaultSchedule(db, userId),
     sources: Object.fromEntries(getUserSourceLayers(db, userId)),
   };
@@ -129,6 +136,7 @@ export function updateSettings(
         at,
       );
     }
+    if (e.maxPages !== undefined) setDefaultMaxPages(db, userId, e.maxPages, at);
     if (e.defaultScheduleMinutes !== undefined)
       setDefaultSchedule(db, userId, e.defaultScheduleMinutes, at);
     for (const [name, layer] of checked) {
@@ -147,6 +155,7 @@ export function restoreSettings(
 ): void {
   db.transaction(() => {
     setHome(db, userId, s.home, s.radiusMiles, at);
+    setDefaultMaxPages(db, userId, s.maxPages, at);
     setDefaultSchedule(db, userId, s.defaultScheduleMinutes, at);
     for (const [name] of getUserSourceLayers(db, userId)) clearUserSourceLayer(db, userId, name);
     for (const [name, layer] of Object.entries(s.sources))

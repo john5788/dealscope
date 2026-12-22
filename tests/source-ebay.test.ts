@@ -2,7 +2,12 @@
 // eBay Browse API (reference notes §5, design §6.2, §7.7). Synthetic fixtures; no network.
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { SearchLocation } from "../src/domain/location.ts";
-import { type EbaySettings, ebay, resetEbayTokenCache } from "../src/sources/ebay.ts";
+import {
+  type EbaySettings,
+  ebay,
+  limitMarketplaces,
+  resetEbayTokenCache,
+} from "../src/sources/ebay.ts";
 import type { HttpRequest } from "../src/sources/http.ts";
 import { SourceNotConfigured, type SourceQuery } from "../src/sources/types.ts";
 import { ctx, type FakeReply, fakeHttp, fixture, TEST_ENV } from "./helpers/fake-http.ts";
@@ -52,7 +57,7 @@ describe("configuration", () => {
     expect(ebay.configured({ ...TEST_ENV, ebay: undefined })).toMatchObject({ ok: false });
     const sbx = ebay.configured({
       ...TEST_ENV,
-      ebay: { clientId: "MyApp-abc-SBX-1234", clientSecret: "s", marketplaceId: "EBAY_US" },
+      ebay: { clientId: "MyApp-abc-SBX-1234", clientSecret: "s", marketplaceIds: ["EBAY_US"] },
     });
     expect(sbx.ok).toBe(false);
     expect(sbx.reason).toMatch(/sandbox/i);
@@ -65,6 +70,7 @@ describe("configuration", () => {
   });
   test("defaults", () => {
     expect(ebay.settings.parse({})).toEqual({
+      marketplaces: ["EBAY_US"],
       sort: "best_match",
       buyingOptions: [],
       itemLocationCountry: "US",
@@ -230,12 +236,46 @@ describe("parsing", () => {
   test("offset paging: next cursor while eBay says there's more", async () => {
     const { http } = api();
     const first = await ebay.search(query({ limit: 2 }), ctx(http));
-    expect(first.nextCursor).toBe("2");
+    expect(first.nextCursor).toBe("0:2");
     const { http: h2, requests } = api(fixture("ebay", "search-last.json"));
-    const last = await ebay.search({ ...query({ limit: 2 }), cursor: "2" }, ctx(h2));
+    const last = await ebay.search({ ...query({ limit: 2 }), cursor: "0:2" }, ctx(h2));
     expect(searchUrl(requests).searchParams.get("offset")).toBe("2");
     expect(last.nextCursor).toBeUndefined();
     expect(last.listings[0]).toMatchObject({ condition: "new", shipping: null });
+  });
+
+  test("each chosen eBay site is searched in turn, then paging ends", async () => {
+    const settings = {
+      marketplaces: ["EBAY_US", "EBAY_MOTORS_US"] as EbaySettings["marketplaces"],
+    };
+    const { http, requests } = api(fixture("ebay", "search-last.json"));
+    const first = await ebay.search(query({}, settings), ctx(http));
+    expect(first.nextCursor).toBe("1:0");
+    const second = await ebay.search({ ...query({}, settings), cursor: "1:0" }, ctx(http));
+    expect(second.nextCursor).toBeUndefined();
+    const sent = requests
+      .filter((r) => r.url.includes("item_summary"))
+      .map((r) => r.headers?.["X-EBAY-C-MARKETPLACE-ID"]);
+    expect(sent).toEqual(["EBAY_US", "EBAY_MOTORS_US"]);
+  });
+
+  test("a cursor for a site that isn't chosen is refused", async () => {
+    const { http } = api();
+    await expect(ebay.search({ ...query(), cursor: "1:0" }, ctx(http))).rejects.toThrow(
+      /malformed cursor/,
+    );
+  });
+
+  test("the owner's allowed list trims the chosen sites, never to none", () => {
+    const both = ebay.settings.parse({ marketplaces: ["EBAY_US", "EBAY_MOTORS_US"] });
+    expect(limitMarketplaces(["EBAY_US", "EBAY_MOTORS_US"])(both).notes).toEqual([]);
+    const trimmed = limitMarketplaces(["EBAY_MOTORS_US"])(both);
+    expect(trimmed.options.marketplaces).toEqual(["EBAY_MOTORS_US"]);
+    expect(trimmed.notes).toHaveLength(1);
+    const onlyUs = ebay.settings.parse({});
+    expect(limitMarketplaces(["EBAY_MOTORS_US"])(onlyUs).options.marketplaces).toEqual([
+      "EBAY_MOTORS_US",
+    ]);
   });
 
   test("no results", async () => {
@@ -286,6 +326,30 @@ describe("details, availability, comps and catalog samples", () => {
   test("details of a missing item is null", async () => {
     const { http } = api(undefined, itemRoute("{}", 404));
     expect(await ebay.details?.(ref, ctx(http))).toBeNull();
+  });
+
+  test("an item is looked up on each allowed site until one has it", async () => {
+    const env = {
+      ...TEST_ENV,
+      ebay: {
+        clientId: "test-client",
+        clientSecret: "s",
+        marketplaceIds: ["EBAY_US", "EBAY_MOTORS_US"],
+      },
+    };
+    const { http, requests } = api(undefined, (req) =>
+      req.url.includes("/item/")
+        ? req.headers?.["X-EBAY-C-MARKETPLACE-ID"] === "EBAY_MOTORS_US"
+          ? { body: fixture("ebay", "item.json") }
+          : { status: 404, body: "{}" }
+        : undefined,
+    );
+    expect(await ebay.details?.(ref, ctx(http, env))).not.toBeNull();
+    expect(
+      requests
+        .filter((r) => r.url.includes("/item/"))
+        .map((r) => r.headers?.["X-EBAY-C-MARKETPLACE-ID"]),
+    ).toEqual(["EBAY_US", "EBAY_MOTORS_US"]);
   });
 
   test("availability: 404 or out of stock is gone; in stock is live", async () => {

@@ -20,7 +20,7 @@ The executables aren't signed yet, so the first start needs one extra step:
 - **macOS:** run it once, then open System Settings → Privacy & Security and click "Open Anyway" next to the message about `dealscope`. Or clear the download flag in Terminal: `xattr -d com.apple.quarantine ./dealscope`.
 - **Linux:** run `chmod +x dealscope` if the archive tool dropped the executable bit.
 
-Each archive includes the license (`LICENSE`), the licenses of the software bundled in the executable (`THIRD-PARTY-NOTICES.txt`) and a commented `config.example.toml`.
+Each archive includes the license (`LICENSE`), the licenses of the software bundled in the executable (`THIRD-PARTY-NOTICES.txt`) a commented `config.example.toml`, and an `.env.example` to copy to `.env` for your secrets.
 
 **Upgrading:** run `./dealscope upgrade`, then restart Dealscope.
 

@@ -2,6 +2,7 @@
 // What sources get from the instance config: they can't read config.ts themselves (design §4).
 
 import { type CraigslistSettings, limitRegions } from "../sources/craigslist.ts";
+import { type EbaySettings, limitMarketplaces } from "../sources/ebay.ts";
 import { createHttpClient } from "../sources/http.ts";
 import type { SourceContext, SourceEnv, SourceName } from "../sources/types.ts";
 
@@ -12,7 +13,7 @@ export interface SourceConfigInput {
       facebook: { enabled: boolean; max_pages: number; doc_id: string };
       craigslist: { enabled: boolean; max_regions: number };
       offerup: { enabled: boolean; max_pages: number };
-      ebay: { enabled: boolean; max_pages: number; marketplace_id: string };
+      ebay: { enabled: boolean; max_pages: number; marketplace_ids: string[] };
     };
   };
   secrets: { ebayClientId?: string; ebayClientSecret?: string };
@@ -27,7 +28,7 @@ export function sourceEnv(config: SourceConfigInput): SourceEnv {
         ? {
             clientId: ebayClientId,
             clientSecret: ebayClientSecret,
-            marketplaceId: config.instance.sources.ebay.marketplace_id,
+            marketplaceIds: config.instance.sources.ebay.marketplace_ids,
           }
         : undefined,
   };
@@ -54,7 +55,11 @@ export function ownerLimits(config: SourceConfigInput): OwnerLimits {
       limitOptions: (o) => limitRegions(s.craigslist.max_regions)(o as CraigslistSettings),
     },
     offerup: { enabled: s.offerup.enabled, maxPages: s.offerup.max_pages },
-    ebay: { enabled: s.ebay.enabled, maxPages: s.ebay.max_pages },
+    ebay: {
+      enabled: s.ebay.enabled,
+      maxPages: s.ebay.max_pages,
+      limitOptions: (o) => limitMarketplaces(s.ebay.marketplace_ids)(o as EbaySettings),
+    },
   };
 }
 

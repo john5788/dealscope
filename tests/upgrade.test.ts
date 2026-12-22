@@ -177,6 +177,7 @@ function world(o: {
     [`${folder}/LICENSE`]: "AGPL",
     [`${folder}/THIRD-PARTY-NOTICES.txt`]: "notices",
     [`${folder}/config.example.toml`]: "example",
+    [`${folder}/.env.example`]: "env example",
     [`${folder}/config.toml`]: "never installed",
   };
   const name = archiveName(latest, target ?? "linux-x64");
@@ -241,6 +242,7 @@ describe("dealscope upgrade", () => {
     expect(readFileSync(join(w.dir, ".env"), "utf8")).toBe("SECRET=mine");
     expect(readdirSync(w.dir).sort()).toEqual([
       ".env",
+      ".env.example",
       "LICENSE",
       "README.md",
       "THIRD-PARTY-NOTICES.txt",

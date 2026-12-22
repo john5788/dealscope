@@ -73,7 +73,8 @@ daily_requests = 600
 enabled = true
 # Pages per run, 50 results each.
 max_pages = 2
-# eBay marketplace for the Browse API. The keys themselves go in .env, never here.
-marketplace_id = "EBAY_US"
+# The eBay sites people may search: "EBAY_US" (ebay.com) and "EBAY_MOTORS_US". Each person picks
+# theirs in Settings. The keys themselves go in .env, never here.
+marketplace_ids = ["EBAY_US", "EBAY_MOTORS_US"]
 hourly_requests = 500
 daily_requests = 4000

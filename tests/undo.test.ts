@@ -204,17 +204,19 @@ describe("undo", () => {
     await w.call("update_settings", w.owner, {
       home: "78701",
       radiusMiles: 40,
-      sources: { facebook: { maxPages: 2 } },
+      maxPages: 2,
+      sources: { facebook: { options: { flavor: "x" } } },
     });
     const s = await w.call<{ home: { zip: string } | null; radiusMiles: number }>(
       "get_settings",
       w.owner,
     );
-    expect(s).toMatchObject({ home: { zip: "78701" }, radiusMiles: 40 });
+    expect(s).toMatchObject({ home: { zip: "78701" }, radiusMiles: 40, maxPages: 2 });
     await undo(await lastId());
     expect(await w.call("get_settings", w.owner)).toMatchObject({
       home: null,
       radiusMiles: null,
+      maxPages: null,
       sources: { facebook: { enabled: true, settings: {} } },
     });
 

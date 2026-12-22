@@ -5,6 +5,7 @@
 // Also provides asking-price comps and catalog samples (item specifics, MPN, category).
 import { load } from "cheerio/slim";
 import { z } from "zod";
+import { EBAY_MARKETPLACES } from "../domain/ebay-marketplaces.ts";
 import { parsePrice } from "../domain/text.ts";
 import {
   type Availability,
@@ -26,6 +27,11 @@ const MAX_LIMIT = 200;
 
 export const ebaySettings = z
   .object({
+    marketplaces: z.array(z.enum(EBAY_MARKETPLACES)).min(1).default(["EBAY_US"]).meta({
+      label: "eBay sites",
+      applies: "site",
+      description: "EBAY_US is ebay.com. Each extra site is another request per run.",
+    }),
     sort: z
       .enum(["best_match", "price", "newlyListed", "endingSoonest"])
       .default("best_match")
@@ -120,13 +126,31 @@ async function appToken(ctx: SourceContext): Promise<string> {
   return body.access_token;
 }
 
-async function apiGet(ctx: SourceContext, url: string, extraHeaders: Record<string, string> = {}) {
+/** The owner's cap on eBay sites (design §6.3): only allowed ones are searched, at least one. */
+export function limitMarketplaces(allowed: readonly string[]) {
+  return (o: EbaySettings): { options: EbaySettings; notes: string[] } => {
+    const kept = o.marketplaces.filter((m) => allowed.includes(m));
+    if (kept.length === o.marketplaces.length) return { options: o, notes: [] };
+    const fallback = EBAY_MARKETPLACES.filter((m) => allowed.includes(m)).slice(0, 1);
+    return {
+      options: { ...o, marketplaces: kept.length ? kept : fallback },
+      notes: ["some eBay sites aren't allowed by the owner and were left out"],
+    };
+  };
+}
+
+async function apiGet(
+  ctx: SourceContext,
+  marketplace: string,
+  url: string,
+  extraHeaders: Record<string, string> = {},
+) {
   const token = await appToken(ctx);
   return ctx.http.request({
     url,
     headers: {
       Authorization: `Bearer ${token}`,
-      "X-EBAY-C-MARKETPLACE-ID": keys(ctx).marketplaceId,
+      "X-EBAY-C-MARKETPLACE-ID": marketplace,
       Accept: "application/json",
       ...extraHeaders,
     },
@@ -239,6 +263,8 @@ function htmlToText(html: string): string {
 // ---------------------------------------------------------------- search
 
 interface SearchArgs {
+  /** The eBay site to search. */
+  marketplace: string;
   text: string;
   condition: ConditionFilter;
   priceMin?: number | undefined;
@@ -296,7 +322,7 @@ async function runSearch(
     headers["X-EBAY-C-ENDUSERCTX"] =
       `contextualLocation=${encodeURIComponent(`country=US,zip=${a.zip}`)}`;
   }
-  const res = await apiGet(ctx, searchUrl(a), headers);
+  const res = await apiGet(ctx, a.marketplace, searchUrl(a), headers);
   if (res.status !== 200) throw apiError(res, "search");
   const body = JSON.parse(res.text) as Json;
   const items = (Array.isArray(body.itemSummaries) ? body.itemSummaries : []).map(
@@ -309,14 +335,24 @@ async function runSearch(
 
 // ---------------------------------------------------------------- item
 
+/** An item may live on any site the owner allows, so try each until one has it. */
 async function getItem(id: string, ctx: SourceContext): Promise<Json | null> {
-  const res = await apiGet(
-    ctx,
-    `${API}/buy/browse/v1/item/${encodeURIComponent(id)}?fieldgroups=PRODUCT`,
-  );
-  if (res.status === 404) return null;
-  if (res.status !== 200) throw apiError(res, "item");
-  return obj(JSON.parse(res.text)) ?? null;
+  for (const marketplace of keys(ctx).marketplaceIds) {
+    const res = await apiGet(
+      ctx,
+      marketplace,
+      `${API}/buy/browse/v1/item/${encodeURIComponent(id)}?fieldgroups=PRODUCT`,
+    );
+    if (res.status === 404) continue;
+    if (res.status !== 200) throw apiError(res, "item");
+    return obj(JSON.parse(res.text)) ?? null;
+  }
+  return null;
+}
+
+/** Comps and catalog samples use the owner's first allowed site. */
+function defaultMarketplace(ctx: SourceContext): string {
+  return keys(ctx).marketplaceIds[0] ?? "EBAY_US";
 }
 
 function aspectsOf(item: Json): Record<string, string> {
@@ -388,10 +424,18 @@ export const ebay: EbaySource = {
 
   async search(q: SourceQuery<EbaySettings>, ctx: SourceContext): Promise<SourcePage> {
     keys(ctx);
-    const offset = q.cursor ? Number(q.cursor) : 0;
-    if (!Number.isInteger(offset) || offset < 0) throw new SourceError("ebay: malformed cursor");
+    // A page is one request; the cursor is "<site index>:<offset>", so a run walks each site's
+    // pages in turn, like Craigslist's regions.
+    const [siteText = "0", offsetText = "0"] = (q.cursor ?? "0:0").split(":");
+    const site = Number(siteText);
+    const offset = Number(offsetText);
+    const sites = q.settings.marketplaces;
+    const marketplace = sites[site];
+    if (!Number.isInteger(offset) || offset < 0 || marketplace === undefined)
+      throw new SourceError("ebay: malformed cursor");
     const r = await runSearch(
       {
+        marketplace,
         text: q.text,
         condition: q.condition,
         priceMin: q.priceMin,
@@ -405,7 +449,12 @@ export const ebay: EbaySource = {
       ctx,
     );
     const listings = r.items.map(toListing).filter((l): l is RawListing => l !== null);
-    return { listings, nextCursor: r.next ? String(r.offset + r.limit) : undefined };
+    const nextCursor = r.next
+      ? `${site}:${r.offset + r.limit}`
+      : site + 1 < sites.length
+        ? `${site + 1}:0`
+        : undefined;
+    return { listings, nextCursor };
   },
 
   async check(listing: ListingRef, ctx: SourceContext): Promise<Availability> {
@@ -448,6 +497,7 @@ export const ebay: EbaySource = {
     keys(ctx);
     const r = await runSearch(
       {
+        marketplace: defaultMarketplace(ctx),
         text: q.text,
         condition: q.condition,
         settings: { ...COMPS_SETTINGS, categoryIds: q.categoryIds ?? [] },
@@ -485,6 +535,7 @@ export const ebay: EbaySource = {
     while (summaries.length < q.items) {
       const r = await runSearch(
         {
+          marketplace: defaultMarketplace(ctx),
           text: q.text,
           condition: "any",
           settings,

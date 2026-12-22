@@ -121,6 +121,7 @@ CREATE TABLE user_settings (
   home_json                TEXT,                        -- resolved place (design §6.3); NULL until set, no default location
   radius_miles             REAL,                        -- miles everywhere; sources convert
   default_schedule_minutes INTEGER,
+  default_max_pages        INTEGER CHECK (default_max_pages >= 1),  -- pages per run for every source; NULL = the owner's limit
   updated_at               TEXT    NOT NULL
 ) STRICT;
 

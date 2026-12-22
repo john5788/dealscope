@@ -399,7 +399,8 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
   await call("record_purchase", { listingId: bListing2, price: 410, share: false });
   await call("update_settings", {
     home: `${B_PLACE}, AK`,
-    sources: { facebook: { maxPages: 2 } },
+    maxPages: 2,
+    sources: { facebook: { options: { flavor: "x" } } },
   });
   await call("hide_listing", { searchId: bSearch.id, listingIds: [bListing2] });
   const bClaim = await call<{ claimId: number }>("add_claim", {

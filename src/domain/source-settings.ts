@@ -48,12 +48,14 @@ export type SourceLayer = z.infer<typeof SourceLayerSchema>;
 
 /**
  * user_source_settings.settings_json: a layer whose enabled flag lives in its own column. Your
- * location and radius are your home settings for every source, so a source's defaults have none.
+ * location, radius and pages per run are your settings for every source, so a source's defaults
+ * have none; a search can still override them for one source.
  */
 export const UserSourceLayerSchema = SourceLayerSchema.omit({
   enabled: true,
   place: true,
   radiusMiles: true,
+  maxPages: true,
 });
 
 /**
@@ -82,7 +84,9 @@ export interface MergeInput<S> {
   owner: { enabled: boolean; maxPages: number };
   home: Place | null;
   homeRadiusMiles: number | null;
-  user?: Omit<SourceLayer, "place" | "radiusMiles"> | undefined;
+  user?: Omit<SourceLayer, "place" | "radiusMiles" | "maxPages"> | undefined;
+  /** The user's pages per run for every source. */
+  defaultMaxPages?: number | null | undefined;
   /** The search's condition filter, for every source; sources have no condition of their own. */
   condition?: ConditionFilter | undefined;
   override?: SourceLayer | undefined;
@@ -126,7 +130,7 @@ export function mergeSourceSettings<S>(input: MergeInput<S>): EffectiveSourceSet
   const radiusMiles = Math.min(MAX_RADIUS, Math.max(MIN_RADIUS, requested));
   const location = place ? { ...place, radiusMiles } : null;
 
-  const askedPages = pick("maxPages", override, user) ?? owner.maxPages;
+  const askedPages = override?.maxPages ?? input.defaultMaxPages ?? owner.maxPages;
   const maxPages = Math.max(1, Math.min(askedPages, owner.maxPages));
   if (askedPages > owner.maxPages) notes.push(`pages limited to ${owner.maxPages} by the owner`);
 

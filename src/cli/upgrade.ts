@@ -8,7 +8,7 @@
 //   - Writes only next to the executable: the new one goes in .dealscope-upgrade/ there, then is
 //     renamed over the old one (atomic, and fine while Dealscope runs; Windows moves the running
 //     one aside first). config.toml, data/, logs/ and .env aren't touched; the archive's reference
-//     files (README, LICENSE, notices, config.example.toml) are refreshed.
+//     files (README, LICENSE, notices, config.example.toml, .env.example) are refreshed.
 //   - Never downgrades: an older version can't open a database a newer one migrated.
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -18,7 +18,13 @@ import { readTarGz, readZip } from "./archive.ts";
 export const STAGING = ".dealscope-upgrade";
 /** Where Windows keeps the replaced executable until it's no longer running. */
 export const OLD_EXE = "dealscope.old.exe";
-const REFERENCE_FILES = ["README.md", "LICENSE", "THIRD-PARTY-NOTICES.txt", "config.example.toml"];
+const REFERENCE_FILES = [
+  "README.md",
+  "LICENSE",
+  "THIRD-PARTY-NOTICES.txt",
+  "config.example.toml",
+  ".env.example",
+];
 const MAX_DOWNLOAD = 500 * 1024 * 1024;
 
 const ReleaseSchema = z.object({
