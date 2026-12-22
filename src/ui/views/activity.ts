@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Activity (design §13): who did what, newest first, with Undo where a change can be taken back.
+// Only your own changes and your assistants': other people's never show, not even to the owner.
 import type { Ctx, View } from "../context.ts";
 import { fill, h, toast } from "../dom.ts";
 import { actorLabel, ago, opLabel } from "../format.ts";
@@ -18,6 +19,11 @@ export function activityView(ctx: Ctx): View {
         { class: "view-head" },
         h("h1", null, "Activity"),
         h(
+          "p",
+          { class: "muted" },
+          "Every change you or your AI assistant made, newest first. Undo takes one back. Other people's changes don't show here.",
+        ),
+        h(
           "label",
           { class: "inline" },
           "Show ",
@@ -29,9 +35,9 @@ export function activityView(ctx: Ctx): View {
                 void load();
               },
             },
-            h("option", { value: "", selected: actor === "" }, "everyone"),
-            h("option", { value: "user", selected: actor === "user" }, "you"),
-            h("option", { value: "agent", selected: actor === "agent" }, "Assistant"),
+            h("option", { value: "", selected: actor === "" }, "you and your assistants"),
+            h("option", { value: "user", selected: actor === "user" }, "only you"),
+            h("option", { value: "agent", selected: actor === "agent" }, "only your assistants"),
           ),
         ),
       ),
