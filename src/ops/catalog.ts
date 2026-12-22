@@ -33,10 +33,10 @@ const ModelOut = z.object({
 
 export const searchCatalogOp = op({
   name: "search_catalog",
-  summary: "Find catalog models by name or alias",
+  summary: "Find catalog models by name or alias; without q, list them all",
   description:
     "Use before create_want or add_claim to get a model's id. If nothing matches, request_catalog_lookup mines eBay for it. Never invent model names.",
-  input: z.object({ q: z.string().min(1), ...ListOpts }).strict(),
+  input: z.object({ q: z.string().min(1).optional(), ...ListOpts }).strict(),
   output: listOf(ModelOut),
   rest: { method: "GET", path: "/api/catalog" },
   mcp: { tool: "catalog", action: "search" },

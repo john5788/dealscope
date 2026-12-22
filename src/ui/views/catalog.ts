@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The catalog (design §13): browse models with their axes, values, aliases and status; "look up a
-// model" mines eBay now. The owner also gets the new-models list with Reject and Merge, Split, and
-// the catalog check report. A model's page carries its market info.
+// The catalog (design §13): the products Dealscope recognizes, in plain words for someone new to it.
+// One box finds a product and, when it's missing, offers to look it up on eBay now. Everyone sees
+// what was learned recently; the owner also gets Reject and Merge, Split, and the mix-ups report.
+// A product's page carries its variants, names, part numbers and market info.
 import type { OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { ask, confirmBox, fill, h, toast } from "../dom.ts";
@@ -9,14 +10,34 @@ import { marketPanel } from "./market.ts";
 
 type Model = OpOutput<"search_catalog">["items"][number];
 
-function modelRow(m: Model, extra?: HTMLElement | false) {
+/** A model's status as people read it: provisional models are still being learned. */
+const STATUS_WORDS: Record<Model["status"], { label: string; means: string }> = {
+  provisional: {
+    label: "Still learning",
+    means: "Seen in only a few listings so far, so wants treat its matches as likely, not certain.",
+  },
+  established: {
+    label: "Confirmed",
+    means: "Seen in enough listings over time to be sure it's a real product.",
+  },
+  rejected: { label: "Rejected", means: "Listings are no longer sorted into it." },
+};
+
+function statusBadge(status: Model["status"]) {
+  const w = STATUS_WORDS[status];
+  return h("span", { class: ["badge", `status-${status}`], title: w.means }, w.label);
+}
+
+/** One product in a list. Its internal key is for the owner, who merges and splits by it. */
+function modelRow(ctx: Ctx, m: Model, extra?: HTMLElement | false) {
   return h(
     "li",
     null,
     h("a", { href: `#/catalog/${m.id}` }, m.displayName),
-    h("span", { class: ["badge", `status-${m.status}`] }, m.status),
+    " ",
+    statusBadge(m.status),
     m.mergedInto !== null && h("span", { class: "muted small" }, ` merged into #${m.mergedInto}`),
-    h("span", { class: "muted small" }, ` · ${m.key}`),
+    ctx.owner && h("span", { class: "muted small" }, ` · ${m.key}`),
     extra,
   );
 }
@@ -24,13 +45,13 @@ function modelRow(m: Model, extra?: HTMLElement | false) {
 async function pickModel(ctx: Ctx, title: string): Promise<number | null> {
   const v = await ask({
     title,
-    fields: [{ name: "q", label: "Find the model", required: true, placeholder: "e.g. fenix 8" }],
+    fields: [{ name: "q", label: "Find the product", required: true, placeholder: "e.g. fenix 8" }],
     ok: "Find",
   });
   if (!v || typeof v.q !== "string" || !v.q.trim()) return null;
   const hits = await ctx.run(ctx.call("search_catalog", { q: v.q.trim(), limit: 20 }));
   if (!hits?.items.length) {
-    toast("No model matches.", { kind: "error" });
+    toast("No product matches.", { kind: "error" });
     return null;
   }
   const pick = await ask({
@@ -38,12 +59,12 @@ async function pickModel(ctx: Ctx, title: string): Promise<number | null> {
     fields: [
       {
         name: "id",
-        label: "Model",
+        label: "Product",
         type: "select",
         value: String(hits.items[0]?.id),
         options: hits.items.map((m) => ({
           value: String(m.id),
-          label: `${m.displayName} (${m.status})`,
+          label: `${m.displayName} (${STATUS_WORDS[m.status].label.toLowerCase()})`,
         })),
       },
     ],
@@ -54,20 +75,50 @@ async function pickModel(ctx: Ctx, title: string): Promise<number | null> {
 
 export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
   const el = h("div", { class: "view" });
+  const summary = h("div");
   const results = h("div");
   const ownerSlot = h("div");
   const q = h("input", {
     type: "search",
-    placeholder: "Search models by name or alias",
-    "aria-label": "Search the catalog",
-  });
-  const phrase = h("input", {
-    type: "text",
-    placeholder: "e.g. sony a7 iv",
+    class: "catalog-find",
+    placeholder: "Find a product, e.g. fenix 8",
     value: lookupPhrase,
-    "aria-label": "Product to look up",
+    "aria-label": "Find a product",
   });
-  const lookupBtn = h("button", { type: "submit" }, "Look up");
+  /** Whether eBay can be sampled: without it, lookups learn from listing titles alone. */
+  let ebayReady = true;
+
+  async function lookUp(phrase: string, btn: HTMLButtonElement) {
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = ebayReady ? "Looking it up on eBay…" : "Looking it up…";
+    const r = await ctx.run(ctx.call("request_catalog_lookup", { phrase }));
+    btn.disabled = false;
+    btn.textContent = label;
+    if (!r) return;
+    toast(
+      `Looked up "${r.query}" from ${r.sampled} ${r.method === "ebay" ? "eBay listings" : "listing titles"}: ${r.created.length} new products, ${r.established.length} confirmed, ${r.reclassified} listings re-sorted.`,
+    );
+    await Promise.all([search(), loadSummary(), loadOwner()]);
+  }
+
+  /** Under the results: look the typed product up now, whether or not something matched. */
+  function lookupOffer(text: string, matched: boolean) {
+    const btn = h("button", { type: "button" }, ebayReady ? "Look it up on eBay" : "Look it up");
+    btn.addEventListener("click", () => void lookUp(text, btn));
+    return h(
+      "div",
+      { class: "lookup-offer" },
+      h(
+        "span",
+        { class: matched ? "muted" : undefined },
+        matched
+          ? `Not the one? Dealscope may not know it yet.`
+          : `Dealscope doesn't know "${text}" yet.`,
+      ),
+      btn,
+    );
+  }
 
   async function search() {
     const text = q.value.trim();
@@ -78,17 +129,56 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
     const r = await ctx.call("search_catalog", { q: text, limit: 50 });
     fill(
       results,
-      r.items.length
+      r.items.length > 0 &&
+        h(
+          "ul",
+          { class: "model-list" },
+          r.items.map((m) => modelRow(ctx, m)),
+        ),
+      text.length >= 2 && lookupOffer(text, r.items.length > 0),
+    );
+  }
+
+  /** How many products there are, or how to get the first ones; and whether eBay is set up. */
+  async function loadSummary() {
+    const [all, sources] = await Promise.all([
+      ctx.call("search_catalog", { limit: 1 }),
+      ctx.call("list_sources", {}),
+    ]);
+    const ebay = sources.sources.find((x) => x.name === "ebay");
+    ebayReady = Boolean(ebay?.ownerEnabled && ebay.configured.ok);
+    const noEbay =
+      !ebayReady &&
+      h(
+        "p",
+        { class: "warn-note" },
+        "eBay isn't set up, so Dealscope learns products from listing titles alone, which works noticeably worse. ",
+        ctx.owner
+          ? "Add your eBay keys to .env (see eBay setup in the README)."
+          : "The owner can add eBay keys.",
+      );
+    fill(
+      summary,
+      all.total === 0
         ? h(
-            "ul",
-            { class: "model-list" },
-            r.items.map((m) => modelRow(m)),
+            "section",
+            { class: "panel-open" },
+            h("h2", null, "No products yet"),
+            h(
+              "p",
+              null,
+              "Run a search, and Dealscope learns the products in its results. Or type a product above and look it up.",
+            ),
+            noEbay,
           )
-        : h(
-            "p",
-            { class: "muted" },
-            "No models match. Look the product up below to mine eBay for it.",
-          ),
+        : [
+            h(
+              "p",
+              { class: "muted" },
+              `Dealscope knows ${all.total} ${all.total === 1 ? "product" : "products"}. Type to find one.`,
+            ),
+            noEbay,
+          ],
     );
   }
 
@@ -99,8 +189,16 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
     ]);
     fill(
       ownerSlot,
-      h("h2", null, `New models (${fresh.total})`),
-      fresh.items.length === 0 && h("p", { class: "muted" }, "None recently."),
+      fresh.total > 0 && [
+        h("h2", null, `Recently learned (${fresh.total})`),
+        h(
+          "p",
+          { class: "muted small" },
+          "Products Dealscope is still learning, newest first, with listings it sorted into them.",
+          ctx.owner &&
+            " Check they're real products: Reject mistakes, and Merge duplicates into the right one.",
+        ),
+      ],
       h(
         "ul",
         { class: "model-list" },
@@ -109,6 +207,7 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
             "li",
             null,
             modelRow(
+              ctx,
               m,
               ctx.owner &&
                 h(
@@ -122,7 +221,7 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
                       onclick: async () => {
                         if (
                           !(await confirmBox(
-                            `Reject ${m.displayName}? Classification stops using it.`,
+                            `Reject ${m.displayName}? Listings are no longer sorted into it.`,
                             "Reject",
                             true,
                           ))
@@ -170,15 +269,21 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
         ),
       ),
       report &&
+        report.overlappingAliases.length + report.ambiguousListings.length > 0 &&
         h(
           "details",
           { class: "panel" },
           h(
             "summary",
             null,
-            `Catalog checks (${report.overlappingAliases.length + report.ambiguousListings.length})`,
+            `Possible mix-ups (${report.overlappingAliases.length + report.ambiguousListings.length})`,
           ),
-          h("h3", null, "Aliases on two models"),
+          h(
+            "p",
+            { class: "muted small" },
+            "Names that point at two products, and listings that could be either. Merge or split the products to sort them out.",
+          ),
+          h("h3", null, "Names on two products"),
           report.overlappingAliases.length === 0 && h("p", { class: "muted" }, "None."),
           h(
             "ul",
@@ -195,7 +300,7 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
               ),
             ),
           ),
-          h("h3", null, "Listings matching two models"),
+          h("h3", null, "Listings that match two products"),
           report.ambiguousListings.length === 0 && h("p", { class: "muted" }, "None."),
           h(
             "ul",
@@ -227,45 +332,33 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
       "header",
       { class: "view-head" },
       h("h1", null, "Catalog"),
-      h("p", { class: "muted" }, "Models are mined from eBay listings, never written by hand."),
+      h(
+        "p",
+        null,
+        "The products Dealscope recognizes in listings, such as a Garmin Fenix 8 or a Sony a7 IV. It learns them by itself from eBay listings as your searches run, so there's usually nothing to do here.",
+      ),
+      h(
+        "p",
+        { class: "muted" },
+        "Knowing the product lets Dealscope track one exact product as a want (size, edition, your price), group search results by product, and show each product's prices.",
+      ),
     ),
     q,
     results,
-    h(
-      "form",
-      {
-        class: "panel-open lookup",
-        onsubmit: async (e: Event) => {
-          e.preventDefault();
-          const p = phrase.value.trim();
-          if (p.length < 2) return;
-          lookupBtn.disabled = true;
-          lookupBtn.textContent = "Looking up… (this samples eBay)";
-          const r = await ctx.run(ctx.call("request_catalog_lookup", { phrase: p }));
-          lookupBtn.disabled = false;
-          lookupBtn.textContent = "Look up";
-          if (!r) return;
-          toast(
-            `Looked up "${r.query}" from ${r.sampled} ${r.method === "ebay" ? "eBay listings" : "titles"}: ${r.created.length} new models, ${r.established.length} established, ${r.reclassified} listings reclassified.`,
-          );
-          q.value = p;
-          await Promise.all([search(), loadOwner()]);
-        },
-      },
-      h("h2", null, "Look up a model"),
-      h(
-        "p",
-        { class: "muted small" },
-        "Missing a product? This samples eBay now and adds what it learns.",
-      ),
-      h("div", { class: "toolbar" }, phrase, lookupBtn),
-    ),
+    summary,
     ownerSlot,
+  );
+  void loadSummary().catch((err: unknown) =>
+    fill(summary, h("p", { class: "error" }, String(err))),
   );
   void loadOwner().catch((err: unknown) =>
     fill(ownerSlot, h("p", { class: "error" }, String(err))),
   );
-  return { el, refresh: () => Promise.all([search(), loadOwner()]).then(() => undefined) };
+  if (lookupPhrase) void search();
+  return {
+    el,
+    refresh: () => Promise.all([search(), loadSummary(), loadOwner()]).then(() => undefined),
+  };
 }
 
 export function modelView(ctx: Ctx, modelId: number): View {
@@ -280,25 +373,21 @@ export function modelView(ctx: Ctx, modelId: number): View {
       h(
         "header",
         { class: "view-head" },
-        h(
-          "div",
-          { class: "title-row" },
-          h("h1", null, m.displayName),
-          h("span", { class: ["badge", `status-${m.status}`] }, m.status),
-        ),
+        h("div", { class: "title-row" }, h("h1", null, m.displayName), statusBadge(m.status)),
         h(
           "p",
           { class: "muted" },
           [m.brand, m.family, m.series].filter(Boolean).join(" · "),
-          ` · ${m.key}`,
+          ctx.owner && ` · ${m.key}`,
         ),
+        h("p", { class: "muted small" }, STATUS_WORDS[m.status].means),
         m.resolvesTo !== null &&
           m.resolvesTo !== m.id &&
           h(
             "p",
             null,
             "Merged into ",
-            h("a", { href: `#/catalog/${m.resolvesTo}` }, `model #${m.resolvesTo}`),
+            h("a", { href: `#/catalog/${m.resolvesTo}` }, `product #${m.resolvesTo}`),
           ),
         ctx.owner &&
           h(
@@ -312,15 +401,15 @@ export function modelView(ctx: Ctx, modelId: number): View {
                   const v = await ask({
                     title: `Split ${m.displayName}`,
                     message:
-                      "The aliases you pick become a new model; matching listings are reclassified. Merge it back to reverse this.",
+                      "The names you pick become a new product, and listings using them are re-sorted. Merge it back to reverse this.",
                     fields: [
                       {
                         name: "aliases",
-                        label: "Aliases to split off",
+                        label: "Names to split off",
                         type: "checkboxes",
                         options: m.aliases.map((a) => ({ value: a, label: a })),
                       },
-                      { name: "displayName", label: "New model's name", required: true },
+                      { name: "displayName", label: "New product's name", required: true },
                     ],
                     ok: "Split",
                     danger: true,
@@ -340,9 +429,7 @@ export function modelView(ctx: Ctx, modelId: number): View {
                     }),
                   );
                   if (r) {
-                    toast(
-                      `Split off model #${r.modelId}; ${r.reclassified} listings reclassified.`,
-                    );
+                    toast(`Split off product #${r.modelId}; ${r.reclassified} listings re-sorted.`);
                     ctx.go(`#/catalog/${r.modelId}`);
                   }
                 },
@@ -390,7 +477,12 @@ export function modelView(ctx: Ctx, modelId: number): View {
       h(
         "section",
         null,
-        h("h2", null, "Axes"),
+        h("h2", null, "Variants"),
+        h(
+          "p",
+          { class: "muted small" },
+          "What differs between listings of this product and moves its price, such as size or edition. Wants can ask for one.",
+        ),
         axes.size === 0 && h("p", { class: "muted" }, "None found yet."),
         h(
           "dl",
@@ -408,7 +500,7 @@ export function modelView(ctx: Ctx, modelId: number): View {
       h(
         "section",
         null,
-        h("h2", null, "Aliases"),
+        h("h2", null, "Names sellers use"),
         h(
           "div",
           { class: "chips" },

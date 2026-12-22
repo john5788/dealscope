@@ -240,3 +240,35 @@ describe("every page renders", () => {
     expect(text(document.querySelector(".want-view"))).toContain("Mismatches (");
   });
 });
+
+describe("the catalog page", () => {
+  test("says what it is; empty, it says how to start; an unknown product offers a lookup", async () => {
+    await boot();
+    location.hash = "#/catalog";
+    await until(() => text(document.querySelector(".view-slot h1")) === "Catalog");
+    const view = must(document.querySelector<HTMLElement>(".view-slot .view"));
+    await until(() => text(view).includes("No products yet"));
+    expect(text(view)).toContain("The products Dealscope recognizes in listings");
+    // No eBay source here: lookups learn from titles alone, and the page says so.
+    expect(text(view.querySelector(".warn-note"))).toContain("eBay isn't set up");
+    const find = must(view.querySelector<HTMLInputElement>("input.catalog-find"));
+    find.value = "fenix 8";
+    find.dispatchEvent(new Event("input"));
+    const offer = await until(() => view.querySelector(".lookup-offer"));
+    expect(text(offer)).toContain('Dealscope doesn\'t know "fenix 8" yet.');
+    expect(button(offer, "Look it up")).toBeDefined();
+    // Nothing learned yet and nothing to sort out: no lists to explain.
+    expect(text(view)).not.toContain("Recently learned");
+    expect(text(view)).not.toContain("Possible mix-ups");
+  });
+
+  test("a lookup link from a search fills the box and offers the lookup at once", async () => {
+    await boot();
+    location.hash = "#/catalog?lookup=sony%20a7%20iv";
+    const offer = await until(() => document.querySelector(".view-slot .lookup-offer"));
+    expect(text(offer)).toContain('Dealscope doesn\'t know "sony a7 iv" yet.');
+    expect(must(document.querySelector<HTMLInputElement>("input.catalog-find")).value).toBe(
+      "sony a7 iv",
+    );
+  });
+});

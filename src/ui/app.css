@@ -1096,8 +1096,22 @@ dl.axes dd {
 .status-failed {
   color: var(--bad);
 }
-.lookup .toolbar input {
-  flex: 1;
+input.catalog-find {
+  width: 100%;
+  margin: 0.4rem 0;
+}
+.lookup-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.4rem 0 0.8rem;
+}
+.warn-note {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-radius: var(--radius);
+  padding: 0.5rem 0.8rem;
 }
 
 /* ------------------------------------------------------------------ toasts and dialogs */

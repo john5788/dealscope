@@ -62,15 +62,17 @@ export function modelDetails(db: Database, id: number): ModelDetails | null {
 }
 
 /** Models whose name, key or aliases contain the words. */
-export function searchCatalog(db: Database, text: string): ModelRow[] {
+/** Models matching a name or alias; with no text, every model, by name. Never rejected ones. */
+export function searchCatalog(db: Database, text?: string): ModelRow[] {
+  const live = listModels(db).filter((m) => m.status !== "rejected");
+  if (text === undefined) return live.sort((a, b) => a.displayName.localeCompare(b.displayName));
   const q = titleTokens(text).join(" ");
   if (!q) return [];
-  return listModels(db).filter(
+  return live.filter(
     (m) =>
-      m.status !== "rejected" &&
-      (m.key.replaceAll("|", " ").includes(q) ||
-        titleTokens(m.displayName).join(" ").includes(q) ||
-        aliasesOf(db, m.id).some((a) => a.includes(q))),
+      m.key.replaceAll("|", " ").includes(q) ||
+      titleTokens(m.displayName).join(" ").includes(q) ||
+      aliasesOf(db, m.id).some((a) => a.includes(q)),
   );
 }
 

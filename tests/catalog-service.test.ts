@@ -308,6 +308,10 @@ describe("owner tools", () => {
         .map((m) => m.key)
         .sort(),
     ).toEqual(["garmin|fenix|8", "garmin|fenix|8 pro"]);
+    // No text: every model that isn't rejected, by name.
+    const all = searchCatalog(db).map((m) => m.displayName);
+    expect(all).toContain("Garmin Fenix 9 Pro");
+    expect(all).toEqual([...all].sort((a, b) => a.localeCompare(b)));
   });
 });
 
