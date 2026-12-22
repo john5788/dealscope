@@ -52,6 +52,17 @@ const CHALLENGE_MARKERS = [
 ];
 
 /** A challenge page or bot wall, whatever the status code. */
+/** For the server log: what a refusing response said, briefly. */
+function responseDetail(res: HttpResponse): Record<string, unknown> {
+  const retryAfter = res.headers.get("retry-after");
+  return {
+    status: res.status,
+    url: res.url,
+    ...(retryAfter ? { retryAfter } : {}),
+    body: res.text.replace(/\s+/g, " ").trim().slice(0, 300),
+  };
+}
+
 export function looksLikeChallenge(status: number, headers: Headers, text: string): boolean {
   if (headers.get("cf-mitigated") === "challenge") return true;
   if (![200, 403, 429, 503].includes(status)) return false;
@@ -110,11 +121,19 @@ export function createHttpClient(opts: HttpOptions): HttpClient {
         continue;
       }
       if (looksLikeChallenge(res.status, res.headers, res.text)) {
-        throw new SourceBlocked(`${opts.source}: challenge page at ${res.url}`);
+        throw new SourceBlocked(
+          `${opts.source}: challenge page at ${res.url}`,
+          responseDetail(res),
+        );
       }
-      if (res.status === 403) throw new SourceBlocked(`${opts.source}: HTTP 403 at ${res.url}`);
+      if (res.status === 403) {
+        throw new SourceBlocked(`${opts.source}: HTTP 403 at ${res.url}`, responseDetail(res));
+      }
       if (res.status === 429 || res.status >= 500) {
-        lastError = new SourceError(`${opts.source}: HTTP ${res.status} at ${res.url}`);
+        lastError = new SourceError(
+          `${opts.source}: HTTP ${res.status} at ${res.url}`,
+          responseDetail(res),
+        );
         continue;
       }
       return res;

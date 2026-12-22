@@ -248,6 +248,7 @@ const TABLE: Row[] = [
   ["list_users", () => ({})],
   ["list_invites", () => ({})],
   ["get_usage", () => ({})],
+  ["read_server_log", () => ({})],
   ["create_invite", () => ({})],
   ["create_password_reset", (i) => ({ userId: i.carol })],
   ["set_user_status", (i) => ({ userId: i.carol, status: "disabled" })],

@@ -64,6 +64,15 @@ export interface Env {
   queue: RunQueue;
   /** Catalog lookups in the background; without it, runs' lookup requests are dropped. */
   lookups?: Pick<LookupQueue, "request"> | undefined;
+  /** The server log, for source failures with the site's details; tests leave it out. */
+  log?: ServerLog | undefined;
+  /** Where the log is written, for the owner's log window; tests leave it out. */
+  logFile?: string | undefined;
+}
+
+/** The part of the server's logger the services use. */
+export interface ServerLog {
+  warn(msg: string, fields?: Record<string, unknown>): void;
 }
 
 export interface EnvOptions {
@@ -77,6 +86,8 @@ export interface EnvOptions {
   images?: Pick<ImageCache, "get">;
   /** Runs at once; default 2 (design §12). */
   runConcurrency?: number;
+  log?: ServerLog;
+  logFile?: string;
 }
 
 export function createEnv(o: EnvOptions): Env {
@@ -111,6 +122,8 @@ export function createEnv(o: EnvOptions): Env {
     },
     prewarmImages: o.prewarmImages,
     images: o.images,
+    log: o.log,
+    logFile: o.logFile,
     // Reads the environment when each run starts, so later changes (sources, lookups) apply.
     queue: createRunQueue((job) => executeRun(runDeps(env), job), {
       concurrency: o.runConcurrency ?? MAX_CONCURRENT_RUNS,
@@ -154,6 +167,7 @@ export function runDeps(env: Env): RunDeps {
       return budgetMessage(b, display);
     },
     ...(env.prewarmImages ? { prewarmImages: env.prewarmImages } : {}),
+    ...(env.log ? { log: env.log } : {}),
     ...(env.lookups
       ? { requestCatalogLookup: (phrase: string) => env.lookups?.request(phrase) ?? false }
       : {}),

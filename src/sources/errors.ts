@@ -3,6 +3,25 @@
 
 export class SourceError extends Error {
   override name = "SourceError";
+  /**
+   * What the site sent back, for the server log only (an error code, an HTTP status, the start of
+   * the body): never shown in the UI, and never anyone's search text or location.
+   */
+  readonly detail: Record<string, unknown> | undefined;
+  constructor(message: string, detail?: Record<string, unknown>) {
+    super(message);
+    this.detail = detail;
+  }
+}
+
+/** A source failure as one log line's fields: its kind, message and the site's details. */
+export function failureFields(source: string, err: unknown): Record<string, unknown> {
+  return {
+    source,
+    kind: err instanceof Error ? err.name : "Error",
+    error: err instanceof Error ? err.message : String(err),
+    ...(err instanceof SourceError && err.detail ? { detail: err.detail } : {}),
+  };
 }
 
 /** A 403, challenge page or login wall. Never retried or worked around (design §2.6). */

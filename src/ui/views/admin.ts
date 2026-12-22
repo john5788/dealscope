@@ -259,6 +259,90 @@ function usageSection(u: Usage): HTMLElement {
   );
 }
 
+type LogLevel = NonNullable<OpInput<"read_server_log">["level"]>;
+const LOG_LIMIT = 300;
+
+/**
+ * The end of the server log, newest at the bottom, like a terminal. Built once, so its filters
+ * survive the page's reloads; each load scrolls to the newest line.
+ */
+function logSection(ctx: Ctx) {
+  let level: LogLevel | "" = "";
+  const levelPick = h(
+    "select",
+    {
+      "aria-label": "Which lines",
+      onchange: () => {
+        level = levelPick.value as LogLevel | "";
+        void load();
+      },
+    },
+    h("option", { value: "" }, "All lines"),
+    h("option", { value: "warn" }, "Warnings and errors"),
+    h("option", { value: "error" }, "Errors only"),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const text = h("input", {
+    type: "search",
+    placeholder: "Only lines containing, e.g. facebook",
+    "aria-label": "Only lines containing",
+    oninput: () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void load(), 300);
+    },
+  });
+  const refresh = h("button", { type: "button", onclick: () => void load() }, "Refresh");
+  const box = h("pre", { class: "log-window", tabindex: "0", "aria-label": "Server log" });
+  const note = h("p", { class: "muted small" });
+
+  async function load() {
+    const q = text.value.trim();
+    const r = await ctx.call("read_server_log", {
+      limit: LOG_LIMIT,
+      ...(level ? { level } : {}),
+      ...(q ? { q } : {}),
+    });
+    fill(
+      box,
+      r.lines.length === 0
+        ? h("span", { class: "muted" }, level || q ? "No lines match." : "Nothing logged yet.")
+        : r.lines.map((l) =>
+            h(
+              "div",
+              { class: `log-${l.level}` },
+              h(
+                "span",
+                { class: "log-time", title: l.at },
+                l.at ? new Date(l.at).toLocaleString() : "",
+              ),
+              ` ${l.level.toUpperCase().padEnd(5)} ${l.text}`,
+            ),
+          ),
+    );
+    note.textContent = r.more
+      ? `The last ${r.lines.length} lines. Older ones are in logs/ in Dealscope's folder.`
+      : "";
+    box.scrollTop = box.scrollHeight;
+  }
+
+  return {
+    el: h(
+      "section",
+      null,
+      h("h2", null, "Server log"),
+      h(
+        "p",
+        { class: "muted small" },
+        "The end of logs/dealscope.log, newest at the bottom. Source failures include what the site sent back, such as Facebook's error code. Search text and locations are never logged.",
+      ),
+      h("div", { class: "toolbar" }, levelPick, text, refresh),
+      box,
+      note,
+    ),
+    load,
+  };
+}
+
 type Patch = OpInput<"update_instance_settings">;
 
 export function adminView(ctx: Ctx): View {
@@ -270,11 +354,13 @@ export function adminView(ctx: Ctx): View {
   let touched = false;
 
   const people = peopleSection(ctx, () => load());
+  const log = logSection(ctx);
   async function load() {
     const [s, usage] = await Promise.all([
       ctx.call("get_instance_settings", {}),
       ctx.call("get_usage", {}),
       people.load(),
+      log.load(),
     ]);
     const cfg = s.config;
     const quotas = Object.entries(cfg.quotas).map(([k, v]) => ({
@@ -377,6 +463,7 @@ export function adminView(ctx: Ctx): View {
       ),
       people.el,
       usageSection(usage),
+      log.el,
       h(
         "form",
         {

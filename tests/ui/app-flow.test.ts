@@ -2,11 +2,14 @@
 // The web UI against the real app, in one process: the page's boot data, the REST adapter and the
 // operations, with fake marketplaces. Each test drives the UI the way a person would.
 import { afterEach, describe, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createApp } from "../../src/app.ts";
 import { OPS } from "../../src/ops/registry.ts";
 import { must, text, until, useDom } from "../helpers/dom.ts";
 import { item, page } from "../helpers/fake-source.ts";
 import { type OpsWorld, opsWorld } from "../helpers/ops.ts";
+import { makeTempDir } from "../helpers/tmp.ts";
 
 useDom();
 
@@ -270,5 +273,35 @@ describe("the catalog page", () => {
     expect(must(document.querySelector<HTMLInputElement>("input.catalog-find")).value).toBe(
       "sony a7 iv",
     );
+  });
+});
+
+describe("the admin page's server log", () => {
+  test("shows the end of the log, newest at the bottom, and filters it", async () => {
+    await boot((w) => {
+      const dir = makeTempDir("ui-log");
+      const file = join(dir, "dealscope.log");
+      writeFileSync(
+        file,
+        [
+          "2026-12-22T10:00:01.000Z INFO listening on http://127.0.0.1:8780",
+          '2026-12-22T10:00:02.000Z WARN facebook failed a test {"detail":{"code":1675004}}',
+          "",
+        ].join("\n"),
+      );
+      w.env.logFile = file;
+    });
+    location.hash = "#/admin";
+    const box = await until(() => document.querySelector<HTMLElement>("pre.log-window"));
+    await until(() => text(box).includes("facebook failed a test"));
+    const lines = [...box.querySelectorAll("div")];
+    expect(lines.map((l) => l.className)).toEqual(["log-info", "log-warn"]);
+    expect(text(lines[1])).toContain('{"detail":{"code":1675004}}');
+    const pick = must(
+      document.querySelector<HTMLSelectElement>('select[aria-label="Which lines"]'),
+    );
+    pick.value = "error";
+    pick.dispatchEvent(new Event("change"));
+    await until(() => text(box) === "No lines match.");
   });
 });

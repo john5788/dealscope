@@ -3,6 +3,7 @@
 // compact lists, and a search from creation to ranked results.
 import { describe, expect, test } from "bun:test";
 import { activityFor } from "../src/services/activity.ts";
+import { SourceError } from "../src/sources/types.ts";
 import { item, page } from "./helpers/fake-source.ts";
 import { opsWorld, refusal } from "./helpers/ops.ts";
 
@@ -133,6 +134,31 @@ describe("a search, end to end through the operations", () => {
       w.owner,
     );
     expect(summary.items[0]?.counts).toMatchObject({ total: 3, new: 3 });
+  });
+
+  test("a source failing in a run goes to the server log, without the search's words", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    const logged: [string, Record<string, unknown> | undefined][] = [];
+    w.env.log = { warn: (msg, fields) => logged.push([msg, fields]) };
+    w.facebook.script = [
+      new SourceError("facebook: search failed: Rate limit exceeded", { code: 1675004 }),
+    ];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "secret fenix" });
+    await w.call("run_search", w.owner, { searchId: s.id });
+    expect(logged).toEqual([
+      [
+        "facebook failed in a run",
+        {
+          source: "facebook",
+          kind: "SourceError",
+          error: "facebook: search failed: Rate limit exceeded",
+          detail: { code: 1675004 },
+          pagesDone: 0,
+        },
+      ],
+    ]);
+    expect(JSON.stringify(logged)).not.toContain("secret");
   });
 
   test("run_search hands new listings' photos to the pre-warm hook", async () => {

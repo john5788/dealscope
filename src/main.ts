@@ -149,6 +149,8 @@ async function main(argv: string[]): Promise<number | undefined> {
       images,
       instance: store,
       secrets: config.secrets,
+      log,
+      logFile: join(home.logsDir, "dealscope.log"),
       // New listings' thumbnails, fetched in the background after each run (design §12).
       prewarmImages: (urls) => {
         void images

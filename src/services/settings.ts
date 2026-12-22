@@ -22,7 +22,7 @@ import { sourceHold } from "../domain/schedule.ts";
 import { type SourceLayer, SourceLayerSchema } from "../domain/source-settings.ts";
 import { type CraigslistRegion, fetchRegions } from "../sources/craigslist.ts";
 import { isSourceName } from "../sources/registry.ts";
-import type { SourceName } from "../sources/types.ts";
+import { failureFields, type SourceName } from "../sources/types.ts";
 import type { Env } from "./env.ts";
 import { effectiveFor, PAGE_SIZE } from "./runs.ts";
 import { ServiceError } from "./service-error.ts";
@@ -301,6 +301,9 @@ export async function testSource(
     };
   } catch (err) {
     const name = err instanceof Error ? err.name : "";
+    if (name !== "SourceNotConfigured") {
+      env.log?.warn(`${src.name} failed a test`, failureFields(src.name, err));
+    }
     return {
       ...out,
       status:

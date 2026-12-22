@@ -39,6 +39,7 @@ import {
   type SourceLayer,
 } from "../domain/source-settings.ts";
 import {
+  failureFields,
   type RawListing,
   type Source,
   SourceBlocked,
@@ -76,6 +77,8 @@ export interface RunDeps {
   prewarmImages?: (urls: string[]) => void;
   /** Why a source's shared request budget stops it now, or null (design §12). */
   budget?: (name: SourceName) => string | null;
+  /** The server log: each source failure, with the site's details. */
+  log?: { warn(msg: string, fields?: Record<string, unknown>): void };
 }
 
 /** A run of at least this many listings, mostly unclassified, suggests a catalog lookup. */
@@ -257,6 +260,12 @@ async function runSource(
     else if (err instanceof SourceBlocked) result.status = "blocked";
     else result.status = "error";
     result.error = message(err);
+    if (result.status === "error" || result.status === "blocked") {
+      deps.log?.warn(`${source.name} failed in a run`, {
+        ...failureFields(source.name, err),
+        pagesDone: result.pages,
+      });
+    }
   }
 
   result.fetched = fetched.length;

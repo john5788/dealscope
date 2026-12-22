@@ -178,11 +178,17 @@ export function parseGraphqlBody(text: string): Record<string, unknown> {
   }
   if (data.error !== undefined) {
     const summary = data.errorSummary ?? data.errorDescription ?? data.error;
-    throw new SourceError(`facebook: search failed: ${String(summary)}`);
+    throw new SourceError(`facebook: search failed: ${String(summary)}`, {
+      code: data.error,
+      summary: data.errorSummary,
+      description: data.errorDescription,
+    });
   }
   if (!data.data && Array.isArray(data.errors)) {
     const first = data.errors[0] as { message?: unknown } | undefined;
-    throw new SourceError(`facebook: search failed: ${String(first?.message ?? "unknown error")}`);
+    throw new SourceError(`facebook: search failed: ${String(first?.message ?? "unknown error")}`, {
+      errors: data.errors.slice(0, 3),
+    });
   }
   return data;
 }

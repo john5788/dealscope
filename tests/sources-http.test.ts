@@ -91,6 +91,19 @@ describe("http client", () => {
     await expect(http.request({ url: "https://x.example/r" })).rejects.toBeInstanceOf(SourceError);
   });
 
+  test("a refusal keeps what the site said, for the server log", async () => {
+    const limited = () =>
+      new Response("  Too   many\nrequests  ", { status: 429, headers: { "Retry-After": "120" } });
+    const { http } = scripted([limited(), limited(), limited()]);
+    const err = await http.request({ url: "https://x.example/r" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SourceError);
+    expect((err as SourceError).detail).toMatchObject({
+      status: 429,
+      retryAfter: "120",
+      body: "Too many requests",
+    });
+  });
+
   test("a 403 is a block and is not retried", async () => {
     const { http, calls } = scripted([new Response("", { status: 403 }), new Response("ok")]);
     await expect(http.request({ url: "https://x.example/b" })).rejects.toBeInstanceOf(

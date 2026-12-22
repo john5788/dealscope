@@ -1096,6 +1096,29 @@ dl.axes dd {
 .status-failed {
   color: var(--bad);
 }
+pre.log-window {
+  max-height: 28rem;
+  overflow: auto;
+  margin: 0.5rem 0;
+  padding: 0.6rem 0.8rem;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.log-time,
+.log-debug {
+  color: var(--muted);
+}
+.log-warn {
+  color: var(--warn);
+}
+.log-error {
+  color: var(--bad);
+}
 input.catalog-find {
   width: 100%;
   margin: 0.4rem 0;

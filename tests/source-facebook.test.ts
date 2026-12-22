@@ -168,6 +168,19 @@ describe("request", () => {
     const { http } = fakeHttp(routes(fixture("facebook", "search-error.json")));
     await expect(facebook.search(query(), ctx(http))).rejects.toThrow(/something went wrong/);
   });
+
+  test("a rate limit keeps Facebook's code and description for the server log", async () => {
+    const body =
+      'for (;;);{"error":1675004,"errorSummary":"Rate limit exceeded","errorDescription":"Please wait a few minutes before you try again."}';
+    const { http } = fakeHttp(routes(body));
+    const err = await facebook.search(query(), ctx(http)).catch((e: unknown) => e);
+    expect((err as SourceError).message).toBe("facebook: search failed: Rate limit exceeded");
+    expect((err as SourceError).detail).toEqual({
+      code: 1675004,
+      summary: "Rate limit exceeded",
+      description: "Please wait a few minutes before you try again.",
+    });
+  });
 });
 
 describe("parsing", () => {

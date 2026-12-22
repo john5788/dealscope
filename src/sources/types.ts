@@ -103,6 +103,7 @@ export interface SourceContext {
 }
 
 export {
+  failureFields,
   SourceBlocked,
   SourceBudgetExhausted,
   SourceError,

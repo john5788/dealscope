@@ -18,6 +18,7 @@ import {
   rankingWeights,
   restorePatch,
 } from "../domain/instance-config.ts";
+import { readServerLog } from "../services/server-log.ts";
 import { usageReport } from "../services/usage.ts";
 import { Id, ListOpts, listOf, op, page, typed } from "./op.ts";
 
@@ -232,6 +233,37 @@ export const getUsageOp = op({
   }),
 });
 
+const LogLevel = z.enum(["debug", "info", "warn", "error"]);
+
+export const readServerLogOp = op({
+  name: "read_server_log",
+  summary: "The end of the server log, newest last, by level or text (owner)",
+  description:
+    "Lines from logs/dealscope.log: startup, housekeeping, failed operations, and each source failure with what the site sent back (error codes, HTTP status, Retry-After). level keeps that level and worse; q keeps lines containing the text. Search text and locations are never logged.",
+  input: z
+    .object({
+      limit: z.number().int().min(1).max(2000).optional(),
+      level: LogLevel.optional(),
+      q: z.string().max(200).optional(),
+    })
+    .strict(),
+  output: z.object({
+    lines: z.array(z.object({ at: z.string(), level: LogLevel, text: z.string() })),
+    /** Older lines exist beyond these. */
+    more: z.boolean(),
+  }),
+  rest: { method: "GET", path: "/api/admin/log" },
+  mcp: { tool: "admin", action: "log" },
+  permission: "owner",
+  writes: false,
+  handler: (ctx, i) =>
+    readServerLog(ctx.env.logFile, {
+      ...(i.limit !== undefined ? { limit: i.limit } : {}),
+      ...(i.level ? { level: i.level } : {}),
+      ...(i.q ? { q: i.q } : {}),
+    }),
+});
+
 export const ADMIN_OPS = [
   getInstanceSettings,
   updateInstanceSettings,
@@ -242,4 +274,5 @@ export const ADMIN_OPS = [
   listInvitesOp,
   revokeInviteOp,
   getUsageOp,
+  readServerLogOp,
 ];

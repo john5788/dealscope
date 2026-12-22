@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { CONFIG_TEMPLATE, fileInstanceStore, loadConfig } from "../src/config.ts";
 import { Home } from "../src/home.ts";
 import { ebay } from "../src/sources/ebay.ts";
-import type { Source } from "../src/sources/types.ts";
+import { type Source, SourceError } from "../src/sources/types.ts";
 import { ctx, fakeHttp } from "./helpers/fake-http.ts";
 import { item, page } from "./helpers/fake-source.ts";
 import { opsWorld, refusal } from "./helpers/ops.ts";
@@ -98,10 +98,26 @@ describe("your settings", () => {
     expect(w.db.query("SELECT COUNT(*) AS n FROM listings").get()).toEqual({ n: 0 });
     // A blocked source stays blocked until a manual test succeeds; failed tests aren't counted.
     w.db.run("UPDATE source_health SET status = 'blocked', consecutive_failures = 3");
-    w.facebook.script = [new Error("still down")];
+    const logged: [string, Record<string, unknown> | undefined][] = [];
+    w.env.log = { warn: (msg, fields) => logged.push([msg, fields]) };
+    w.facebook.script = [
+      new SourceError("facebook: search failed: Rate limit exceeded", { code: 1 }),
+    ];
     expect(await w.call("test_source", w.owner, { source: "facebook" })).toMatchObject({
       status: "error",
     });
+    // The failure, with the site's details, goes to the server log.
+    expect(logged).toEqual([
+      [
+        "facebook failed a test",
+        {
+          source: "facebook",
+          kind: "SourceError",
+          error: "facebook: search failed: Rate limit exceeded",
+          detail: { code: 1 },
+        },
+      ],
+    ]);
     expect(w.db.query("SELECT status, consecutive_failures AS n FROM source_health").get()).toEqual(
       {
         status: "blocked",
