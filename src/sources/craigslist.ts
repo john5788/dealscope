@@ -48,12 +48,12 @@ export const craigslistSettings = z
     withinRadius: z
       .boolean()
       .default(false)
-      .meta({ label: "Only within my radius (uses your ZIP)", applies: "site" }),
+      .meta({ label: "Within my radius", description: "Uses your ZIP.", applies: "site" }),
     category: z
       .string()
       .regex(/^[a-z]{3}$/)
       .default("sss")
-      .meta({ label: "Category (sss = all for sale)", applies: "site" }),
+      .meta({ label: "Category", description: "sss is all for sale.", applies: "site" }),
     seller: z
       .enum(["any", "owner", "dealer"])
       .default("any")

@@ -39,7 +39,7 @@ export const ebaySettings = z
     buyingOptions: z
       .array(z.enum(["FIXED_PRICE", "BEST_OFFER", "AUCTION"]))
       .default([])
-      .meta({ label: "Buying options (none = all)", applies: "site" }),
+      .meta({ label: "Buying options", applies: "site" }),
     itemLocationCountry: z
       .string()
       .regex(/^[A-Z]{2}$/)

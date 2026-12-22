@@ -16,6 +16,8 @@ export type Place = OpOutput<"find_places">["places"][number];
 interface JsonSchema {
   type?: string | string[];
   enum?: unknown[];
+  const?: unknown;
+  anyOf?: JsonSchema[];
   items?: JsonSchema;
   properties?: Record<string, JsonSchema>;
   default?: unknown;
@@ -83,8 +85,32 @@ export function placeInput(ctx: Ctx, initial: string, placeholder = "City or ZIP
 
 // --------------------------------------------------------------------------- schema-driven fields
 
-/** "default / yes / no" etc.: every field can be left unset, so the layer below applies. */
+/** A default as people read it: Yes / No, "none" for nothing. */
+function shown(v: unknown): string {
+  if (v === true) return "Yes";
+  if (v === false) return "No";
+  if (v === null || v === undefined) return "none";
+  if (Array.isArray(v)) return v.length ? v.join(", ") : "none";
+  return String(v);
+}
+
+/**
+ * One option from a source's settings schema. Every field can be left unset, so the layer below
+ * applies. Fields come back with `wide` when they need a row of their own (lists of tick boxes).
+ */
 function schemaField(key: string, s: JsonSchema, value: unknown) {
+  const label = s.label ?? s.title ?? key;
+  const dflt = s.default === undefined ? "" : shown(s.default);
+  const note = (extra = "") =>
+    (s.description || extra) &&
+    h("small", { class: "muted" }, [s.description, extra].filter(Boolean).join(" "));
+  // `x | null` comes as anyOf: the fixed values, or the one non-null type.
+  const branches = s.anyOf ?? [];
+  const consts = branches.filter((b) => b.const !== undefined).map((b) => b.const);
+  const nullable = branches.some((b) => b.type === "null");
+  const base = branches.find((b) => b.type !== "null" && b.const === undefined) ?? s;
+  const type = Array.isArray(base.type) ? base.type[0] : base.type;
+
   // A list of fixed choices (eBay sites, buying options): tick any; none ticked means the default.
   if (s.items?.enum) {
     const chosen = new Set(Array.isArray(value) ? value : []);
@@ -92,22 +118,18 @@ function schemaField(key: string, s: JsonSchema, value: unknown) {
       v,
       cb: h("input", { type: "checkbox", value: String(v), checked: chosen.has(v) }),
     }));
-    const dflt = Array.isArray(s.default) ? s.default.join(", ") || "none" : "";
     return {
+      wide: true,
       el: h(
         "div",
         { class: "field" },
-        h("span", null, s.label ?? s.title ?? key),
+        h("span", null, label),
         h(
           "div",
           { class: "chips" },
           boxes.map((b) => h("label", { class: "check chip-check" }, b.cb, ` ${String(b.v)}`)),
         ),
-        h(
-          "small",
-          { class: "muted" },
-          `${s.description ? `${s.description} ` : ""}None ticked uses the default (${dflt}).`,
-        ),
+        note(`None ticked: ${dflt}.`),
       ),
       read: (): unknown => {
         const on = boxes.filter((b) => b.cb.checked).map((b) => b.v);
@@ -115,36 +137,26 @@ function schemaField(key: string, s: JsonSchema, value: unknown) {
       },
     };
   }
-  const label = s.label ?? s.title ?? key;
-  const type = Array.isArray(s.type) ? s.type[0] : s.type;
-  const dflt =
-    s.default === undefined
-      ? ""
-      : ` (default: ${Array.isArray(s.default) ? s.default.join(", ") || "none" : String(s.default)})`;
+
   let input: HTMLInputElement | HTMLSelectElement;
   let read: () => unknown;
-  if (type === "boolean") {
+  const choices: unknown[] | null =
+    type === "boolean" ? [true, false] : s.enum ? s.enum : consts.length ? consts : null;
+  if (choices) {
+    // Values go through JSON so numbers, booleans and null come back as themselves.
+    const all = nullable && consts.length ? [...choices, null] : choices;
     input = h(
       "select",
       null,
-      h("option", { value: "", selected: value === undefined }, `Default${dflt}`),
-      h("option", { value: "true", selected: value === true }, "Yes"),
-      h("option", { value: "false", selected: value === false }, "No"),
+      h("option", { value: "", selected: value === undefined }, `Default (${dflt})`),
+      all.map((v) => h("option", { value: JSON.stringify(v), selected: v === value }, shown(v))),
     );
-    read = () => (input.value === "" ? undefined : input.value === "true");
-  } else if (s.enum) {
-    input = h(
-      "select",
-      null,
-      h("option", { value: "", selected: value === undefined }, `Default${dflt}`),
-      s.enum.map((v) => h("option", { value: String(v), selected: v === value }, String(v))),
-    );
-    read = () => (input.value === "" ? undefined : input.value);
+    read = () => (input.value === "" ? undefined : JSON.parse(input.value));
   } else if (type === "array") {
     input = h("input", {
       type: "text",
       value: Array.isArray(value) ? value.join(", ") : "",
-      placeholder: `comma-separated${dflt}`,
+      placeholder: `default: ${dflt}`,
     });
     read = () => {
       const t = input.value.trim();
@@ -159,25 +171,26 @@ function schemaField(key: string, s: JsonSchema, value: unknown) {
     input = h("input", {
       type: "number",
       step: type === "integer" ? "1" : "any",
-      value: value === undefined ? "" : String(value),
-      placeholder: dflt.trim(),
+      value: value === undefined || value === null ? "" : String(value),
+      placeholder: `default: ${dflt}`,
     });
     read = () => (input.value.trim() === "" ? undefined : Number(input.value));
   } else {
     input = h("input", {
       type: "text",
-      value: value === undefined ? "" : String(value),
-      placeholder: dflt.trim(),
+      value: value === undefined || value === null ? "" : String(value),
+      placeholder: `default: ${dflt}`,
     });
     read = () => (input.value.trim() === "" ? undefined : input.value.trim());
   }
   return {
+    wide: false,
     el: h(
       "label",
       { class: "field" },
       h("span", null, label),
       input,
-      s.description && h("small", { class: "muted" }, s.description),
+      type === "array" ? note("Comma-separated.") : note(),
     ),
     read,
   };
@@ -303,16 +316,17 @@ function optionsForm(ctx: Ctx, src: SourceInfo, values: Record<string, unknown>,
   const fields = Object.entries(schema.properties ?? {}).map(([key, s]) => {
     const f =
       src.name === "craigslist" && key === "regions"
-        ? regionPicker(ctx, Array.isArray(values[key]) ? (values[key] as string[]) : [], home)
+        ? {
+            wide: true,
+            ...regionPicker(ctx, Array.isArray(values[key]) ? (values[key] as string[]) : [], home),
+          }
         : schemaField(key, s, values[key]);
+    if (f.wide) f.el.classList.add("wide");
     return { key, ...f };
   });
   return {
-    el: h(
-      "div",
-      { class: "options-grid" },
-      fields.map((f) => f.el),
-    ),
+    /** Compact fields first, then the ones that take a whole row. */
+    els: [...fields.filter((f) => !f.wide), ...fields.filter((f) => f.wide)].map((f) => f.el),
     read(): Record<string, unknown> | undefined {
       const out: Record<string, unknown> = {};
       for (const f of fields) {
@@ -381,8 +395,8 @@ export function layerEditor(
           h("label", { class: "field" }, h("span", null, "Radius (miles)"), radius),
           h("label", { class: "field" }, h("span", null, "Pages per run"), pages),
         ],
+        options.els,
       ),
-      options.el,
     ),
     async read(): Promise<SourceLayer> {
       const out: SourceLayer = {};

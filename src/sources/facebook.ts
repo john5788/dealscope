@@ -32,14 +32,15 @@ const NO_UPPER_BOUND = 214748364700; // cents; effectively no cap
 
 export const facebookSettings = z
   .object({
-    localOnly: z
-      .boolean()
-      .default(true)
-      .meta({ label: "Local pickup only (leave off to include shipped items)", applies: "site" }),
+    localOnly: z.boolean().default(true).meta({
+      label: "Local pickup only",
+      description: "No includes items that ship.",
+      applies: "site",
+    }),
     listedWithinDays: z
       .union([z.literal(1), z.literal(7), z.literal(30), z.null()])
       .default(null)
-      .meta({ label: "Listed within", applies: "site" }),
+      .meta({ label: "Listed within (days)", applies: "site" }),
   })
   .strict();
 

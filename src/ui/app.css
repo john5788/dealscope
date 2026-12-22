@@ -254,6 +254,10 @@ legend {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
   gap: 0.2rem 0.9rem;
+  align-items: start;
+}
+.options-grid > .wide {
+  grid-column: 1 / -1;
 }
 .weights {
   display: grid;
@@ -611,6 +615,7 @@ details.panel > summary {
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 0.05rem 0.55rem;
+  white-space: nowrap;
 }
 .checks {
   display: flex;
