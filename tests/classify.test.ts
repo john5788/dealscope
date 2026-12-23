@@ -136,6 +136,36 @@ describe("MPNs", () => {
   });
 });
 
+describe("names that can't identify a product", () => {
+  test('a saved name like "for" or "48 11" is ignored, so it can\'t claim every title', () => {
+    const zap: CatalogModel = {
+      id: 1,
+      key: "acme|zap|",
+      brand: "acme",
+      family: "zap",
+      model: "",
+      series: null,
+      displayName: "Acme Zap",
+      status: "provisional",
+      aliases: ["zap", "for", "48 11", "48 11 1865", "for zap 4"],
+      axes: [],
+    };
+    const idx = indexCatalog({ version: 1, models: [zap], mpns: new Map() });
+    const modelOf = (title: string) =>
+      classify({ title, description: null, mpn: null, condition: null }, idx).modelId;
+    expect(modelOf("Garmin quickfit 26mm band for fenix , epix ..")).toBeNull();
+    expect(modelOf("Garmin Fenix 6X Sapphire (Trade for ?)")).toBeNull();
+    expect(modelOf("Size 48 11 jacket")).toBeNull();
+    expect(modelOf("Acme 48-11-1865 battery")).toBe(1);
+    expect(modelOf("Acme Zap battery")).toBe(1);
+    // A saved "for zap 4" is read as "zap 4", so the battery is still an accessory for it.
+    expect(
+      classify({ title: "Battery for Zap 4", description: null, mpn: null, condition: null }, idx)
+        .flags,
+    ).toContain("accessory");
+  });
+});
+
 describe("accessories, by how they're phrased", () => {
   test("an item for a product is an accessory, whatever it is", () => {
     for (const t of [

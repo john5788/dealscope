@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Price and text helpers (reference notes §7, with the review decisions in §13).
 import { describe, expect, test } from "bun:test";
+import { isUsableAlias, trimFiller } from "../src/domain/normalize.ts";
 import {
   forTheSearched,
   isModelTokenMismatch,
@@ -140,5 +141,19 @@ describe("forTheSearched", () => {
     expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 for sale")).toBeNull();
     expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 for parts, fenix 8 47mm")).toBeNull();
     expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 51mm Sapphire")).toBeNull();
+  });
+});
+
+describe("isUsableAlias", () => {
+  test("filler words alone and short number prefixes can't name a product", () => {
+    expect(isUsableAlias(["for"])).toBe(false);
+    expect(isUsableAlias(["for", "the"])).toBe(false);
+    expect(isUsableAlias(["48", "11"])).toBe(false);
+    expect(isUsableAlias(["48", "11", "1865"])).toBe(true);
+    expect(isUsableAlias(["m18"])).toBe(true);
+    expect(isUsableAlias(["for", "m18"])).toBe(true);
+    expect(isUsableAlias(["xc", "6.0"])).toBe(true);
+    expect(trimFiller(["for", "zap", "4", "only"])).toEqual(["zap", "4"]);
+    expect(trimFiller(["for"])).toEqual([]);
   });
 });

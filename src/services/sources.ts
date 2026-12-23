@@ -64,6 +64,14 @@ export function ownerLimits(config: SourceConfigInput): OwnerLimits {
 }
 
 /**
+ * The gap between one source's requests. The marketplaces' pages get the polite default (1.5 s).
+ * eBay is an official API with its own published call limits, so a short gap is enough: a catalog
+ * lookup (a search plus about 100 item details) takes about 25 seconds instead of minutes, using
+ * the same number of calls.
+ */
+const MIN_INTERVAL_MS: Partial<Record<SourceName, number>> = { ebay: 250 };
+
+/**
  * One HTTP client per source, kept for the life of the process so its pacing holds across runs.
  * Pass a function for the source settings to pick up the owner's edits as they happen.
  */
@@ -76,8 +84,10 @@ export function createSourceContexts(
     let http = clients.get(name);
     if (!http) {
       const onRequest = hooks.onRequest;
+      const minIntervalMs = MIN_INTERVAL_MS[name];
       http = createHttpClient({
         source: name,
+        ...(minIntervalMs !== undefined ? { minIntervalMs } : {}),
         ...(onRequest ? { onRequest: () => onRequest(name) } : {}),
       });
       clients.set(name, http);

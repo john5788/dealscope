@@ -2,7 +2,14 @@
 // Classifying a listing against the catalog (design §7.3): its model (or unknown, with the family
 // when that's clear), the axis values it states, a confidence and flags. Deterministic over the
 // stored title and description, so a catalog change can simply re-run it.
-import { findPhrase, isUnitToken, normalizeMpns, titleTokens } from "./normalize.ts";
+import {
+  findPhrase,
+  isUnitToken,
+  isUsableAlias,
+  normalizeMpns,
+  titleTokens,
+  trimFiller,
+} from "./normalize.ts";
 import { FOR_REACH, forWordAt } from "./text.ts";
 
 /** Where an axis value was learned: an eBay item specific, title words, or a price cluster. */
@@ -65,8 +72,10 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
   const familyOwners = new Map<string, Set<string>>();
   for (const m of catalog.models) {
     for (const a of m.aliases) {
-      const tokens = titleTokens(a);
-      if (tokens.length) aliases.push({ modelId: m.id, tokens, length: tokens.join("").length });
+      const tokens = trimFiller(titleTokens(a));
+      // A name like "for" (learned before mining refused them) would match nearly any title.
+      if (tokens.length && isUsableAlias(tokens))
+        aliases.push({ modelId: m.id, tokens, length: tokens.join("").length });
     }
     if (/^[a-z]{3,}$/.test(m.family)) {
       const owners = familyOwners.get(m.family) ?? new Set();

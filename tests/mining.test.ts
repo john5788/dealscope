@@ -159,6 +159,18 @@ describe("small cases", () => {
     aspects: model ? { Brand: "Acme", Model: model, ...extra } : {},
   });
 
+  test("filler words and short number prefixes never become a model's names", () => {
+    const r = mineSample([
+      ...[1, 2, 3, 4].map(() => item("Acme Zap 4 battery", "Zap 4", 100)),
+      ...[1, 2, 3, 4].map(() => item("Acme battery for Zap 4", "For Zap 4", 100)),
+      ...[1, 2, 3].map(() => item("Acme 48 11 battery Zap 4", "48 11", 100)),
+    ]);
+    const aliases = r.models.flatMap((m) => m.aliases);
+    expect(aliases).not.toContain("for");
+    expect(aliases).not.toContain("48 11");
+    expect(aliases).not.toContain("for zap 4");
+  });
+
   test("a model needs at least three listings", () => {
     const r = mineSample([
       item("Acme Zap 3", "Zap 3", 100),

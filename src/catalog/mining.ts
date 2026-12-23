@@ -5,10 +5,13 @@
 // (design §7.7).
 import type { AxisOrigin } from "../domain/classify.ts";
 import {
+  FILLER_WORDS,
   findPhrase,
   isUnitToken,
+  isUsableAlias,
   normalizeMpns,
   titleTokens,
+  trimFiller,
   unitOf,
 } from "../domain/normalize.ts";
 import { clusterAxis, median } from "./clusters.ts";
@@ -69,22 +72,7 @@ const IDENTITY_ASPECTS = new Set([
   "isbn",
   "gtin",
 ]);
-const FUNCTION_WORDS = new Set([
-  "a",
-  "and",
-  "by",
-  "for",
-  "from",
-  "in",
-  "of",
-  "on",
-  "only",
-  "or",
-  "the",
-  "to",
-  "w",
-  "with",
-]);
+const FUNCTION_WORDS = FILLER_WORDS;
 /** Words about condition, which never names a product or a configuration (design §7.6). */
 const CONDITION_WORDS = new Set([
   "broken",
@@ -598,7 +586,13 @@ export function mineSample(
       mostCommon(exact) ?? tokens.map((t) => t.charAt(0).toUpperCase() + t.slice(1)).join(" ");
     const displayName = brandDisplay ? `${brandDisplay} ${shown}` : shown;
 
-    const aliases = [phrase, ...[...aliasOf.keys()].filter((a) => target(a) === phrase).sort()];
+    // Names without filler at their edges ("for zap 4" is "zap 4"); names that can't identify it
+    // in titles ("for", "48 11") are left out.
+    const learned = [...aliasOf.keys()]
+      .filter((a) => target(a) === phrase)
+      .map((a) => key(trimFiller(split(a))))
+      .filter((a) => a !== phrase && isUsableAlias(split(a)));
+    const aliases = [phrase, ...[...new Set(learned)].sort()];
     const axes = axesFor(list, aliases, brandTokens, ctx, opt);
     const itemAxes = (it: Item) => axisValuesOf(it, axes);
     const mpns: MinedModel["mpns"] = [];

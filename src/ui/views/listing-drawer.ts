@@ -195,7 +195,8 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
     {
       type: "button",
       class: "small",
-      onclick: async () => {
+      onclick: async (e: Event) => {
+        const btn = e.currentTarget as HTMLButtonElement;
         const guess = productGuess(v.listing.title);
         const f = await ask({
           title: "Add this product to the catalog",
@@ -217,11 +218,22 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
         if (!f || typeof f.brand !== "string" || typeof f.name !== "string") return;
         const input = { brand: f.brand.trim(), name: f.name.trim() };
         if (!input.brand || !input.name) return;
+        // A lookup samples eBay (a search plus item details): it takes a while, so say so.
+        const label = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "Looking it up…";
+        const working = toast(
+          `Looking up “${input.brand} ${input.name}”. This can take up to a minute.`,
+          { ms: 600_000 },
+        );
         const looked = await ctx.run(
           ctx.call("request_catalog_lookup", {
             phrase: `${input.brand} ${input.name}`,
           }),
         );
+        working.remove();
+        btn.disabled = false;
+        btn.textContent = label;
         if (!looked) return;
         let model: { modelId: number; displayName: string } | null | undefined = await ctx.run(
           ctx.call("find_model", input),

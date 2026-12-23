@@ -175,3 +175,50 @@ export function normalizeMpns(raw: string | null | undefined): string[] {
   }
   return out;
 }
+
+/** Words that never name anything on their own ("for", "the", "with"). */
+export const FILLER_WORDS: ReadonlySet<string> = new Set([
+  "a",
+  "an",
+  "and",
+  "by",
+  "for",
+  "from",
+  "in",
+  "of",
+  "on",
+  "only",
+  "or",
+  "the",
+  "to",
+  "w",
+  "with",
+]);
+
+/**
+ * A learned name without filler at its edges: "for zap 4" is "zap 4". A name starting with "for"
+ * would hide that "Battery for Zap 4" is an accessory: the product's name would begin at "for".
+ */
+export function trimFiller(tokens: readonly string[]): string[] {
+  let a = 0;
+  let b = tokens.length;
+  while (a < b && FILLER_WORDS.has(tokens[a] as string)) a++;
+  while (b > a && FILLER_WORDS.has(tokens[b - 1] as string)) b--;
+  return tokens.slice(a, b);
+}
+
+/** Digits a numbers-only name needs to be a real part number ("48 11 1865"), not a prefix ("48 11"). */
+const PART_NUMBER_DIGITS = 6;
+
+/**
+ * Whether a learned name can identify a product in titles. Not when it's only filler words: eBay
+ * sellers write "For Milwaukee M18" in an item's Model field, and "for" as a name matches every
+ * title that says "for". Nor numbers too short to be a part number.
+ */
+export function isUsableAlias(tokens: readonly string[]): boolean {
+  const meaningful = tokens.filter((t) => !FILLER_WORDS.has(t));
+  if (meaningful.length === 0) return false;
+  if (meaningful.every((t) => /^\d+$/.test(t)))
+    return meaningful.join("").length >= PART_NUMBER_DIGITS;
+  return true;
+}

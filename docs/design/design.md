@@ -648,7 +648,7 @@ There are **no hand-curated product lists**. The catalog is learned from eBay's 
 **What the catalog holds:**
 - **Models.** A canonical key built from normalized brand, family and model, for example `garmin|fenix|8` or `sony|a7r|v`. `UNIQUE(canonical_key)`.
 - **Axes per model** with allowed values: size 43 / 47 / 51; display AMOLED / Solar; lens sapphire / standard; configuration body / kit / bundle.
-- **Aliases** learned from titles ("fenix 8", "fēnix 8", "fenix8", "f8").
+- **Aliases** learned from titles ("fenix 8", "fēnix 8", "fenix8", "f8"). A learned name loses filler words at its edges ("for zap 4" is "zap 4"). A name that's only filler ("for", which eBay sellers put in an item's Model field as "For Milwaukee M18") or a number too short to be a part number ("48 11") is never kept. Classifying ignores such names in an existing catalog too.
 - **Known MPNs** for each model and axis combination, where they exist.
 - **Status:** `provisional` or `established`. Also `merged_into` for merges, and `rejected`.
 
@@ -1308,7 +1308,7 @@ dealscope/
       types.ts  errors.ts   # Source interface, SourceQuery, SourcePage, errors
       registry.ts
       facebook.ts  craigslist.ts  offerup.ts  ebay.ts
-      http.ts               # fetch wrapper: per-source pacing, retries, blocks, request metering
+      http.ts               # fetch wrapper: per-source pacing (1.5 s apart; eBay's API 0.25 s), retries, blocks, request metering
       test-source.ts        # the one-query check behind "test now" and the live tests
     services/
       env.ts                # what services share: db, config, sources, queue, clock
