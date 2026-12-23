@@ -223,19 +223,38 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
 
         const where = looked.method === "ebay" ? "on eBay" : "in the listings it has seen";
         const found = looked.models.slice(0, 6);
+        // Products the lookup found but the owner rejected: say so, and let the owner restore one.
+        const rejected = looked.rejected.slice(0, 3);
+        const names = (ms: readonly { displayName: string }[]) =>
+          ms.map((m) => m.displayName).join(", ");
+        const rejectedNote = rejected.length
+          ? ` It also knows it as ${names(rejected)}, which ${rejected.length === 1 ? "was" : "were"} rejected on the Catalog page${ctx.owner ? ": restore one below to use it" : ""}.`
+          : "";
         const f = await ask({
           title: "Which product is this?",
           message: found.length
-            ? `Dealscope looked up “${phrase}” ${where} and learned ${found.length === 1 ? "a product" : "these products"}, but this listing's title doesn't name ${found.length === 1 ? "it" : "any of them"} the way sellers usually do. Pick the one it is, or add it as a new product.`
-            : `Dealscope looked up “${phrase}” ${where} but couldn't learn a product from it${looked.method === "titles" ? " (it learns from listing titles until eBay is set up, and needs at least 5 that use the name)" : ""}. You can add it as a new product.`,
+            ? `Dealscope looked up “${phrase}” ${where} and learned ${found.length === 1 ? "a product" : "these products"}, but this listing's title doesn't name ${found.length === 1 ? "it" : "any of them"} the way sellers usually do. Pick the one it is, or add it as a new product.${rejectedNote}`
+            : rejected.length
+              ? `Dealscope looked up “${phrase}” ${where}. It knows it as ${names(rejected)}, but ${rejected.length === 1 ? "that was" : "those were"} rejected on the Catalog page${ctx.owner ? ": restore one below to use it" : ""}, or add it as a new product.`
+              : `Dealscope looked up “${phrase}” ${where} but couldn't learn a product from it${looked.method === "titles" ? " (it learns from listing titles until eBay is set up, and needs at least 5 that use the name)" : ""}. You can add it as a new product.`,
           fields: [
             {
               name: "choice",
               label: "This listing is",
               type: "select",
-              value: found[0] ? String(found[0].id) : "new",
+              value: found[0]
+                ? String(found[0].id)
+                : ctx.owner && rejected[0]
+                  ? `restore:${rejected[0].id}`
+                  : "new",
               options: [
                 ...found.map((m) => ({ value: String(m.id), label: m.displayName })),
+                ...(ctx.owner
+                  ? rejected.map((m) => ({
+                      value: `restore:${m.id}`,
+                      label: `${m.displayName} (restore it)`,
+                    }))
+                  : []),
                 { value: "new", label: "A new product…" },
               ],
             },
@@ -271,6 +290,11 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
           const added = await ctx.run(ctx.call("add_model", input));
           if (!added) return;
           model = { id: added.modelId, displayName: added.displayName };
+        } else if (f.choice.startsWith("restore:")) {
+          const back = rejected.find((m) => `restore:${m.id}` === f.choice);
+          if (!back) return;
+          if (!(await ctx.run(ctx.call("restore_model", { modelId: back.id })))) return;
+          model = back;
         } else {
           model = found.find((m) => String(m.id) === f.choice);
         }

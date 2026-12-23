@@ -10,6 +10,24 @@ import { marketPanel } from "./market.ts";
 
 type Model = OpOutput<"search_catalog">["items"][number];
 
+/** Delete a product for good, after asking (owner); true once it's gone. */
+async function deleteProduct(ctx: Ctx, m: { id: number; displayName: string }): Promise<boolean> {
+  if (
+    !(await confirmBox(
+      `Delete ${m.displayName} for good? Its names and variants are forgotten, listings filed under it are re-checked, and claims that listings are it are withdrawn. A later lookup may learn it again. This can't be undone.`,
+      "Delete",
+      true,
+    ))
+  )
+    return false;
+  const r = await ctx.run(ctx.call("delete_model", { modelId: m.id }));
+  if (!r) return false;
+  toast(
+    `Deleted ${r.displayName}. ${r.rechecked} ${r.rechecked === 1 ? "listing" : "listings"} re-checked.`,
+  );
+  return true;
+}
+
 /** A model's status as people read it: provisional models are still being learned. */
 const STATUS_WORDS: Record<Model["status"], { label: string; means: string }> = {
   provisional: {
@@ -183,9 +201,10 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
   }
 
   async function loadOwner() {
-    const [fresh, report] = await Promise.all([
+    const [fresh, report, rejected] = await Promise.all([
       ctx.call("list_new_models", { limit: 50 }),
       ctx.owner ? ctx.call("catalog_report", {}) : Promise.resolve(null),
+      ctx.owner ? ctx.call("list_rejected_models", { limit: 50 }) : Promise.resolve(null),
     ]);
     fill(
       ownerSlot,
@@ -230,7 +249,7 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
                         if (
                           await ctx.run(
                             ctx.call("reject_model", { modelId: m.id }),
-                            "Rejected (undo from Activity).",
+                            "Rejected. Restore it under Rejected below.",
                           )
                         )
                           await loadOwner();
@@ -256,6 +275,18 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
                       },
                     },
                     "Merge…",
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "small",
+                      onclick: async () => {
+                        if (await deleteProduct(ctx, m))
+                          await Promise.all([loadSummary(), loadOwner()]);
+                      },
+                    },
+                    "Delete…",
                   ),
                 ),
             ),
@@ -316,6 +347,85 @@ export function catalogView(ctx: Ctx, lookupPhrase = ""): View {
                 ),
               ),
             ),
+          ),
+        ),
+      rejected &&
+        rejected.total > 0 &&
+        h(
+          "details",
+          { class: "panel" },
+          h("summary", null, `Rejected (${rejected.total})`),
+          h(
+            "p",
+            { class: "muted small" },
+            "Products you rejected. Listings aren't sorted into them, and lookups don't learn them again. Restore one to use it again.",
+          ),
+          h(
+            "ul",
+            { class: "model-list" },
+            rejected.items.map((m) =>
+              h(
+                "li",
+                null,
+                h("span", null, m.displayName),
+                h("span", { class: "muted small" }, ` · ${m.key}`),
+                h(
+                  "span",
+                  { class: "toolbar inline" },
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "small",
+                      onclick: async () => {
+                        if (
+                          await ctx.run(
+                            ctx.call("restore_model", { modelId: m.id }),
+                            `Restored ${m.displayName}.`,
+                          )
+                        )
+                          await Promise.all([loadSummary(), loadOwner()]);
+                      },
+                    },
+                    "Restore",
+                  ),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      class: "small",
+                      onclick: async () => {
+                        if (await deleteProduct(ctx, m)) await loadOwner();
+                      },
+                    },
+                    "Delete…",
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ctx.owner &&
+        h(
+          "p",
+          { class: "muted small recheck" },
+          "Listings sorted under the wrong product? ",
+          h(
+            "button",
+            {
+              type: "button",
+              class: "small",
+              onclick: async (e: Event) => {
+                const btn = e.currentTarget as HTMLButtonElement;
+                btn.disabled = true;
+                const r = await ctx.run(ctx.call("recheck_listings", {}));
+                btn.disabled = false;
+                if (!r) return;
+                toast(`Re-checked ${r.rechecked} listings against the catalog.`);
+                await loadOwner();
+              },
+            },
+            "Re-check all listings",
           ),
         ),
     );
@@ -464,7 +574,7 @@ export function modelView(ctx: Ctx, modelId: number): View {
                     if (
                       await ctx.run(
                         ctx.call("reject_model", { modelId }),
-                        "Rejected (undo from Activity).",
+                        "Rejected. Restore it from the Catalog page's Rejected list.",
                       )
                     )
                       await load();
@@ -472,6 +582,18 @@ export function modelView(ctx: Ctx, modelId: number): View {
                 },
                 "Reject",
               ),
+            h(
+              "button",
+              {
+                type: "button",
+                class: "danger",
+                onclick: async () => {
+                  if (await deleteProduct(ctx, { id: modelId, displayName: m.displayName }))
+                    ctx.go("#/catalog");
+                },
+              },
+              "Delete…",
+            ),
           ),
       ),
       h(

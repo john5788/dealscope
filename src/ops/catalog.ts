@@ -5,12 +5,16 @@ import { z } from "zod";
 import { addModelByHand, findModelByName, lookupCatalog } from "../services/catalog.ts";
 import {
   catalogReport,
+  deleteModel,
+  listRejectedModels,
   type MergeRecord,
   mergeModels,
   modelDetails,
   listNewModels as newModels,
+  recheckAllListings,
   rejectModel,
   restoreModel,
+  restoreRejected,
   searchCatalog,
   splitModel,
   undoMerge,
@@ -79,6 +83,8 @@ export const requestLookup = op({
     reclassified: z.number(),
     /** Every product the sample named, new or already known, most listings first. */
     models: z.array(z.object({ id: z.number(), displayName: z.string() })),
+    /** Products the sample named that the owner rejected: restore_model brings one back. */
+    rejected: z.array(z.object({ id: z.number(), displayName: z.string() })),
   }),
   rest: { method: "POST", path: "/api/catalog/lookup" },
   mcp: { tool: "catalog", action: "lookup" },
@@ -104,6 +110,7 @@ export const requestLookup = op({
       established: r.established.map(String),
       reclassified: r.reclassified,
       models: r.models,
+      rejected: r.rejected,
     };
   },
 });
@@ -181,6 +188,84 @@ export const rejectModelOp = op({
     const previous = rejectModel(ctx.env.db, ctx.caller.userId, i.modelId, ctx.at);
     ctx.log({ target: `model:${i.modelId}`, before: { modelId: i.modelId, status: previous } });
     return { modelId: i.modelId, previous };
+  },
+});
+
+export const listRejectedModelsOp = op({
+  name: "list_rejected_models",
+  summary: "Products the owner rejected, latest first (owner)",
+  description:
+    "A rejected product isn't used to sort listings, and lookups don't learn it again. restore_model brings one back.",
+  input: z.object({ ...ListOpts }).strict(),
+  output: listOf(ModelOut),
+  rest: { method: "GET", path: "/api/catalog/rejected" },
+  mcp: { tool: "admin", action: "list_rejected_models" },
+  permission: "owner",
+  writes: false,
+  handler: (ctx, i) => page(listRejectedModels(ctx.env.db), i, 50),
+});
+
+export const restoreModelOp = op({
+  name: "restore_model",
+  summary: "Bring back a rejected product (owner); listings are re-sorted",
+  input: z.object({ modelId: Id }).strict(),
+  output: z.object({ modelId: z.number() }),
+  rest: { method: "POST", path: "/api/catalog/models/:modelId/restore" },
+  mcp: { tool: "admin", action: "restore_model" },
+  permission: "owner",
+  writes: true,
+  undo: (ctx, e) => {
+    const { modelId } = e.after as { modelId: number };
+    rejectModel(ctx.env.db, ctx.caller.userId, modelId, ctx.at);
+  },
+  handler(ctx, i) {
+    restoreRejected(ctx.env.db, ctx.caller.userId, i.modelId, ctx.at);
+    ctx.log({ target: `model:${i.modelId}`, after: { modelId: i.modelId } });
+    return { modelId: i.modelId };
+  },
+});
+
+export const deleteModelOp = op({
+  name: "delete_model",
+  summary: "Delete a product for good (owner); a later lookup may learn it again",
+  description:
+    "Unlike reject_model, nothing remembers it. Its names, variants and part numbers go with it, claims that listings are it are withdrawn, and its listings are re-checked. Refused while wants or price notes use it. Can't be undone.",
+  input: z.object({ modelId: Id }).strict(),
+  output: z.object({
+    deleted: z.array(z.number()),
+    displayName: z.string(),
+    rechecked: z.number(),
+    claimsWithdrawn: z.number(),
+  }),
+  rest: { method: "DELETE", path: "/api/catalog/models/:modelId" },
+  mcp: { tool: "admin", action: "delete_model" },
+  permission: "owner",
+  writes: true,
+  undo: "never",
+  handler(ctx, i) {
+    const r = deleteModel(ctx.env.db, ctx.caller.userId, i.modelId, ctx.at);
+    ctx.log({ target: `model:${i.modelId}`, after: r });
+    return r;
+  },
+});
+
+export const recheckListingsOp = op({
+  name: "recheck_listings",
+  summary: "Re-check every listing against the catalog as it is now (owner)",
+  description:
+    "Listings are normally re-checked only as the catalog changes. Use this after the matching rules change, or when listings look sorted under the wrong product.",
+  input: z.object({}).strict(),
+  output: z.object({ rechecked: z.number() }),
+  rest: { method: "POST", path: "/api/catalog/recheck" },
+  mcp: { tool: "admin", action: "recheck_listings" },
+  permission: "owner",
+  // Re-checking only brings classifications up to date; there's nothing to put back.
+  writes: true,
+  undo: "never",
+  handler(ctx) {
+    const rechecked = recheckAllListings(ctx.env.db, ctx.caller.userId, ctx.at);
+    ctx.log({ target: "catalog", after: { rechecked } });
+    return { rechecked };
   },
 });
 
@@ -295,6 +380,10 @@ export const CATALOG_OPS = [
   requestLookup,
   findModelOp,
   addModelOp,
+  listRejectedModelsOp,
+  restoreModelOp,
+  deleteModelOp,
+  recheckListingsOp,
   listNewModelsOp,
   rejectModelOp,
   mergeModelsOp,

@@ -6,6 +6,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createApp } from "../../src/app.ts";
 import { OPS } from "../../src/ops/registry.ts";
+import { addModelByHand } from "../../src/services/catalog.ts";
+import { rejectModel } from "../../src/services/catalog-admin.ts";
 import { ebay } from "../../src/sources/ebay.ts";
 import { must, text, until, useDom } from "../helpers/dom.ts";
 import { fakeSource, item, page } from "../helpers/fake-source.ts";
@@ -264,6 +266,46 @@ describe("the catalog page", () => {
     // Nothing learned yet and nothing to sort out: no lists to explain.
     expect(text(view)).not.toContain("Recently learned");
     expect(text(view)).not.toContain("Possible mix-ups");
+  });
+
+  test("rejected products are listed for the owner; Restore brings one back", async () => {
+    await boot((w) => {
+      const at = "2026-12-01T00:00:00.000Z";
+      const m = addModelByHand(w.db, { brand: "Milwaukee", name: "M18" }, at);
+      rejectModel(w.db, w.owner.userId, m.modelId, at);
+    });
+    location.hash = "#/catalog";
+    await until(() => text(document.querySelector(".view-slot h1")) === "Catalog");
+    const view = must(document.querySelector<HTMLElement>(".view-slot .view"));
+    await until(() => text(view).includes("Rejected (1)"));
+    expect(text(view)).toContain("No products yet");
+    must(button(view, "Restore")).click();
+    await until(() => text(view).includes("Dealscope knows 1 product"));
+    expect(text(view)).not.toContain("Rejected (");
+    must(button(view, "Re-check all listings")).click();
+    await until(() => text(document.querySelector(".toasts")).includes("Re-checked"));
+  });
+
+  test("a product can be deleted for good, after confirming", async () => {
+    const { w } = await boot((w) => {
+      const at = "2026-12-01T00:00:00.000Z";
+      const m = addModelByHand(w.db, { brand: "Milwaukee", name: "M18" }, at);
+      rejectModel(w.db, w.owner.userId, m.modelId, at);
+    });
+    location.hash = "#/catalog";
+    await until(() => text(document.querySelector(".view-slot h1")) === "Catalog");
+    const view = must(document.querySelector<HTMLElement>(".view-slot .view"));
+    await until(() => text(view).includes("Rejected (1)"));
+    must(button(view, "Delete…")).click();
+    const confirm = await until(() =>
+      [...document.querySelectorAll<HTMLButtonElement>(".modal button")].find(
+        (b) => text(b) === "Delete",
+      ),
+    );
+    expect(text(document.querySelector(".modal"))).toContain("can't be undone");
+    confirm.click();
+    await until(() => !text(view).includes("Rejected ("));
+    expect(w.db.query("SELECT COUNT(*) AS n FROM catalog_models").get()).toEqual({ n: 0 });
   });
 
   test("a lookup link from a search fills the box and offers the lookup at once", async () => {

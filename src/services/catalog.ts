@@ -114,6 +114,8 @@ export interface LookupResult extends ApplyResult {
   reclassified: number;
   /** Every live product the sample named, new or already known, most listings first. */
   models: { id: number; displayName: string }[];
+  /** Products the sample named that the owner rejected: a lookup doesn't bring them back. */
+  rejected: { id: number; displayName: string }[];
 }
 
 /** Mine a phrase now (request_catalog_lookup), then reclassify what the change affects. */
@@ -145,14 +147,27 @@ export async function lookupCatalog(deps: CatalogDeps, phrase: string): Promise<
     ? deps.db.transaction(() => reclassifyStale(deps.db, at()))()
     : [];
   const models: LookupResult["models"] = [];
+  const rejected: LookupResult["rejected"] = [];
   for (const m of [...result.models].sort((a, b) => b.support - a.support)) {
     const row = getModelByKey(deps.db, m.key);
+    if (row?.status === "rejected" && row.mergedInto === null) {
+      rejected.push({ id: row.id, displayName: row.displayName });
+      continue;
+    }
     const id = row ? resolveModelId(deps.db, row.id) : null;
     const live = id === null ? null : getModel(deps.db, id);
     if (live && !models.some((x) => x.id === live.id))
       models.push({ id: live.id, displayName: live.displayName });
   }
-  return { ...applied, query, method, sampled, reclassified: reclassified.length, models };
+  return {
+    ...applied,
+    query,
+    method,
+    sampled,
+    reclassified: reclassified.length,
+    models,
+    rejected,
+  };
 }
 
 function localTitlesContaining(db: Database, query: string): string[] {

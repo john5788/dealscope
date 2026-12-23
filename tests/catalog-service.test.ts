@@ -27,15 +27,21 @@ import {
 import {
   CatalogError,
   catalogReport,
+  deleteModel,
   listNewModels,
+  listRejectedModels,
   mergeModels,
+  recheckAllListings,
   rejectModel,
   restoreModel,
+  restoreRejected,
   searchCatalog,
   splitModel,
   undoMerge,
 } from "../src/services/catalog-admin.ts";
+import { addClaim } from "../src/services/claims.ts";
 import { classifyListings } from "../src/services/classification.ts";
+import { addModelNote } from "../src/services/market.ts";
 import { createWant } from "../src/services/wants.ts";
 import { ebay } from "../src/sources/ebay.ts";
 import { garminSample, sonySample } from "./fixtures/catalog/samples.ts";
@@ -268,6 +274,80 @@ describe("adding a model by hand", () => {
       "garmin|fenix|8 pro",
     );
     expect(findModelByName(db, { brand: "Garmin", name: "Fenix 12" })).toBeNull();
+  });
+});
+
+describe("rejected products", () => {
+  test("listed for the owner, restorable, and reported by a lookup instead of learned again", async () => {
+    const { db, owner } = testDb();
+    mineInto(db);
+    const ids = [1, 2, 3, 4, 5].map(() => listing(db, "Garmin Fenix 9 Pro 2 47mm"));
+    await lookupCatalog({ db, ebay: null, now: () => new Date(T1) }, "fenix 9 pro 2");
+    const id = getModelByKey(db, "garmin|fenix|9 pro 2")?.id ?? 0;
+    rejectModel(db, owner, id, T1);
+    expect(listRejectedModels(db).map((m) => m.id)).toEqual([id]);
+    expect(modelKey(db, ids[0] as number)).not.toBe("garmin|fenix|9 pro 2");
+    // A lookup that finds it again says it's rejected, and doesn't bring it back.
+    const again = await lookupCatalog({ db, ebay: null, now: () => new Date(T2) }, "fenix 9 pro 2");
+    expect(again.models).toEqual([]);
+    expect(again.rejected.map((m) => m.id)).toEqual([id]);
+    restoreRejected(db, owner, id, T2);
+    expect(getModelByKey(db, "garmin|fenix|9 pro 2")?.status).toBe("provisional");
+    expect(listRejectedModels(db)).toEqual([]);
+    expect(modelKey(db, ids[0] as number)).toBe("garmin|fenix|9 pro 2");
+    expect(() => restoreRejected(db, owner, id, T2)).toThrow(CatalogError);
+  });
+
+  test("re-checking every listing is the owner's, and counts what it re-checked", () => {
+    const { db, owner, friend } = testDb();
+    mineInto(db);
+    listing(db, "Garmin Fenix 8 51mm");
+    listing(db, "Sony a7 III body");
+    expect(recheckAllListings(db, owner, T1)).toBe(2);
+    expect(() => recheckAllListings(db, friend, T1)).toThrow(CatalogError);
+  });
+});
+
+describe("deleting a product", () => {
+  test("it's gone with its names, merged duplicates and claims; its listings are re-checked", () => {
+    const { db, owner, friend } = testDb();
+    mineInto(db);
+    const f9 = getModelByKey(db, "garmin|fenix|9 pro")?.id ?? 0;
+    const dup = addModelByHand(db, { brand: "Garmin", name: "Fenix 9 Pro X1" }, T0).modelId;
+    mergeModels(db, owner, dup, f9, T0);
+    const l = listing(db, "Garmin Fenix 9 Pro 47mm");
+    const other = listing(db, "Garmin smartwatch");
+    classifyListings(db, [l, other], T0);
+    addClaim(db, friend, { listingId: other, attr: "model", value: String(f9), by: "user" }, T0);
+    expect(modelKey(db, l)).toBe("garmin|fenix|9 pro");
+
+    const r = deleteModel(db, owner, f9, T1);
+    expect(r.deleted.sort()).toEqual([f9, dup].sort());
+    expect(getModelByKey(db, "garmin|fenix|9 pro")).toBeNull();
+    expect(aliasesOf(db, f9)).toEqual([]);
+    expect(modelKey(db, l)).not.toBe("garmin|fenix|9 pro");
+    expect(
+      db
+        .query("SELECT COUNT(*) AS n FROM claims WHERE withdrawn_at IS NULL AND attr = 'model'")
+        .get(),
+    ).toEqual({ n: 0 });
+    expect(r.claimsWithdrawn).toBe(1);
+    // Nothing remembers it: mining the same sample learns it again.
+    mineInto(db, garminSample(), T2);
+    expect(getModelByKey(db, "garmin|fenix|9 pro")?.status).toBe("provisional");
+  });
+
+  test("refused while a want or a price note uses it, and only for the owner", () => {
+    const { db, owner, friend } = testDb();
+    mineInto(db);
+    const f8 = getModelByKey(db, "garmin|fenix|8")?.id ?? 0;
+    const f9 = getModelByKey(db, "garmin|fenix|9 pro")?.id ?? 0;
+    createWant(db, owner, { modelId: f8, createdBy: "user" }, T0);
+    expect(() => deleteModel(db, owner, f8, T1)).toThrow(/used by 1 want/);
+    addModelNote(db, owner, { modelId: f9, kind: "issue", body: "Straps crack" }, T0);
+    expect(() => deleteModel(db, owner, f9, T1)).toThrow(/used by 1 price note/);
+    expect(() => deleteModel(db, friend, f8, T1)).toThrow(CatalogError);
+    expect(getModelByKey(db, "garmin|fenix|8")).not.toBeNull();
   });
 });
 

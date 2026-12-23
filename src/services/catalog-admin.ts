@@ -104,6 +104,120 @@ export function rejectModel(
   return m.status;
 }
 
+/**
+ * Rejected products, latest first (not merged-away ones). They stay out of classification and
+ * aren't learned again by lookups, so the owner needs to see them to bring one back.
+ */
+export function listRejectedModels(db: Database): ModelRow[] {
+  return listModels(db, { status: "rejected" })
+    .filter((m) => m.mergedInto === null)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.id - a.id);
+}
+
+/** Restore a rejected product (restore_model): it's "Still learning" again, and listings re-sorted. */
+export function restoreRejected(db: Database, userId: number, modelId: number, at: string): void {
+  requireOwner(db, userId);
+  const m = getModel(db, modelId);
+  if (!m || m.mergedInto !== null || m.status !== "rejected")
+    throw new CatalogError(`Model ${modelId} isn't a rejected catalog model.`);
+  restoreModel(db, userId, modelId, "provisional", at);
+}
+
+export interface DeletedModel {
+  /** The product and any products merged into it, all gone. */
+  deleted: number[];
+  displayName: string;
+  /** Listings that were filed under it, now re-checked against what's left. */
+  rechecked: number;
+  claimsWithdrawn: number;
+}
+
+/**
+ * Delete a product for good (delete_model): unlike a reject, nothing remembers it, so a later
+ * lookup may learn it again. Its names, variants, part numbers and cached prices go with it, and
+ * so do products merged into it. Claims that listings are it are withdrawn, reported sales and
+ * purchases stay but no longer point at a product, and listings filed under it are re-checked.
+ * Refused while wants or price notes use it: those are people's own, and would break.
+ */
+export function deleteModel(
+  db: Database,
+  userId: number,
+  modelId: number,
+  at: string,
+): DeletedModel {
+  requireOwner(db, userId);
+  const m = getModel(db, modelId);
+  if (!m || m.mergedInto !== null)
+    throw new CatalogError(`Model ${modelId} isn't a catalog product.`);
+  const ids = [modelId, ...mergedInto(db, modelId)];
+  const marks = ids.map(() => "?").join(",");
+  const count = (sql: string) => db.query<{ n: number }, number[]>(sql).get(...ids)?.n ?? 0;
+  const wants = count(`SELECT COUNT(*) AS n FROM wants WHERE model_id IN (${marks})`);
+  const notes = count(`SELECT COUNT(*) AS n FROM model_notes WHERE model_id IN (${marks})`);
+  if (wants || notes) {
+    const what = [
+      wants && `${wants} ${wants === 1 ? "want" : "wants"}`,
+      notes && `${notes} price ${notes === 1 ? "note" : "notes"}`,
+    ]
+      .filter(Boolean)
+      .join(" and ");
+    throw new CatalogError(
+      `${m.displayName} is used by ${what}. Delete or change those first, or reject it instead.`,
+    );
+  }
+  return db.transaction((): DeletedModel => {
+    const filed = listingsClassifiedAs(db, ids);
+    const claims = db.run(
+      `UPDATE claims SET withdrawn_at = ?
+       WHERE attr = 'model' AND withdrawn_at IS NULL AND value IN (${marks})`,
+      [at, ...ids.map(String)],
+    ).changes;
+    db.run(`DELETE FROM classifications WHERE model_id IN (${marks})`, ids);
+    db.run(`UPDATE market_observations SET model_id = NULL WHERE model_id IN (${marks})`, ids);
+    db.run(`UPDATE purchases SET model_id = NULL WHERE model_id IN (${marks})`, ids);
+    // Merged-away products first: they point at the one being deleted.
+    for (const id of [...ids].reverse()) db.run("DELETE FROM catalog_models WHERE id = ?", [id]);
+    bumpCatalogVersion(db, at);
+    reclassifyStale(db, at);
+    return {
+      deleted: ids,
+      displayName: m.displayName,
+      rechecked: filed.length,
+      claimsWithdrawn: claims,
+    };
+  })();
+}
+
+/** Products merged into this one, directly or through others. */
+function mergedInto(db: Database, id: number): number[] {
+  const out: number[] = [];
+  let frontier = [id];
+  while (frontier.length) {
+    const next = db
+      .query<{ id: number }, number[]>(
+        `SELECT id FROM catalog_models WHERE merged_into IN (${frontier.map(() => "?").join(",")})`,
+      )
+      .all(...frontier)
+      .map((r) => r.id)
+      .filter((x) => !out.includes(x) && x !== id);
+    out.push(...next);
+    frontier = next;
+  }
+  return out;
+}
+
+/**
+ * Re-check every listing against the catalog as it is now (recheck_listings): normally only
+ * listings classified against an older catalog are re-checked, as catalog changes happen.
+ */
+export function recheckAllListings(db: Database, userId: number, at: string): number {
+  requireOwner(db, userId);
+  return db.transaction(() => {
+    bumpCatalogVersion(db, at);
+    return reclassifyStale(db, at).length;
+  })();
+}
+
 export function restoreModel(
   db: Database,
   userId: number,

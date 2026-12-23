@@ -679,6 +679,15 @@ There are **no hand-curated product lists**. The catalog is learned from eBay's 
 - **What it starts as:** provisional, with its name as its only alias and no axes.
 - **No sample is recorded,** so background lookups for it aren't held off.
 - **Corrections:** like a lookup, it's logged as activity and not undoable. The owner rejects or merges a wrong one, and a rejected model can't be added again.
+- **Rejected products stay visible to the owner:** a "Rejected" list on the Catalog page with **Restore**. A lookup that finds a rejected product doesn't learn it again; it reports it (`rejected` in `request_catalog_lookup`'s result), and the listing button's dialog says so, offering the owner to restore it.
+- **Delete** (owner) forgets a product for good, unlike Reject: nothing remembers it, so a later lookup may learn it again.
+  - **What goes with it:** its names, variants, part numbers and cached prices, and products merged into it.
+  - **Claims:** claims that listings are it are withdrawn.
+  - **Kept:** reported sales and purchases, no longer tied to a product.
+  - **Listings** filed under it are re-checked.
+  - **Refused** while wants or price notes use it: those are people's own and would break.
+  - **No undo,** so it asks for confirmation first.
+- **"Re-check all listings"** (owner) re-sorts every listing against the catalog as it is now. Normally only listings classified against an older catalog are re-checked, as the catalog changes.
 - **The listing button** ("Add this product to the catalog", on a listing Dealscope doesn't recognise):
   1. It looks the product up straight away, from the listing's own title. It asks nothing first.
   2. The lookup re-checks every listing. If Dealscope now recognises this one, it says so and that's all.
@@ -1014,7 +1023,7 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 | Listings | `get_listing` (history, checks, notes, marks, classification with claims and disputes, condition signals, feedback including friend warnings, want matches, comparable range), `get_listing_details` (fetches if stale), `mark_listing`, `hide_listing` / `unhide_listing`, `mark_wrong_product` / `unmark_wrong_product` (per search, §7.5), `add_note`, `delete_note` |
 | Feedback and claims | `give_feedback` (👍/👎 plus reasons), `clear_feedback`, `add_claim` (model or axis value, with evidence), `withdraw_claim`, `resolve_attribute` (owner) |
 | Market knowledge | `add_market_observations` (one or many), `list_market_observations`, `update_market_observation`, `delete_market_observation`, `add_model_note`, `list_model_notes`, `update_model_note`, `retire_model_note`, `record_purchase` ("Bought it"), `list_purchases` |
-| Catalog and comps | `search_catalog`, `get_model` (axes, values, aliases, MPNs, status), `request_catalog_lookup` (mine a phrase now), `find_model` (exact, by brand and name), `add_model` (by hand, when a lookup learned nothing), `list_new_models`, `reject_model` (owner), `merge_models` (owner), `split_model` (owner), `catalog_report` (owner), `get_comparables` (for a listing, want, or model plus constraints: sources, estimated sale price, bounds, suggested offer) |
+| Catalog and comps | `search_catalog`, `get_model` (axes, values, aliases, MPNs, status), `request_catalog_lookup` (mine a phrase now), `find_model` (exact, by brand and name), `add_model` (by hand, when a lookup learned nothing), `list_new_models`, `reject_model` (owner), `list_rejected_models` / `restore_model` (owner: rejected products stay listed on the Catalog page, with Restore), `delete_model` (owner: forget a product for good; refused while wants or price notes use it), `recheck_listings` (owner: re-check every listing against the catalog now), `merge_models` (owner), `split_model` (owner), `catalog_report` (owner), `get_comparables` (for a listing, want, or model plus constraints: sources, estimated sale price, bounds, suggested offer) |
 | Agent | `find_deals` (MCP), `get_listing_photos` (MCP, through `get_listing` with `includePhotos`; returns image content). Claude's judgments use `give_feedback` and `add_claim`. |
 | Comparisons | `list_comparisons`, `create_comparison`, `update_comparison` (add or remove items, notes, rename), `delete_comparison` |
 | Changes | `whats_changed` (since a cursor; returns the new cursor) |
