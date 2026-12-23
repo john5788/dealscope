@@ -2,7 +2,12 @@
 // Ranking (design §11, §16): one test per adjustment, the reasons text, and the scenarios worth
 // keeping from the old scorer (reference notes §7.8).
 import { describe, expect, test } from "bun:test";
-import { RANKING_WEIGHTS, type RankInput, rank } from "../src/domain/ranking.ts";
+import {
+  auctionPriceWeight,
+  RANKING_WEIGHTS,
+  type RankInput,
+  rank,
+} from "../src/domain/ranking.ts";
 
 const base = (over: Partial<RankInput> = {}): RankInput => ({
   query: "garmin fenix 8",
@@ -22,7 +27,7 @@ const base = (over: Partial<RankInput> = {}): RankInput => ({
   friends: {},
   want: null,
   wrongHere: false,
-  auction: false,
+  auction: null,
   rules: [],
   scam: [],
   retail: null,
@@ -141,17 +146,52 @@ describe("adjustments", () => {
     });
   }
 
-  test("an auction's current bid says nothing about the deal yet", () => {
-    const cheapBid = rank(base({ auction: true, price: 120, firstPrice: 300 }));
+  test("far from its end, an auction's bid says nothing about the deal", () => {
+    const far = { hoursLeft: 96 };
+    const cheapBid = rank(base({ auction: far, price: 120, firstPrice: 300 }));
     const neutral = rank(base({ price: 520 }));
-    expect(cheapBid.reasons).toContain("an auction: the current bid isn't what it'll sell for");
+    expect(cheapBid.reasons).toContain(
+      "an auction ending in 96h: the bid counts once it's under 24h",
+    );
     // The price counts as neutral: a low bid is no great deal, and bids rising aren't drops.
     expect(cheapBid.base).toBe(neutral.base);
     expect(cheapBid.reasons.some((r) => r.startsWith("↓"))).toBe(false);
     const target = rank(
-      base({ auction: true, price: 120, mark: { verdict: null, targetPrice: 300 } }),
+      base({ auction: far, price: 120, mark: { verdict: null, targetPrice: 300 } }),
     );
     expect(target.reasons.some((r) => r.includes("target"))).toBe(false);
+    expect(rank(base({ auction: { hoursLeft: null }, price: 120 })).reasons).toContain(
+      "an auction: the current bid isn't what it'll sell for",
+    );
+  });
+
+  test("over its last 24 hours, an auction's bid counts more and more", () => {
+    expect(auctionPriceWeight(30, 24)).toBe(0);
+    expect(auctionPriceWeight(24, 24)).toBe(0);
+    expect(auctionPriceWeight(12, 24)).toBe(0.5);
+    expect(auctionPriceWeight(0, 24)).toBe(1);
+    expect(auctionPriceWeight(-1, 24)).toBe(1);
+    expect(auctionPriceWeight(null, 24)).toBe(0);
+    const at = (hoursLeft: number) => rank(base({ auction: { hoursLeft }, price: 260 }));
+    const fixed = rank(base({ price: 260 }));
+    // A low bid scores higher the closer the end, reaching a fixed price's score at the end.
+    expect(at(30).base).toBeLessThan(at(12).base);
+    expect(at(12).base).toBeLessThan(at(1).base);
+    expect(at(0).base).toBe(fixed.base);
+    expect(at(6).reasons).toContain("an auction ending in 6h: its bid counts for 75%");
+    expect(at(6).reasons.some((r) => r.includes("under the estimated sale price"))).toBe(true);
+    // A low bid is no sign of a scam.
+    expect(rank(base({ auction: { hoursLeft: 1 }, price: 60, outlier: true })).warnings).toEqual(
+      [],
+    );
+  });
+
+  test("the comparable price is kept, for the auction's note", () => {
+    expect(rank(base({ auction: { hoursLeft: 96 } })).typical).toEqual({
+      price: 520,
+      label: "the estimated sale price",
+    });
+    expect(rank(base({ comparable: null })).typical).toBeUndefined();
   });
 
   test("wrong product for this search: in this search only, and no 👎", () => {
@@ -202,7 +242,7 @@ describe("adjustments", () => {
   });
 
   test("the weight set carries a version", () => {
-    expect(RANKING_WEIGHTS.version).toBe(3);
+    expect(RANKING_WEIGHTS.version).toBe(4);
   });
 });
 

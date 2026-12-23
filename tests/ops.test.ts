@@ -275,6 +275,6 @@ describe("a search, end to end through the operations", () => {
       "get_instance_settings",
       w.owner,
     );
-    expect(settings.rankingWeights).toMatchObject({ thumbsUp: 30, version: 3 });
+    expect(settings.rankingWeights).toMatchObject({ thumbsUp: 30, version: 4 });
   });
 });

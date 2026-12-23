@@ -31,6 +31,8 @@ export interface Filters {
   droppedThisRun: boolean;
   includeHidden: boolean;
   groupByProduct: boolean;
+  /** Only auctions, soonest-ending first. */
+  auctionsOnly: boolean;
   text: string;
   sort: ResultSort;
 }
@@ -45,22 +47,34 @@ export const defaultFilters = (): Filters => ({
   droppedThisRun: false,
   includeHidden: false,
   groupByProduct: false,
+  auctionsOnly: false,
   text: "",
   sort: "score",
 });
 const remembered = new Map<number, Filters>();
 
-/** The free-text filter matches title and location; "dropped this run" is a view of the rows. */
+const isAuction = (i: ResultItem) => !!i.buying?.formats.includes("auction");
+const endsAt = (i: ResultItem) => {
+  const t = i.buying?.endsAt ? Date.parse(i.buying.endsAt) : Number.NaN;
+  return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
+};
+
+/**
+ * Views of the loaded rows: the free-text filter (title and location), "dropped this run", and
+ * "auctions ending soon" (auctions only, soonest-ending first, unknown ends last).
+ */
 export function localFilter(
   items: readonly ResultItem[],
-  f: Pick<Filters, "text" | "droppedThisRun">,
+  f: Pick<Filters, "text" | "droppedThisRun"> & { auctionsOnly?: boolean },
 ) {
   const t = f.text.trim().toLowerCase();
-  return items.filter(
+  const kept = items.filter(
     (i) =>
       (!f.droppedThisRun || i.droppedThisRun) &&
+      (!f.auctionsOnly || isAuction(i)) &&
       (!t || i.title.toLowerCase().includes(t) || (i.location ?? "").toLowerCase().includes(t)),
   );
+  return f.auctionsOnly ? kept.sort((a, b) => endsAt(a) - endsAt(b)) : kept;
 }
 
 export interface Counts {
@@ -68,6 +82,7 @@ export interface Counts {
   droppedThisRun: number;
   hidden: number;
   tooMuch: number;
+  auctions: number;
 }
 
 export function countsOf(items: readonly ResultItem[]): Counts {
@@ -76,6 +91,7 @@ export function countsOf(items: readonly ResultItem[]): Counts {
     droppedThisRun: items.filter((i) => i.droppedThisRun && !i.hidden).length,
     hidden: items.filter((i) => i.hidden).length,
     tooMuch: items.filter((i) => i.tooMuch && !i.targetMet && !i.hidden).length,
+    auctions: items.filter((i) => isAuction(i) && !i.hidden).length,
   };
 }
 
@@ -114,6 +130,11 @@ export function filterToggles(f: Filters, counts: Counts, onChange: () => void):
       counts.droppedThisRun > 0 || f.droppedThisRun,
     ),
     toggle("includeHidden", `Show hidden (${counts.hidden})`, counts.hidden > 0 || f.includeHidden),
+    toggle(
+      "auctionsOnly",
+      `Auctions ending soon (${counts.auctions})`,
+      counts.auctions > 0 || f.auctionsOnly,
+    ),
     toggle("groupByProduct", "Group by model"),
   );
 }
@@ -283,7 +304,7 @@ export function searchView(ctx: Ctx, searchId: number): View {
         includeHidden: true,
         includeGone: true,
         limit: 500,
-        fields: ["new", "droppedThisRun", "hidden", "tooMuch", "targetMet"],
+        fields: ["new", "droppedThisRun", "hidden", "tooMuch", "targetMet", "buying"],
       }),
       ctx.call("get_results", {
         searchId,

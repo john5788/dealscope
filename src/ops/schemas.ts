@@ -134,6 +134,7 @@ export const ResultItemOut = z.object({
       endsAt: z.string().nullable(),
     })
     .nullable(),
+  typical: z.object({ price: z.number(), label: z.string() }).nullable(),
   level: z.string().nullable(),
   modelId: z.number().nullable(),
   model: z.string().nullable(),

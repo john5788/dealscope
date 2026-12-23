@@ -54,12 +54,15 @@ export function scoreListings(
       ];
     }),
   );
-  const auction = new Set(
-    listingIds.filter((id) => {
-      const l = listings.get(id);
-      return !!l && isAuctionOnly(buyingOf(l.source, raws.get(id)));
-    }),
-  );
+  // Auction-only listings, with the hours left until each ends (null when unknown).
+  const auction = new Map<number, number | null>();
+  for (const id of listingIds) {
+    const l = listings.get(id);
+    const b = l ? buyingOf(l.source, raws.get(id)) : null;
+    if (!isAuctionOnly(b)) continue;
+    const end = b?.endsAt ? Date.parse(b.endsAt) : Number.NaN;
+    auction.set(id, Number.isNaN(end) ? null : (end - Date.parse(ctx.now)) / 3_600_000);
+  }
   // Accessories and auctions' current bids would skew what the others are compared with.
   const peerPrices = listingIds
     .filter((id) => !views.get(id)?.flags.includes("accessory") && !auction.has(id))
@@ -146,7 +149,7 @@ export function scoreListings(
           friends: friendWarnings(factual.get(id) ?? [], userId),
           want: ctx.wantLevels?.get(id) ?? null,
           wrongHere: ctx.wrongHere?.has(id) ?? false,
-          auction: auction.has(id),
+          auction: auction.has(id) ? { hoursLeft: auction.get(id) ?? null } : null,
           rules,
           scam: scamWarnings({ title: l.title, price, source: l.source }, notes),
           retail: comps?.bounds.retail ?? null,

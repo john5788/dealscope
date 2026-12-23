@@ -57,8 +57,9 @@ describe("auctions among a search's results", () => {
       now: NOW,
     });
     for (const l of local) expect(withIt.get(l)?.value).toBe(without.get(l)?.value);
+    // It ends in exactly 24 hours: its bid doesn't count yet.
     expect(withIt.get(auction)?.reasons).toContain(
-      "an auction: the current bid isn't what it'll sell for",
+      "an auction ending in 24h: the bid counts once it's under 24h",
     );
     // $60 against ~$520 would otherwise be the top "deal".
     expect(withIt.get(auction)?.value ?? 0).toBeLessThan(withIt.get(id("c1"))?.value ?? 0);

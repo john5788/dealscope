@@ -798,9 +798,10 @@ They come from titles and descriptions (rules), from Claude's reading of details
 - **What this means in Dealscope:**
   - **eBay listings and asking prices** are cached at most 6 hours, purged when the listing ends, and never kept as long-term price history.
   - **Mixed into the results.** The owner read §8.1(b) and decided in December 2026 that an invite-only, signed-in instance isn't a "Public Display", so eBay rows sit in the same table as other sources. Each is labelled with its source and how it's sold.
-    - **Auction:** its bid count and time left.
+    - **Auction:** its bid count and time left, and "usually ~$X" when the model's comparable price is known.
     - **Buy It Now** and **Best Offer** as badges.
-    - **An auction-only listing's price** is its current bid. It's labelled "current bid", scores as neutral on price, and gets no price drops, targets or near-retail adjustment (§11). It's also left out of the other results' price baseline.
+    - **An auction-only listing's price** is its current bid. It's labelled "current bid", and its bid counts toward the score only over its last 24 hours (§11). It's left out of the other results' price baseline.
+    - **"Auctions ending soon (N)"** among a search's filters shows only auctions, soonest-ending first.
     - **Revisit** this if an instance is ever opened to the public.
   - **The catalog stores plain product facts only:** model names, axis values, aliases and MPNs. eBay prices and support counts are used **in memory** during mining (for example, to check whether a title word moves price and so belongs to a product's identity) and never persisted. This is the "facts-only" reading, **decided December 2026**.
   - Mining is statistical voting over facts, not model training. Keep it simple and explainable so it stays clearly on the right side of license §9.10.
@@ -1079,7 +1080,11 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 - condition and shipping
 - accessory or model mismatch penalties. A **model mismatch** is a title that's a different model than the query names. The word right before a model number is its product line ("fenix" in "fenix 8"; only words of three or more letters), and a title without it is a different product ("Instinct 2s", "eTrex 20", "Garmin watch" for "fenix 8"). A title also mismatches when it lacks one of the query's model tokens of two or more characters ("4P", "1000XM5"), or gives a lone digit's name another number ("Fenix 5" or "Fenix 7s" for "fenix 8"). A title with the name but no number ("Garmin Fenix") isn't a mismatch, since it may be the right one. Queries without a model number ("garmin watch") never mismatch. The reason says which: "a different product" or "a different model number". "fenix8" reads as "fenix 8"; years and long numbers after the name aren't model numbers. The penalty is −65, and the base is capped at 35, so a cheap older generation sinks below the model searched for. Marketplaces pad results with similar items (Facebook does this a lot), and this is what keeps those down.
 - **outliers:** far below the comparable range is flagged as a possible scam or broken unit, not rewarded as a great deal
-- **auctions:** an eBay listing that's only an auction (no Buy It Now) has its current bid as its price, which says nothing about the deal yet. Its price counts as neutral, with the reason "an auction: the current bid isn't what it'll sell for". Price drops, targets and the near-retail adjustment don't apply, and its bid is left out of the other results' price baseline.
+- **auctions:** an eBay listing that's only an auction (no Buy It Now) has its current bid as its price. Far from its end, that says little about what it'll sell for; near the end it's close.
+  - **The ramp:** the price part of the score is neutral until the last `auctionRampHours` (24 by default, an owner-adjustable weight), then counts more and more, linearly: half at 12 hours left, in full at the end. The reason says how much it counts ("an auction ending in 6h: its bid counts for 75%"). With no known end, it stays neutral.
+  - **What doesn't apply:** price drops, targets, the near-retail adjustment and the outlier warning (a low bid isn't a sign of a scam).
+  - **The baseline:** its bid is left out of the other results' price baseline.
+  - **The usual price:** when the listing's model has a comparable price, the score carries it, and the auction's badge says "usually ~$X".
 
 **Adjustments** (starting values, to be tuned with use):
 

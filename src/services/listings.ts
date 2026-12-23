@@ -70,6 +70,8 @@ export interface ListingView {
   };
   /** eBay only: auction (bids, end), Buy It Now, Best Offer. An auction's price is its bid. */
   buying: Buying | null;
+  /** The comparable price it was judged against, when there was one. */
+  typical: { price: number; label: string } | null;
   availability: {
     gone: boolean;
     checks: { checkedAt: string; result: string; method: string; detail: string | null }[];
@@ -193,6 +195,7 @@ export function getListingView(
       history: priceHistory(db, listingId),
     },
     buying: buyingOf(l.source, rawJsonFor(db, [listingId]).get(listingId)),
+    typical: score?.typical ?? null,
     availability: {
       gone: isGone(listingChecks(db, listingId), observations),
       checks: checkHistory(db, listingId),

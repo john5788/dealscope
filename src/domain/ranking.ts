@@ -14,7 +14,7 @@ import { modelMismatch, titleSimilarity } from "./text.ts";
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
-  version: 3,
+  version: 4,
   relevance: 20,
   relevanceWithoutQuery: 15,
   priceNeutral: 25,
@@ -52,6 +52,11 @@ export const RANKING_WEIGHTS = {
   nearRetail: -20,
   nearRetailShare: 0.95,
   pricedToGo: 5,
+  /**
+   * An auction's bid counts toward its price score over its last this-many hours, rising from not
+   * at all to fully at the end: far out, the bid says little about what it'll sell for.
+   */
+  auctionRampHours: 24,
 } as const;
 
 export type RankingWeights = { [K in keyof typeof RANKING_WEIGHTS]: number };
@@ -87,10 +92,11 @@ export interface RankInput {
   /** You said it's the wrong product for the search being viewed. */
   wrongHere: boolean;
   /**
-   * Only an auction (no Buy It Now): its price is the current bid, not what it will sell for, so
-   * the price counts as neutral, and price drops, targets and retail don't apply.
+   * Only an auction (no Buy It Now): its price is the current bid. Price drops, targets and retail
+   * don't apply, and the bid counts toward the price score only near the end (auctionRampHours).
+   * hoursLeft is null when the end isn't known: the bid then doesn't count.
    */
-  auction: boolean;
+  auction: { hoursLeft: number | null } | null;
   rules: readonly { rule: PreferenceRule; text: string }[];
   /** Warnings from scam-pattern notes. */
   scam: readonly string[];
@@ -104,7 +110,18 @@ export interface Score {
   base: number;
   reasons: string[];
   warnings: string[];
+  /** The comparable price it was judged against, when there was one (shown for auctions). */
+  typical?: { price: number; label: string };
 }
+
+/** How much an auction's bid counts toward its price score: 0 far out, 1 at the end. */
+export function auctionPriceWeight(hoursLeft: number | null, rampHours: number): number {
+  if (hoursLeft === null || rampHours <= 0) return hoursLeft !== null && hoursLeft <= 0 ? 1 : 0;
+  return clamp((rampHours - hoursLeft) / rampHours, 0, 1);
+}
+
+const hoursText = (h: number) =>
+  h < 1 ? `${Math.max(1, Math.round(h * 60))} min` : `${Math.round(h)}h`;
 
 const BAD_STATES = ["damaged", "for_parts", "bad_condition"] as const;
 const money = (n: number) => `$${Math.round(n)}`;
@@ -130,15 +147,20 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     base += w.relevanceWithoutQuery;
   }
 
-  if (input.auction) {
-    base += w.priceNeutral;
-    reasons.push("an auction: the current bid isn't what it'll sell for");
-  } else if (input.price === null) {
-    base += w.noPrice;
-    warnings.push("no price");
+  // The price part: computed as for any listing, then for an auction blended with neutral by how
+  // close it is to ending.
+  let pricePoints = 0;
+  const priceReasons: string[] = [];
+  const priceWarnings: string[] = [];
+  let typical: Score["typical"];
+  if (input.price === null) {
+    pricePoints = w.noPrice;
+    priceWarnings.push("no price");
   } else {
     const total = input.price + (input.shipping ?? 0);
     const what = input.shipping ? `shipped total ${money(total)} is ` : "";
+    if (input.comparable)
+      typical = { price: input.comparable.median, label: input.comparable.label };
     const against = input.comparable
       ? {
           median: input.comparable.median,
@@ -152,24 +174,49 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
             text: null,
           }
         : null;
-    if (input.outlier) {
-      base += w.outlierPrice;
-      warnings.push("far below the comparable range: possible scam or broken unit");
+    // A low bid isn't a sign of a scam or a broken unit.
+    if (input.outlier && !input.auction) {
+      pricePoints = w.outlierPrice;
+      priceWarnings.push("far below the comparable range: possible scam or broken unit");
     } else if (against) {
       const ratio = total / against.median;
-      base += clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);
+      pricePoints = clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);
       if (against.text) {
         const diff = against.median - total;
-        reasons.push(
+        priceReasons.push(
           `${what}${money(Math.abs(diff))} ${diff >= 0 ? "under" : "over"} ${against.text}`,
         );
       } else {
-        reasons.push("compared with the other results: no comparables yet");
+        priceReasons.push("compared with the other results: no comparables yet");
       }
     } else {
-      base += w.priceNeutral;
-      reasons.push("no comparables yet");
+      pricePoints = w.priceNeutral;
+      priceReasons.push("no comparables yet");
     }
+  }
+  if (input.auction) {
+    const share = auctionPriceWeight(input.auction.hoursLeft, w.auctionRampHours);
+    const left = input.auction.hoursLeft;
+    base += w.priceNeutral + share * (pricePoints - w.priceNeutral);
+    if (share === 0) {
+      reasons.push(
+        left === null
+          ? "an auction: the current bid isn't what it'll sell for"
+          : `an auction ending in ${hoursText(left)}: the bid counts once it's under ${w.auctionRampHours}h`,
+      );
+    } else {
+      reasons.push(
+        share >= 1
+          ? "an auction at its end: the bid counts in full"
+          : `an auction ending in ${hoursText(left ?? 0)}: its bid counts for ${Math.round(share * 100)}%`,
+      );
+      reasons.push(...priceReasons);
+      warnings.push(...priceWarnings);
+    }
+  } else {
+    base += pricePoints;
+    reasons.push(...priceReasons);
+    warnings.push(...priceWarnings);
   }
 
   const cond = input.condition ?? "";
@@ -308,5 +355,11 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
   if (input.pricedToGo) add(w.pricedToGo, input.pricedToGo);
   warnings.push(...input.impossible);
 
-  return { value: Math.round(base + adj), base: Math.round(base), reasons, warnings };
+  return {
+    value: Math.round(base + adj),
+    base: Math.round(base),
+    reasons,
+    warnings,
+    ...(typical ? { typical } : {}),
+  };
 }

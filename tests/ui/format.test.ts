@@ -48,6 +48,7 @@ export function row(over: Partial<ResultItem> = {}): ResultItem {
     hidden: false,
     wrongProduct: false,
     buying: null,
+    typical: null,
     level: null,
     modelId: null,
     model: null,
@@ -154,8 +155,36 @@ describe("search view helpers", () => {
       row({ new: true, hidden: true }),
       row({ droppedThisRun: true }),
       row({ tooMuch: true }),
+      row({ buying: { formats: ["auction"], currentBid: 10, bids: 1, endsAt: null } }),
+      row({ buying: { formats: ["buy_it_now"], currentBid: null, bids: null, endsAt: null } }),
     ]);
-    expect(c).toEqual({ new: 1, droppedThisRun: 1, hidden: 1, tooMuch: 1 });
+    expect(c).toEqual({ new: 1, droppedThisRun: 1, hidden: 1, tooMuch: 1, auctions: 1 });
+  });
+
+  test("auctions ending soon: auctions only, soonest first, unknown ends last", () => {
+    const auction = (listingId: number, endsAt: string | null) =>
+      row({ listingId, buying: { formats: ["auction"], currentBid: 10, bids: 1, endsAt } });
+    const rows = [
+      auction(1, "2026-12-27T00:00:00.000Z"),
+      row({ listingId: 2 }),
+      auction(3, null),
+      auction(4, "2026-12-24T00:00:00.000Z"),
+    ];
+    expect(
+      localFilter(rows, { text: "", droppedThisRun: false, auctionsOnly: true }).map(
+        (i) => i.listingId,
+      ),
+    ).toEqual([4, 1, 3]);
+    expect(localFilter(rows, { text: "", droppedThisRun: false })).toHaveLength(4);
+  });
+
+  test("an auction's badge says what the model usually goes for, when known", () => {
+    const b = buyingBadges({
+      buying: { formats: ["auction"], currentBid: 207.5, bids: 15, endsAt: null },
+      typical: { price: 480, label: "the estimated sale price" },
+    });
+    expect(b.map((x) => x.text)).toEqual(["Auction · 15 bids", "usually ~$480"]);
+    expect(b[1]?.title).toContain("the estimated sale price");
   });
 
   test("hide passed starts on; the text filter matches title and location", () => {

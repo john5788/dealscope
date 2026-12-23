@@ -120,8 +120,14 @@ export function isAuctionOnly(i: Pick<ResultItem, "buying">): boolean {
   return f.includes("auction") && !f.includes("buy_it_now");
 }
 
-/** eBay's buying formats as badges: the auction's bids and time left, Buy It Now, Best Offer. */
-export function buyingBadges(i: Pick<ResultItem, "buying">, now = Date.now()): Badge[] {
+/**
+ * eBay's buying formats as badges: the auction's bids and time left (and what the model usually
+ * goes for, when known), Buy It Now, Best Offer.
+ */
+export function buyingBadges(
+  i: { buying: ResultItem["buying"]; typical?: ResultItem["typical"] },
+  now = Date.now(),
+): Badge[] {
   const b = i.buying;
   if (!b) return [];
   const out: Badge[] = [];
@@ -138,6 +144,12 @@ export function buyingBadges(i: Pick<ResultItem, "buying">, now = Date.now()): B
           ? `Current bid ${money(b.currentBid)}: the price will go up until it ends`
           : "An auction: the price will go up until it ends",
     });
+    if (i.typical)
+      out.push({
+        text: `usually ~${money(i.typical.price)}`,
+        kind: "buying",
+        title: `What this model usually goes for: ${i.typical.label}`,
+      });
   }
   if (b.formats.includes("buy_it_now"))
     out.push({ text: "Buy It Now", kind: "buying", title: "Can be bought at the listed price" });

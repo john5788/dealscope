@@ -325,7 +325,24 @@ describe("eBay among the results", () => {
     expect(text(row.querySelector(".badges"))).toContain("Auction · 3 bids");
     expect(text(row.querySelector(".badges"))).toContain("Best Offer");
     expect(text(row.querySelector(".price"))).toContain("current bid");
-    must(row.querySelector<HTMLElement>("td.muted")).click();
+    // "Auctions ending soon" shows only auctions.
+    const toggle = must(
+      [...document.querySelectorAll<HTMLLabelElement>(".filters label")].find((l) =>
+        text(l).startsWith("Auctions ending soon (1)"),
+      ),
+    );
+    must(toggle.querySelector("input")).click();
+    await until(() => rows().length === 1);
+    expect(text(rows()[0]?.querySelector(".title-line a"))).toBe("Garmin Fenix 8 47mm auction");
+    must(
+      [...document.querySelectorAll<HTMLLabelElement>(".filters label")]
+        .find((l) => text(l).startsWith("Auctions ending soon"))
+        ?.querySelector("input"),
+    ).click();
+    await until(() => rows().length > 1);
+    must(
+      must(rowFor("Garmin Fenix 8 47mm auction")).querySelector<HTMLElement>("td.muted"),
+    ).click();
     const drawer = must(document.querySelector<HTMLElement>(".drawer"));
     await until(
       () => !drawer.hidden && text(drawer.querySelector("h2")) === "Garmin Fenix 8 47mm auction",

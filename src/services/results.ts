@@ -67,6 +67,8 @@ export interface ResultItem {
   wrongProduct: boolean;
   /** eBay only: how it can be bought. */
   buying: Buying | null;
+  /** The comparable price it was judged against: an auction's row says "usually ~$X". */
+  typical: { price: number; label: string } | null;
   /** In a want's results: match, likely or mismatch. */
   level: string | null;
   modelId: number | null;
@@ -127,6 +129,7 @@ function base(
           baseScore: s?.base ?? 0,
           reasons: s?.reasons ?? [],
           warnings: s?.warnings ?? [],
+          typical: s?.typical ?? null,
         };
       }),
     };
@@ -157,6 +160,7 @@ function base(
         baseScore: l.baseScore,
         reasons: l.reasons,
         warnings: l.warnings,
+        typical: l.typical,
       })),
     };
   }
@@ -179,6 +183,7 @@ function base(
       baseScore: w.baseScore,
       reasons: w.reasons,
       warnings: w.warnings,
+      typical: w.typical,
     })),
   };
 }

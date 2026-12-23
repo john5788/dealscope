@@ -360,6 +360,8 @@ export interface WantResult extends WantMatch {
   baseScore: number;
   reasons: string[];
   warnings: string[];
+  /** The comparable price it was judged against, when there was one. */
+  typical: { price: number; label: string } | null;
 }
 
 /** How many listings still up match the want at each level (the sidebar shows these). */
@@ -403,6 +405,7 @@ export function wantResults(
         baseScore: s?.base ?? 0,
         reasons: s?.reasons ?? m.reasons,
         warnings: s?.warnings ?? [],
+        typical: s?.typical ?? null,
       };
     })
     .sort(

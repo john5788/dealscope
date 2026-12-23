@@ -44,6 +44,8 @@ export interface SearchResultListing {
   baseScore: number;
   reasons: string[];
   warnings: string[];
+  /** The comparable price it was judged against, when there was one. */
+  typical: { price: number; label: string } | null;
 }
 
 export interface SearchResults {
@@ -114,6 +116,7 @@ export function searchResults(
         baseScore: scores.get(s.listingId)?.base ?? 0,
         reasons: scores.get(s.listingId)?.reasons ?? [],
         warnings: scores.get(s.listingId)?.warnings ?? [],
+        typical: scores.get(s.listingId)?.typical ?? null,
       };
     }),
   };
