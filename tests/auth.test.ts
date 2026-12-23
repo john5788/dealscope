@@ -259,39 +259,52 @@ describe("invites, disabling and resets (design §4.5)", () => {
   });
 });
 
+/**
+ * Each sign-in attempt checks a password with argon2id, which is slow on purpose. This test makes
+ * 24 of them: about 1.5 s on a fast machine, but near the default 5 s on CI's shared runners.
+ */
+const MANY_SIGN_INS = 30_000;
+
 describe("forwarded headers (design §4.2)", () => {
-  test("believed only from the configured proxy", async () => {
-    const w = authWorld({
-      server: { trusted_proxies: ["10.1.1.1"], trusted_hosts: ["127.0.0.1", "deals.example.com"] },
-    });
-    // Exposed, so set up sign-in directly: there's no local mode to do it with.
-    const { setPasswordHash } = await import("../src/db/repo/auth.ts");
-    setPasswordHash(w.db, w.ownerId, await Bun.password.hash("owner password 1"));
-    const via = (ip: string, peer: string, username: string) =>
-      w.req("/auth/signin", {
-        json: { username, password: "wrong" },
-        peer,
-        host: "deals.example.com",
-        headers: { "x-forwarded-for": ip, "x-forwarded-proto": "https" },
+  test(
+    "believed only from the configured proxy",
+    async () => {
+      const w = authWorld({
+        server: {
+          trusted_proxies: ["10.1.1.1"],
+          trusted_hosts: ["127.0.0.1", "deals.example.com"],
+        },
       });
-    // Through the proxy, each client address has its own count (and the name its own).
-    for (let i = 0; i < 12; i++) await via(`203.0.113.${i}`, "10.1.1.1", `name${i}`);
-    // From somewhere else, X-Forwarded-For is ignored: every try counts against that peer.
-    for (let i = 0; i < 10; i++) await via(`198.51.100.${i}`, "192.0.2.50", `other${i}`);
-    const blocked = await w.req("/auth/signin", {
-      json: { username: "someone", password: "x" },
-      peer: "192.0.2.50",
-      headers: { "x-forwarded-for": "198.51.100.200" },
-    });
-    expect(blocked.status).toBe(429);
-    // Secure cookies when the proxy says the client used https.
-    const ok = await w.req("/auth/signin", {
-      json: { username: "owner", password: "owner password 1" },
-      peer: "10.1.1.1",
-      host: "deals.example.com",
-      headers: { "x-forwarded-for": "203.0.113.77", "x-forwarded-proto": "https" },
-    });
-    expect(ok.status).toBe(200);
-    expect(ok.headers.get("set-cookie")).toMatch(/Secure/);
-  });
+      // Exposed, so set up sign-in directly: there's no local mode to do it with.
+      const { setPasswordHash } = await import("../src/db/repo/auth.ts");
+      setPasswordHash(w.db, w.ownerId, await Bun.password.hash("owner password 1"));
+      const via = (ip: string, peer: string, username: string) =>
+        w.req("/auth/signin", {
+          json: { username, password: "wrong" },
+          peer,
+          host: "deals.example.com",
+          headers: { "x-forwarded-for": ip, "x-forwarded-proto": "https" },
+        });
+      // Through the proxy, each client address has its own count (and the name its own).
+      for (let i = 0; i < 12; i++) await via(`203.0.113.${i}`, "10.1.1.1", `name${i}`);
+      // From somewhere else, X-Forwarded-For is ignored: every try counts against that peer.
+      for (let i = 0; i < 10; i++) await via(`198.51.100.${i}`, "192.0.2.50", `other${i}`);
+      const blocked = await w.req("/auth/signin", {
+        json: { username: "someone", password: "x" },
+        peer: "192.0.2.50",
+        headers: { "x-forwarded-for": "198.51.100.200" },
+      });
+      expect(blocked.status).toBe(429);
+      // Secure cookies when the proxy says the client used https.
+      const ok = await w.req("/auth/signin", {
+        json: { username: "owner", password: "owner password 1" },
+        peer: "10.1.1.1",
+        host: "deals.example.com",
+        headers: { "x-forwarded-for": "203.0.113.77", "x-forwarded-proto": "https" },
+      });
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get("set-cookie")).toMatch(/Secure/);
+    },
+    MANY_SIGN_INS,
+  );
 });
