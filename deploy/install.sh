@@ -155,7 +155,9 @@ else
 	mkdir "$tmp/release"
 	tar -xzf "$archive" -C "$tmp/release" || die "can't read $archive"
 	src=$(find "$tmp/release" -mindepth 1 -maxdepth 1 -type d | head -n 1)
-	[ -n "$src" ] && [ -x "$src/dealscope" ] || die "$archive isn't a Dealscope release archive"
+	if [ -z "$src" ] || [ ! -x "$src/dealscope" ]; then
+		die "$archive isn't a Dealscope release archive"
+	fi
 fi
 
 if [ -f "$src/dealscope.service" ]; then
@@ -394,10 +396,11 @@ say "Password: $set_password_cmd"
 say "eBay:     put your keys in $PREFIX/.env, then systemctl restart dealscope"
 if [ "$local_only" = 1 ]; then
 	lan=$(hostname -I 2>/dev/null | awk '{print $1}')
+	[ -n "$lan" ] || lan="<this machine's address>"
 	say ""
 	say "It listens on ${host:-127.0.0.1} only, so other machines can't reach it yet:"
-	say "  - On your own network, over plain http: sh install.sh --listen ${lan:-<this machine's address>}"
-	say "    then open http://${lan:-<this machine's address>}:${port:-8780}"
+	say "  - On your own network, over plain http: sh install.sh --listen $lan"
+	say "    then open http://$lan:${port:-8780}"
 	say "  - From anywhere, and for AI assistants that connect from their maker's servers: put"
 	say "    HTTPS in front of it (Caddyfile.example or apache.conf.example in the repository's"
 	say "    deploy/ folder), then run this again with --proxy and --public-url."
