@@ -248,4 +248,12 @@ describe("scenarios from the old scorer", () => {
     expect(wrong.value).toBeLessThan(right.value);
     expect(wrong.reasons).toContain("a different model number");
   });
+
+  test("a cheap older generation doesn't outrank the model searched for", () => {
+    const q = { query: "garmin fenix 8", peerPrices: [110, 250, 325, 600, 650] };
+    const older = rank(base({ ...q, title: "Garmin Fenix 5", price: 110 }));
+    const right = rank(base({ ...q, title: "Garmin Fenix 8 47mm AMOLED", price: 600 }));
+    expect(older.reasons).toContain("a different model number");
+    expect(older.value).toBeLessThan(right.value);
+  });
 });

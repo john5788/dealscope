@@ -109,8 +109,37 @@ describe("isModelTokenMismatch", () => {
       false,
     );
   });
-  test("short or digit-free tokens don't count as model tokens", () => {
+  test("a title with no number for the model isn't a mismatch: it may be the right one", () => {
     expect(isModelTokenMismatch("garmin fenix 8", "Garmin Fenix")).toBe(false);
+    expect(isModelTokenMismatch("garmin fenix 8", "Garmin smartwatch, like new")).toBe(false);
+  });
+  test("a lone digit conflicts when the title gives the name another number", () => {
+    for (const title of [
+      "Garmin Fenix 5",
+      "Garmin fénix 6 pro solar 51mm",
+      "Garmin Fenix 7s Pro Sapphire Solar, 42mm",
+      "Garmin Fenix 5X Sapphire Edition",
+      "Garmin Fenix 6S Pro Smartwatch",
+      "garmin fenix7",
+    ])
+      expect(isModelTokenMismatch("garmin fenix 8", title)).toBe(true);
+  });
+  test("the right number, however it's written, is not a mismatch", () => {
+    for (const title of [
+      "Garmin Fenix 8 47mm AMOLED",
+      "Garmin fēnix 8 Pro",
+      "GARMIN FENIX8 51MM",
+      "Fenix 8 with Fenix 7 bands",
+    ])
+      expect(isModelTokenMismatch("garmin fenix 8", title)).toBe(false);
+    expect(isModelTokenMismatch("garmin fenix8", "Garmin Fenix 8")).toBe(false);
+    expect(isModelTokenMismatch("garmin fenix8", "Garmin Fenix 7")).toBe(true);
+  });
+  test("years and long numbers after the name aren't model numbers", () => {
+    expect(isModelTokenMismatch("garmin fenix 8", "Garmin Fenix 2024 edition")).toBe(false);
+  });
+  test("a digit with no name before it isn't checked", () => {
+    expect(isModelTokenMismatch("8 garmin", "Garmin Fenix 7")).toBe(false);
   });
   test("tokens split by punctuation still match", () => {
     expect(isModelTokenMismatch("wh-1000xm5", "Sony WH 1000XM5")).toBe(false);

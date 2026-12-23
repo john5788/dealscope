@@ -1044,7 +1044,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 - relevance to the query (title similarity, model-token match)
 - **price against comparables** (§8): the strongest available source for the listing's model, known axes and condition, from local sales down to the estimated sale price. Without any, compare against the other results in the search, and say so.
 - condition and shipping
-- accessory or model mismatch penalties
+- accessory or model mismatch penalties. A **model mismatch** is a title that's a different model than the query names: it lacks one of the query's model tokens of two or more characters ("4P", "1000XM5"), or it gives a lone digit's name another number ("Fenix 5" or "Fenix 7s" for "fenix 8"). A title with no number for that name ("Garmin Fenix") isn't a mismatch, since it may be the right one. "fenix8" reads as "fenix 8"; years and long numbers after the name aren't model numbers. The penalty is −65, and the base is capped at 35, so a cheap older generation sinks below the model searched for. Marketplaces pad results with similar items (Facebook does this a lot), and this is what keeps those down.
 - **outliers:** far below the comparable range is flagged as a possible scam or broken unit, not rewarded as a great deal
 
 **Adjustments** (starting values, to be tuned with use):
@@ -1061,7 +1061,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 | Damaged, for parts or bad condition (your feedback, or a condition signal) | −30 |
 | Your "scam" | −60, plus a warning |
 | Each friend's factual reason | −5, capped at −15, plus a warning ("flagged damaged by 2 people") |
-| Claude's feedback | 👍 +6, 👎 −15, plus its reasons, treated like yours but at half weight |
+| Your assistant's feedback | 👍 +6, 👎 −15, plus its reasons, treated like yours but at half weight |
 | Want: match / likely / mismatch | +10 / +3 / −30 (only in that want's view and in `find_deals`) |
 | Accepted preference rules | as stated in the rule, for example "−25 for 'for parts'" |
 | Matches a scam-pattern note | −40, plus a warning |

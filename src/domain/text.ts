@@ -153,8 +153,38 @@ export function modelTokens(query: string): string[] {
   return tokens(query).filter((t) => t.length >= 2 && /\d/.test(t));
 }
 
-/** True when the title lacks one of the query's model tokens. */
+/** "fenix8" is "fenix 8": a model number written onto a name of three or more letters. */
+function splitNumbered(tok: string): string[] {
+  const m = /^([a-z]{3,})(\d+[a-z]?)$/.exec(tok);
+  return m ? [m[1] as string, m[2] as string] : [tok];
+}
+
+/** A model number following a name: "5", "7s", "5x", "10"; not a year or a long part number. */
+const SHORT_NUMBER = /^\d{1,2}[a-z]?$/;
+
+/**
+ * True when the title is a different model than the query names.
+ *   - A model token of two or more characters ("4p", "1000xm5") must appear in the title.
+ *   - A lone digit ("fenix 8") is a model number only next to its name, so the title conflicts
+ *     when it gives that name another number ("Fenix 5", "Fenix 7s") and never this one. A title
+ *     with no number at all ("Garmin Fenix") isn't a conflict: it may be the right one.
+ */
 export function isModelTokenMismatch(query: string, title: string): boolean {
-  const tTokens = new Set(tokens(title));
-  return modelTokens(query).some((t) => !tTokens.has(t));
+  const t = tokens(title).flatMap(splitNumbered);
+  const tSet = new Set(t);
+  const q = tokens(query).flatMap(splitNumbered);
+  return q.some((tok, i) => {
+    if (!/\d/.test(tok)) return false;
+    if (tok.length >= 2) return !tSet.has(tok);
+    const name = q[i - 1];
+    if (!name || /\d/.test(name)) return false;
+    let other = false;
+    for (let j = 0; j < t.length - 1; j++) {
+      if (t[j] !== name) continue;
+      const next = t[j + 1] as string;
+      if (next === tok) return false;
+      if (SHORT_NUMBER.test(next)) other = true;
+    }
+    return other;
+  });
 }
