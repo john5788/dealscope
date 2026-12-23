@@ -27,8 +27,6 @@ export interface CompPoint {
   /** How many sales it stands for ("14 sold, median $540" is 14). Default 1. */
   n?: number;
   ageDays: number;
-  /** The variant's known axis values. */
-  axes: Record<string, string>;
 }
 
 export function ageWeight(ageDays: number): number {
@@ -68,15 +66,11 @@ export interface Range {
 
 export interface ChosenRange extends Range {
   source: RangeSource;
-  /** Constraints left out to get enough data; empty when it's the variant's own. */
-  dropped: string[];
-  constraints: Record<string, string>;
+  /** The product line's name when the product alone had too little data; null when it's its own. */
+  line: string | null;
   confidence: Confidence;
   note: string;
 }
-
-const matches = (axes: Record<string, string>, constraints: Record<string, string>) =>
-  Object.entries(constraints).every(([a, v]) => axes[a] === v);
 
 function rangeOf(points: readonly CompPoint[]): Range {
   const weighted = points.map((p) => ({
@@ -103,75 +97,60 @@ const SOURCE_LABEL: Record<RangeSource, string> = {
 
 type EstimateFor = Range & { confidence?: Confidence };
 
+/** One level to price at: the product itself, or its whole line. */
+export interface RangeLevel {
+  points: readonly CompPoint[];
+  estimate: EstimateFor | null;
+}
+
 /**
- * The comparable range (design §8.1): the strongest source with enough points, for the variant
- * itself; when it's thin, constraints are dropped one at a time (the one whose removal adds the
- * most data first) and the range says so, at lower confidence.
+ * The comparable range (design §8.1): the strongest source with enough points, for the product
+ * itself; when it's thin, the same for its whole line, saying so, at lower confidence.
  */
 export function chooseRange(
-  points: readonly CompPoint[],
-  constraints: Record<string, string>,
-  estimate: EstimateFor | null | ((constraints: Record<string, string>) => EstimateFor | null),
+  product: RangeLevel,
+  line: (RangeLevel & { name: string }) | null = null,
 ): ChosenRange | null {
-  const live = points.filter((p) => ageWeight(p.ageDays) > 0);
-  const estimateAt =
-    typeof estimate === "function"
-      ? estimate
-      : (c: Record<string, string>) =>
-          Object.keys(c).length === Object.keys(constraints).length ? estimate : null;
-  let level = { ...constraints };
-  const dropped: string[] = [];
-  const exact = countOf(live.filter((p) => matches(p.axes, constraints)));
-  for (;;) {
-    const here = live.filter((p) => matches(p.axes, level));
+  const own = product.points.filter((p) => ageWeight(p.ageDays) > 0);
+  const exact = countOf(own);
+  const levels = [
+    { ...product, points: own, name: null as string | null },
+    ...(line ? [{ ...line, points: line.points.filter((p) => ageWeight(p.ageDays) > 0) }] : []),
+  ];
+  for (const level of levels) {
+    const wide = level.name !== null;
     for (const source of ["local_sold", "reported_sold"] as const) {
-      const pts = here.filter((p) => p.source === source);
+      const pts = level.points.filter((p) => p.source === source);
       if (countOf(pts) >= MIN_POINTS) {
         const r = rangeOf(pts);
-        const confidence: Confidence = dropped.length ? "low" : r.count >= 10 ? "high" : "medium";
-        return finish({ ...r, source }, level, dropped, confidence, exact);
+        const confidence: Confidence = wide ? "low" : r.count >= 10 ? "high" : "medium";
+        return finish({ ...r, source }, level.name, confidence, exact);
       }
     }
-    const est = estimateAt(level);
+    const est = level.estimate;
     if (est && est.count >= MIN_POINTS) {
       return finish(
         { ...est, source: "estimated" },
-        level,
-        dropped,
-        dropped.length ? "low" : (est.confidence ?? "medium"),
+        level.name,
+        wide ? "low" : (est.confidence ?? "medium"),
         exact,
       );
     }
-    const axes = Object.keys(level);
-    if (axes.length === 0) return null;
-    // Drop the constraint whose removal adds the most points.
-    const best = axes
-      .map((a) => {
-        const { [a]: _, ...rest } = level;
-        return { axis: a, rest, n: countOf(live.filter((p) => matches(p.axes, rest))) };
-      })
-      .sort((x, y) => y.n - x.n || x.axis.localeCompare(y.axis))[0] as {
-      axis: string;
-      rest: Record<string, string>;
-    };
-    level = best.rest;
-    dropped.push(best.axis);
   }
+  return null;
 }
 
 function finish(
   r: Range & { source: RangeSource },
-  constraints: Record<string, string>,
-  dropped: string[],
+  line: string | null,
   confidence: Confidence,
   exact: number,
 ): ChosenRange {
   const base = `${r.count} ${r.source === "estimated" ? "eBay asking prices" : SOURCE_LABEL[r.source]}`;
-  const kept = Object.values(constraints);
-  const note = dropped.length
-    ? `range based on ${kept.length ? kept.join(" ") : "the model"}, all ${dropped.join(" and ")} values (${base}); only ${exact} for the exact variant`
+  const note = line
+    ? `based on all ${line} products (${base}); only ${exact} ${exact === 1 ? "sale" : "sales"} of this one`
     : `from ${SOURCE_LABEL[r.source]} (${base})`;
-  return { ...r, dropped: [...dropped], constraints, confidence, note };
+  return { ...r, line, confidence, note };
 }
 
 /** Aggregates of live eBay asking prices: the only form they're cached in (design §7.7). */

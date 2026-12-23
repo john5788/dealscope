@@ -25,7 +25,6 @@ import {
 } from "../services/market.ts";
 import { Id, ListOpts, listOf, type OpContext, op, page } from "./op.ts";
 import {
-  Constraints,
   ModelNoteOut,
   Money,
   NoteKindSchema,
@@ -49,7 +48,6 @@ const ObservationIn = z
     kind: ObservationKindSchema,
     modelId: Id.nullable().optional(),
     scope: Scope.optional(),
-    constraints: Constraints.optional(),
     listingId: Id.nullable().optional(),
     price: Money.nullable().optional(),
     priceLow: Money.nullable().optional(),
@@ -76,7 +74,7 @@ export const addObservations = op({
   summary:
     "Record market facts: sales, accepted offers, retail and trade-in prices, bounds, supply, events",
   description:
-    "One or many observations, saved together or not at all. Show the user what you understood and save only after they confirm; never invent figures. Map each to a catalog model and axes (get_model). Sold prices teach the calibration factor. Seller-specific remarks go in add_note with topic seller, never here.",
+    "One or many observations, saved together or not at all. Show the user what you understood and save only after they confirm; never invent figures. Map each to a catalog product (search_catalog); set scope to line when it's about the product's whole line, like Fenix 8s in general. Sold prices teach the calibration factor. Seller-specific remarks go in add_note with topic seller, never here.",
   input: z.object({ items: z.array(ObservationIn).min(1).max(100) }).strict(),
   output: z.object({ ids: z.array(z.number()) }),
   rest: { method: "POST", path: "/api/market/observations" },
@@ -177,7 +175,7 @@ const ModelNoteIn = z
 export const addModelNoteOp = op({
   name: "add_model_note",
   summary:
-    "Record product knowledge about a model: valid combinations, how to identify it, known issues, value factors, scam patterns",
+    "Record knowledge about a product: how to identify it, known issues, value factors, scam patterns",
   input: ModelNoteIn,
   output: z.object({ id: z.number() }),
   rest: { method: "POST", path: "/api/market/notes" },
@@ -194,7 +192,7 @@ export const addModelNoteOp = op({
 
 export const listModelNotes = op({
   name: "list_model_notes",
-  summary: "Model notes you can see",
+  summary: "Product notes you can see",
   input: z
     .object({ modelId: Id.optional(), kinds: z.array(NoteKindSchema).optional(), ...ListOpts })
     .strict(),
@@ -264,7 +262,6 @@ const PurchaseOut = z.object({
   id: z.number(),
   listingId: z.number().nullable(),
   modelId: z.number().nullable(),
-  constraints: Constraints,
   price: z.number(),
   condition: z.string().nullable(),
   boughtAt: z.string(),
@@ -278,7 +275,6 @@ export const recordPurchaseOp = op({
     .object({
       listingId: Id.nullable().optional(),
       modelId: Id.nullable().optional(),
-      constraints: Constraints.optional(),
       price: z.number().positive(),
       condition: z.string().nullable().optional(),
       boughtAt: z.string().optional(),

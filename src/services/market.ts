@@ -35,7 +35,6 @@ import type {
   ObservationKind,
   Visibility,
 } from "../domain/market.ts";
-import { titleTokens } from "../domain/normalize.ts";
 import { recalibrate } from "./comps.ts";
 
 export class MarketError extends Error {}
@@ -52,13 +51,7 @@ const OBSERVATION_KINDS: readonly ObservationKind[] = [
   "event",
   "regional",
 ];
-const NOTE_KINDS: readonly NoteKind[] = [
-  "valid_combo",
-  "identify",
-  "issue",
-  "value_factor",
-  "scam_pattern",
-];
+const NOTE_KINDS: readonly NoteKind[] = ["identify", "issue", "value_factor", "scam_pattern"];
 const PRICE_KINDS: readonly ObservationKind[] = [
   "sold",
   "offer_accepted",
@@ -67,40 +60,31 @@ const PRICE_KINDS: readonly ObservationKind[] = [
   "trade_in",
 ];
 
-const norm = (v: string) => titleTokens(v).join(" ");
+/** What a price or a note is about: the product itself, or its whole line. */
+export type MarketScope = "product" | "line";
 
 function liveModel(db: Database, modelId: number): CatalogModel {
   const live = resolveModelId(db, modelId);
   const m = loadCatalog(db).models.find((x) => x.id === live);
   if (!m)
     throw new MarketError(
-      "Unknown model. Find it with the catalog search, or ask for a catalog lookup.",
+      "Unknown product. Find it with the catalog search, or ask for a catalog lookup.",
     );
   return m;
 }
 
-function checkConstraints(model: CatalogModel, c: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [axis, value] of Object.entries(c)) {
-    const a = norm(axis);
-    const known = model.axes.filter((x) => x.axis === a).map((x) => x.value);
-    if (!known.includes(norm(value))) {
-      throw new MarketError(
-        known.length
-          ? `"${value}" isn't a known ${a} for ${model.displayName}. Known: ${known.join(", ")}.`
-          : `${model.displayName} has no "${axis}" axis.`,
-      );
-    }
-    out[a] = norm(value);
-  }
-  return out;
+function checkScope(model: CatalogModel, scope: MarketScope | undefined): MarketScope {
+  if (scope === "line" && !model.line)
+    throw new MarketError(
+      `${model.displayName} isn't in a product line, so it can't be about its line.`,
+    );
+  return scope ?? "product";
 }
 
 export interface ObservationInput {
   kind: ObservationKind;
   modelId?: number | null;
-  scope?: "model" | "series" | "family";
-  constraints?: Record<string, string>;
+  scope?: MarketScope;
   listingId?: number | null;
   price?: number | null;
   priceLow?: number | null;
@@ -128,7 +112,7 @@ function toRow(db: Database, userId: number, o: ObservationInput): NewObservatio
   }
   const model = o.modelId == null ? null : liveModel(db, o.modelId);
   if (!model && o.kind !== "regional" && o.kind !== "event" && o.listingId == null) {
-    throw new MarketError("Say which model (or listing) this is about.");
+    throw new MarketError("Say which product (or listing) this is about.");
   }
   if (o.listingId != null && !getListings(db, [o.listingId]).has(o.listingId)) {
     throw new MarketError("No such listing.");
@@ -137,8 +121,7 @@ function toRow(db: Database, userId: number, o: ObservationInput): NewObservatio
     reportedBy: userId,
     kind: o.kind,
     modelId: model?.id ?? null,
-    scope: o.scope ?? (model ? "model" : null),
-    constraints: model ? checkConstraints(model, o.constraints ?? {}) : {},
+    scope: model ? checkScope(model, o.scope) : null,
     listingId: o.listingId ?? null,
     price: o.price ?? null,
     priceLow: o.priceLow ?? null,
@@ -192,11 +175,8 @@ export function updateMarketObservation(
   id: number,
   patch: ObservationPatch,
 ): void {
-  const o = editableObservation(db, userId, id);
-  const p = { ...patch };
-  if (p.constraints && o.modelId !== null)
-    p.constraints = checkConstraints(liveModel(db, o.modelId), p.constraints);
-  updateObservationRow(db, id, p);
+  editableObservation(db, userId, id);
+  updateObservationRow(db, id, patch);
 }
 
 export function deleteMarketObservation(db: Database, userId: number, id: number): void {
@@ -208,7 +188,7 @@ export interface ModelNoteInput {
   modelId: number;
   kind: NoteKind;
   body: string;
-  scope?: "model" | "series" | "family";
+  scope?: MarketScope;
   structured?: unknown;
   sourceLabel?: string | null;
   evidence?: string | null;
@@ -221,20 +201,12 @@ export function addModelNote(db: Database, userId: number, n: ModelNoteInput, at
     throw new MarketError(`Unknown kind "${n.kind}". Use: ${NOTE_KINDS.join(", ")}.`);
   if (!n.body.trim()) throw new MarketError("Say what the note is.");
   const model = liveModel(db, n.modelId);
-  if (n.kind === "valid_combo") {
-    const s = n.structured as { axis?: unknown; excluded?: unknown } | undefined;
-    if (!s || typeof s.axis !== "string" || typeof s.excluded !== "string") {
-      throw new MarketError(
-        'A valid_combo note needs structured {axis, excluded, when?}, e.g. {"axis":"display type","excluded":"solar","when":{"size":"43mm"}}.',
-      );
-    }
-  }
   return insertModelNote(
     db,
     {
       reportedBy: userId,
       modelId: model.id,
-      scope: n.scope ?? "model",
+      scope: checkScope(model, n.scope),
       kind: n.kind,
       body: n.body.trim(),
       structured: n.structured ?? null,
@@ -280,7 +252,6 @@ export function retireModelNote(db: Database, userId: number, id: number, at: st
 export interface PurchaseInput {
   listingId?: number | null;
   modelId?: number | null;
-  constraints?: Record<string, string>;
   price: number;
   condition?: string | null;
   boughtAt?: string;
@@ -292,7 +263,7 @@ export interface PurchaseInput {
 export function recordPurchase(db: Database, userId: number, p: PurchaseInput, at: string): number {
   if (!(p.price > 0)) throw new MarketError("Give the price you paid.");
   if (p.listingId == null && p.modelId == null)
-    throw new MarketError("Say which listing or model you bought.");
+    throw new MarketError("Say which listing or product you bought.");
   if (p.listingId != null && !getListings(db, [p.listingId]).has(p.listingId))
     throw new MarketError("No such listing.");
   const model = p.modelId == null ? null : liveModel(db, p.modelId);
@@ -301,7 +272,6 @@ export function recordPurchase(db: Database, userId: number, p: PurchaseInput, a
       userId,
       listingId: p.listingId ?? null,
       modelId: model?.id ?? null,
-      constraints: model ? checkConstraints(model, p.constraints ?? {}) : {},
       price: p.price,
       condition: p.condition ?? "used",
       boughtAt: p.boughtAt ?? at,

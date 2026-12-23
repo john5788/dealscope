@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Serves a synthetic catalog sample as eBay Browse API responses, so mining tests can go through
-// the real eBay source: search pages of item summaries, then item details for the first items.
+// the real eBay source: search pages of item summaries (with ePIDs), then item details for the
+// first items (item specifics, barcode and eBay's product data).
 import type { CatalogItem } from "../../src/sources/ebay.ts";
 import type { HttpRequest } from "../../src/sources/http.ts";
 import type { Sample } from "../fixtures/catalog/samples.ts";
@@ -22,6 +23,7 @@ function summary(i: CatalogItem) {
     conditionId: CONDITION_IDS[i.condition] ?? "3000",
     categories: i.categoryId ? [{ categoryId: i.categoryId }] : [],
     itemWebUrl: `https://www.ebay.com/itm/${i.itemId.split("|")[1]}`,
+    ...(i.epid ? { epid: i.epid } : {}),
   };
 }
 
@@ -31,6 +33,8 @@ function detail(i: CatalogItem) {
     categoryId: i.categoryId,
     categoryPath: i.categoryPath,
     mpn: i.mpn ?? undefined,
+    gtin: i.gtins[0],
+    product: i.product ?? undefined,
     localizedAspects: Object.entries(i.aspects).map(([name, value]) => ({
       type: "STRING",
       name,

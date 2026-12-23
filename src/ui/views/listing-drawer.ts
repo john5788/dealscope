@@ -51,7 +51,7 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
     {
       type: "button",
       class: "small",
-      title: "Fetch live eBay asking prices for this model now",
+      title: "Fetch live eBay asking prices for this product now",
       onclick: async () => {
         refresh.disabled = true;
         const r = await ctx.run(
@@ -70,7 +70,7 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
         "p",
         { class: "muted" },
         v.classification.modelId === null
-          ? "No catalog model, so no comparables. Add the product to the catalog below, or say which model it is."
+          ? "No catalog product, or it could be one of several, so no comparables. Add the product to the catalog below, or say which product it is."
           : "No comparables yet.",
       ),
     );
@@ -93,13 +93,7 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
             { class: "muted" },
             `From ${RANGE_SOURCES[r.source] ?? r.source}: ${r.count} points, about ${Math.round(r.ageDays)} days old, ${r.confidence} confidence.`,
           ),
-          r.dropped.length > 0 &&
-            h(
-              "div",
-              { class: "muted" },
-              `Widened: left out ${r.dropped.join(", ")} to get enough data.`,
-            ),
-          r.note && h("div", { class: "muted" }, r.note),
+          r.line !== null && h("div", { class: "muted" }, `Widened: ${r.note}.`),
         )
       : h("p", { class: "muted" }, `Not enough data for ${c.model.name} yet.`),
     c.estimate &&
@@ -135,7 +129,6 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
     p?.pricedToGo && h("p", { class: "good" }, p.pricedToGo),
     p?.outlier && h("p", { class: "warn" }, "Unusually cheap for what it is: check it carefully."),
     p?.scam.map((s) => h("p", { class: "warn" }, `⚠ ${s}`)),
-    p?.impossible.map((s) => h("p", { class: "warn" }, `⚠ ${s}`)),
     p?.timing.length
       ? h(
           "div",
@@ -170,18 +163,19 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
 }
 
 /**
- * A first guess at a listing's brand and model from its title: the first word, then the words up
- * to the first with a digit ("Garmin Fenix 8 47mm, like new" → Garmin, Fenix 8). Edited before use.
+ * A first guess at a listing's brand, product and part number from its title: the first word, then
+ * a few words after it ("Garmin Fenix 8 47mm AMOLED, like new" → Garmin, Fenix 8 47mm), and a word
+ * that looks like a part number ("48-11-1865"). Edited before use.
  */
-export function productGuess(title: string): { brand: string; name: string } {
+export function productGuess(title: string): { brand: string; name: string; partNumber: string } {
   const words = title
-    .replace(/[^\p{L}\p{N}\s.-]/gu, " ")
+    .replace(/[^\p{L}\p{N}\s./-]/gu, " ")
     .split(/\s+/)
     .filter(Boolean);
-  const rest = words.slice(1);
-  const digitAt = rest.findIndex((w) => /\d/.test(w));
-  const name = digitAt >= 0 && digitAt < 3 ? rest.slice(0, digitAt + 1) : rest.slice(0, 2);
-  return { brand: words[0] ?? "", name: name.join(" ") };
+  const partNumber =
+    words.find((w) => /\d/.test(w) && /[-/]/.test(w) && w.replace(/\D/g, "").length >= 4) ?? "";
+  const rest = words.slice(1).filter((w) => w !== partNumber);
+  return { brand: words[0] ?? "", name: rest.slice(0, 3).join(" "), partNumber };
 }
 
 /**
@@ -201,7 +195,10 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
       onclick: async (e: Event) => {
         const btn = e.currentTarget as HTMLButtonElement;
         const guess = productGuess(v.listing.title);
-        const phrase = `${guess.brand} ${guess.name}`.trim() || v.listing.title;
+        const phrase =
+          (guess.partNumber ? `${guess.brand} ${guess.partNumber}` : "") ||
+          `${guess.brand} ${guess.name}`.trim() ||
+          v.listing.title;
         const label = btn.textContent;
         btn.disabled = true;
         btn.textContent = "Looking it up…";
@@ -222,7 +219,15 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
         }
 
         const where = looked.method === "ebay" ? "on eBay" : "in the listings it has seen";
-        const found = looked.models.slice(0, 6);
+        // The products the listing could be come first, then what the lookup learned.
+        const candidates = now.classification.candidates.map((x) => ({
+          id: x.id,
+          displayName: x.name,
+        }));
+        const found = [
+          ...candidates,
+          ...looked.models.filter((m) => !candidates.some((x) => x.id === m.id)),
+        ].slice(0, 8);
         // Products the lookup found but the owner rejected: say so, and let the owner restore one.
         const rejected = looked.rejected.slice(0, 3);
         const names = (ms: readonly { displayName: string }[]) =>
@@ -233,7 +238,9 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
         const f = await ask({
           title: "Which product is this?",
           message: found.length
-            ? `Dealscope looked up “${phrase}” ${where} and learned ${found.length === 1 ? "a product" : "these products"}, but this listing's title doesn't name ${found.length === 1 ? "it" : "any of them"} the way sellers usually do. Pick the one it is, or add it as a new product.${rejectedNote}`
+            ? candidates.length
+              ? `This listing could be one of ${candidates.length} products: its title doesn't say which. Pick the one it is (the description or photos may tell), or add it as a new product.${rejectedNote}`
+              : `Dealscope looked up “${phrase}” ${where} and learned ${found.length === 1 ? "a product" : "these products"}, but this listing's title doesn't name ${found.length === 1 ? "it" : "any of them"} the way sellers usually do. Pick the one it is, or add it as a new product.${rejectedNote}`
             : rejected.length
               ? `Dealscope looked up “${phrase}” ${where}. It knows it as ${names(rejected)}, but ${rejected.length === 1 ? "that was" : "those were"} rejected on the Catalog page${ctx.owner ? ": restore one below to use it" : ""}, or add it as a new product.`
               : `Dealscope looked up “${phrase}” ${where} but couldn't learn a product from it${looked.method === "titles" ? " (it learns from listing titles until eBay is set up, and needs at least 5 that use the name)" : ""}. You can add it as a new product.`,
@@ -268,8 +275,22 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
               name: "name",
               label: "Product",
               value: guess.name,
-              placeholder: "e.g. Fenix 8",
-              hint: "The model as sellers write it, without size, color or condition.",
+              placeholder: "e.g. M18 High Output XC6.0 battery",
+              hint: "The specific product as sellers write it, with what sets it apart (size, capacity, kit), without color or condition.",
+              showIf: { field: "choice", value: "new" },
+            },
+            {
+              name: "line",
+              label: "Product line (optional)",
+              placeholder: "e.g. Milwaukee M18",
+              hint: "The range it belongs to, if any.",
+              showIf: { field: "choice", value: "new" },
+            },
+            {
+              name: "partNumber",
+              label: "Part number (optional)",
+              value: guess.partNumber,
+              placeholder: "e.g. 48-11-1865",
               showIf: { field: "choice", value: "new" },
             },
           ],
@@ -279,15 +300,18 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
 
         let model: { id: number; displayName: string } | undefined;
         if (f.choice === "new") {
+          const text = (x: unknown) => (typeof x === "string" ? x.trim() : "");
           const input = {
-            brand: typeof f.brand === "string" ? f.brand.trim() : "",
-            name: typeof f.name === "string" ? f.name.trim() : "",
+            brand: text(f.brand),
+            name: text(f.name),
+            line: text(f.line) || null,
+            partNumber: text(f.partNumber) || null,
           };
           if (!input.brand || !input.name) {
             toast("Give the brand and the product to add it.", { kind: "error" });
             return;
           }
-          const added = await ctx.run(ctx.call("add_model", input));
+          const added = await ctx.run(ctx.call("add_product", input));
           if (!added) return;
           model = { id: added.modelId, displayName: added.displayName };
         } else if (f.choice.startsWith("restore:")) {
@@ -317,165 +341,194 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
   );
 }
 
+/** Say which catalog product a listing is: find it, pick it, claim it. */
+async function sayWhichProduct(ctx: Ctx, v: ListingView) {
+  const cl = v.classification;
+  let options = cl.candidates.map((x) => ({ value: String(x.id), label: x.name }));
+  if (options.length === 0) {
+    const q = await ask({
+      title: "Which product is it?",
+      fields: [
+        {
+          name: "q",
+          label: "Find the product",
+          required: true,
+          placeholder: "e.g. fenix 8 51mm or 48-11-1865",
+        },
+      ],
+      ok: "Find",
+    });
+    if (!q || typeof q.q !== "string" || !q.q.trim()) return;
+    const hits = await ctx.run(ctx.call("search_catalog", { q: q.q.trim(), limit: 20 }));
+    options = (hits?.items ?? []).map((m) => ({
+      value: String(m.id),
+      label: `${m.displayName}${m.line ? ` · ${m.line.name}` : ""}`,
+    }));
+    if (!options.length) {
+      toast("No product matches. Add it to the catalog first.", { kind: "error" });
+      return;
+    }
+  }
+  const f = await ask({
+    title: "Which product is it?",
+    message:
+      "Your claim wins in your own view. Others see it as one opinion; disagreements show as disputed.",
+    fields: [
+      {
+        name: "product",
+        label: "This listing is",
+        type: "select",
+        value: options[0]?.value ?? "",
+        options,
+      },
+      {
+        name: "evidence",
+        label: "Evidence (optional)",
+        placeholder: "e.g. the label in photo 2 says 48-11-1865",
+      },
+    ],
+    ok: "Save",
+  });
+  if (!f || typeof f.product !== "string" || !f.product) return;
+  const evidence = typeof f.evidence === "string" && f.evidence.trim() ? f.evidence.trim() : null;
+  const name = options.find((o) => o.value === f.product)?.label ?? "that product";
+  if (
+    await ctx.run(
+      ctx.call("add_claim", {
+        listingId: v.listing.id,
+        attr: "model",
+        value: f.product,
+        evidence,
+      }),
+      `This listing is now ${name}.`,
+    )
+  )
+    ctx.changed();
+}
+
+const FLAG_WORDS: Record<string, string> = {
+  accessory: "accessory",
+  provisional: "product still being learned",
+  wrong_product: "said to be the wrong product",
+};
+
 function classificationSection(ctx: Ctx, v: ListingView): HTMLElement {
   const cl = v.classification;
-  const attrs = Object.entries(cl.attributes);
-  const sayWhat = h(
-    "button",
-    {
-      type: "button",
-      class: "small",
-      onclick: async () => {
-        const known = ["model", ...Object.keys(cl.axes).filter((a) => a !== "model")];
-        const f = await ask({
-          title: "Say what it is",
-          message:
-            "Your claim wins in your own view. Others see it as one opinion; disagreements show as disputed.",
-          fields: [
-            {
-              name: "attr",
-              label: "What",
-              placeholder: "model, or an axis like size",
-              value: known[0] ?? "model",
-              hint: `Known here: ${known.join(", ")}`,
-            },
-            {
-              name: "value",
-              label: "Value",
-              required: true,
-              placeholder: "e.g. Fenix 8 Pro, or 51mm",
-            },
-            {
-              name: "evidence",
-              label: "Evidence (optional)",
-              placeholder: "e.g. the photo shows the Pro bezel",
-            },
-          ],
-          ok: "Add claim",
-        });
-        if (!f || typeof f.attr !== "string" || typeof f.value !== "string" || !f.value.trim())
-          return;
-        const evidence =
-          typeof f.evidence === "string" && f.evidence.trim() ? f.evidence.trim() : null;
-        if (
-          await ctx.run(
-            ctx.call("add_claim", {
-              listingId: v.listing.id,
-              attr: f.attr.trim(),
-              value: f.value.trim(),
-              evidence,
-            }),
-            "Claim added.",
-          )
-        )
-          ctx.changed();
-      },
-    },
-    "Say what it is…",
-  );
+  const product = cl.attributes.model;
+  const nameOf = (value: string) =>
+    value === "none"
+      ? "not a catalog product"
+      : value === String(cl.modelId)
+        ? (cl.modelName ?? `product #${value}`)
+        : (cl.candidates.find((x) => String(x.id) === value)?.name ?? `product #${value}`);
   return section(
     "What it is",
     h(
       "p",
       null,
-      cl.modelName ? h("b", null, cl.modelName) : h("span", { class: "muted" }, "Unknown product"),
-      cl.family && h("span", { class: "muted" }, ` · ${cl.family}`),
+      cl.modelId !== null
+        ? h("a", { href: `#/catalog/${cl.modelId}` }, h("b", null, cl.modelName ?? ""))
+        : cl.candidates.length > 0
+          ? h("span", null, `Could be one of ${cl.candidates.length} products:`)
+          : h("span", { class: "muted" }, "Unknown product"),
+      cl.line && h("span", { class: "muted" }, ` · ${cl.line.name}`),
     ),
-    cl.flags.length > 0 &&
+    cl.modelId === null &&
+      cl.candidates.length > 0 &&
+      h(
+        "ul",
+        { class: "candidates" },
+        cl.candidates.map((x) => h("li", null, h("a", { href: `#/catalog/${x.id}` }, x.name))),
+      ),
+    cl.flags.filter((f) => FLAG_WORDS[f]).length > 0 &&
       h(
         "div",
         { class: "badges" },
-        cl.flags.map((f) => h("span", { class: "badge badge-warn" }, f)),
+        cl.flags
+          .filter((f) => FLAG_WORDS[f])
+          .map((f) => h("span", { class: "badge badge-warn" }, FLAG_WORDS[f])),
       ),
-    attrs.length > 0 &&
+    product &&
+      (product.disputed || product.claims.length > 0) &&
       h(
-        "table",
-        { class: "plain attrs" },
+        "div",
+        { class: "attrs" },
+        product.disputed
+          ? h("span", { class: "badge badge-warn" }, "disputed")
+          : product.from && h("span", { class: "muted" }, `Product ${fromLabel(product.from)}`),
         h(
-          "tbody",
-          null,
-          attrs.map(([attr, a]) =>
+          "ul",
+          { class: "claims" },
+          product.claims.map((c) =>
             h(
-              "tr",
+              "li",
               null,
-              h("th", null, attr),
-              h(
-                "td",
-                null,
-                a.disputed
-                  ? h("span", { class: "badge badge-warn" }, "disputed")
-                  : (a.value ?? "—"),
-                a.from && !a.disputed && h("span", { class: "muted" }, ` · ${fromLabel(a.from)}`),
-                a.claims.length > 0 &&
-                  h(
-                    "ul",
-                    { class: "claims" },
-                    a.claims.map((c) =>
-                      h(
-                        "li",
-                        null,
-                        `${c.value} · ${claimSource(c.source, c.mine)}`,
-                        c.evidence && h("span", { class: "muted" }, ` · “${c.evidence}”`),
-                        c.mine &&
-                          h(
-                            "button",
-                            {
-                              type: "button",
-                              class: "link",
-                              onclick: async () => {
-                                if (
-                                  await ctx.run(
-                                    ctx.call("withdraw_claim", { claimId: c.id }),
-                                    "Claim withdrawn.",
-                                  )
-                                )
-                                  ctx.changed();
-                              },
-                            },
-                            "withdraw",
-                          ),
-                        ctx.owner &&
-                          a.disputed &&
-                          h(
-                            "button",
-                            {
-                              type: "button",
-                              class: "link",
-                              title: "As the owner, settle this value for everyone",
-                              onclick: async () => {
-                                if (
-                                  !(await confirmBox(
-                                    `Settle ${attr} as "${c.value}" for everyone?`,
-                                    "Settle",
-                                  ))
-                                )
-                                  return;
-                                if (
-                                  await ctx.run(
-                                    ctx.call("resolve_attribute", {
-                                      listingId: v.listing.id,
-                                      attr,
-                                      value: c.value,
-                                      evidence: c.evidence,
-                                    }),
-                                    "Settled.",
-                                  )
-                                )
-                                  ctx.changed();
-                              },
-                            },
-                            "settle as this",
-                          ),
-                      ),
-                    ),
-                  ),
-              ),
+              `${nameOf(c.value)} · ${claimSource(c.source, c.mine)}`,
+              c.evidence && h("span", { class: "muted" }, ` · “${c.evidence}”`),
+              c.mine &&
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "link",
+                    onclick: async () => {
+                      if (
+                        await ctx.run(
+                          ctx.call("withdraw_claim", { claimId: c.id }),
+                          "Claim withdrawn.",
+                        )
+                      )
+                        ctx.changed();
+                    },
+                  },
+                  "withdraw",
+                ),
+              ctx.owner &&
+                product.disputed &&
+                h(
+                  "button",
+                  {
+                    type: "button",
+                    class: "link",
+                    title: "As the owner, settle which product it is for everyone",
+                    onclick: async () => {
+                      if (
+                        !(await confirmBox(
+                          `Settle this listing as ${nameOf(c.value)} for everyone?`,
+                          "Settle",
+                        ))
+                      )
+                        return;
+                      if (
+                        await ctx.run(
+                          ctx.call("resolve_attribute", {
+                            listingId: v.listing.id,
+                            attr: "model",
+                            value: c.value,
+                            evidence: c.evidence,
+                          }),
+                          "Settled.",
+                        )
+                      )
+                        ctx.changed();
+                    },
+                  },
+                  "settle as this",
+                ),
             ),
           ),
         ),
       ),
-    cl.modelId === null && addToCatalogButton(ctx, v),
-    sayWhat,
+    h(
+      "div",
+      { class: "toolbar" },
+      cl.modelId === null && addToCatalogButton(ctx, v),
+      h(
+        "button",
+        { type: "button", class: "small", onclick: () => void sayWhichProduct(ctx, v) },
+        "Say which product it is…",
+      ),
+    ),
   );
 }
 

@@ -8,27 +8,33 @@ interface Category {
   path: string;
 }
 
+/** One specific product's listings in a sample, or accessories that come up in the search. */
 interface Row {
   n: number;
   titles: string[];
+  brand: string;
   /** eBay Model field values, cycled; undefined leaves the field out. */
   models?: (string | undefined)[];
-  aspects?: Record<string, string>;
-  /** Cycled; null leaves the MPN out. */
+  /** Part numbers in the MPN field, cycled; null leaves it out. */
   mpns?: (string | null)[];
+  /** The listing's own barcode, cycled; null leaves it out. */
+  gtins?: (string | null)[];
+  /** eBay product ids, cycled; null for a listing not linked to one. */
+  epids?: (string | null)[];
+  /** eBay's product data for each ePID. */
+  products?: Record<string, { title: string; mpns: string[]; gtins: string[] }>;
+  /** Extra item specifics cycled per item, e.g. colours; "" leaves it out. */
+  cycle?: Record<string, string[]>;
   price: number;
   condition?: ListingCondition;
   category: Category;
-  brand?: string;
-  /** How many of this row's items come without item specifics (beyond the details limit). */
+  /** How many of this row's items come without item details (beyond the details limit). */
   bare?: number;
-  /** Extra aspects cycled per item, e.g. colors that don't move price; "" leaves it out. */
-  cycle?: Record<string, string[]>;
 }
 
 export interface Sample {
   items: CatalogItem[];
-  /** The first `details` items carry item specifics. */
+  /** The first `details` items carry item details. */
   details: number;
 }
 
@@ -64,9 +70,10 @@ function build(prefix: number, rows: Row[], seed: number): Sample {
       id++;
       const model = row.models ? at(row.models, k) : undefined;
       const mpn = row.mpns ? at(row.mpns, k) : null;
-      const aspects: Record<string, string> = { Brand: row.brand ?? "Garmin" };
+      const gtin = row.gtins ? at(row.gtins, k) : null;
+      const epid = row.epids ? at(row.epids, k) : null;
+      const aspects: Record<string, string> = { Brand: row.brand };
       if (model !== undefined) aspects.Model = model;
-      Object.assign(aspects, row.aspects ?? {});
       for (const [name, values] of Object.entries(row.cycle ?? {})) {
         const v = at(values, k);
         if (v) aspects[name] = v;
@@ -81,15 +88,244 @@ function build(prefix: number, rows: Row[], seed: number): Sample {
         categoryPath: row.category.path,
         mpn,
         aspects,
+        gtins: gtin ? [gtin] : [],
+        epid,
+        product: epid ? (row.products?.[epid] ?? null) : null,
       };
       if (k >= row.n - (row.bare ?? 0)) {
-        bare.push({ ...item, categoryPath: null, mpn: null, aspects: {} });
+        // Summaries only: no item specifics, part numbers or product data; the ePID stays.
+        bare.push({
+          ...item,
+          categoryPath: null,
+          mpn: null,
+          aspects: {},
+          gtins: [],
+          product: null,
+        });
       } else {
         detailed.push(item);
       }
     }
   }
   return { items: [...shuffle(detailed, r), ...shuffle(bare, r)], details: detailed.length };
+}
+
+// ------------------------------------------------------------------------- Milwaukee batteries
+
+const TOOL_BATTERIES: Category = {
+  id: "42232",
+  path: "Home & Garden|Tools & Workshop Equipment|Power Tools|Power Tool Batteries",
+};
+const TOOL_CHARGERS: Category = {
+  id: "42233",
+  path: "Home & Garden|Tools & Workshop Equipment|Power Tools|Power Tool Chargers",
+};
+
+/**
+ * "milwaukee m18 6.0 battery": the High Output XC6.0 under two ePIDs, the plain XC6.0, the High
+ * Output 2-pack, the starter kit, and accessories (an adapter phrased "for", chargers filed in
+ * their own category). Model fields vary as they do live: "M18", the full product line, the
+ * part number.
+ */
+export function batterySample(): Sample {
+  const ho = "Milwaukee M18 REDLITHIUM HIGH OUTPUT XC6.0 Battery Pack - 48-11-1865";
+  return build(
+    3,
+    [
+      {
+        n: 30,
+        bare: 8,
+        brand: "Milwaukee",
+        titles: [
+          "Milwaukee M18 HIGH OUTPUT XC6.0 Battery 48-11-1865",
+          "Milwaukee 48-11-1865 M18 6.0Ah High Output Battery",
+          "NEW Milwaukee M18 REDLITHIUM High Output XC 6.0 Ah battery",
+          "Milwaukee M18 High Output 6.0 Battery Pack",
+        ],
+        models: ["M18", "M18 REDLITHIUM HIGH OUTPUT XC6.0", "48-11-1865", undefined],
+        mpns: ["48-11-1865", null, "48111865", "48-11-1865"],
+        gtins: ["045242999865", null],
+        epids: ["8001865", "8001866", null],
+        products: {
+          "8001865": { title: ho, mpns: ["48-11-1865"], gtins: ["045242999865"] },
+          "8001866": { title: ho, mpns: ["48111865"], gtins: [] },
+        },
+        price: 120,
+        category: TOOL_BATTERIES,
+      },
+      {
+        n: 15,
+        bare: 4,
+        brand: "Milwaukee",
+        titles: [
+          "Milwaukee M18 REDLITHIUM XC6.0 Battery 48-11-1860",
+          "Milwaukee 48-11-1860 M18 XC 6.0Ah battery",
+          "Milwaukee M18 XC6.0 Extended Capacity Battery",
+        ],
+        models: ["M18", "M18 REDLITHIUM XC6.0"],
+        mpns: ["48-11-1860", null],
+        epids: ["8001860", null],
+        products: {
+          "8001860": {
+            title: "Milwaukee M18 REDLITHIUM XC6.0 Extended Capacity Battery - 48-11-1860",
+            mpns: ["48-11-1860"],
+            gtins: ["045242999860"],
+          },
+        },
+        price: 95,
+        category: TOOL_BATTERIES,
+      },
+      {
+        n: 10,
+        bare: 2,
+        brand: "Milwaukee",
+        titles: [
+          "Milwaukee M18 HIGH OUTPUT XC6.0 Battery 2 Pack 48-11-1862",
+          "Milwaukee 48-11-1862 M18 High Output 6.0 two pack",
+        ],
+        models: ["M18", "M18 HIGH OUTPUT XC6.0 2-Pack"],
+        mpns: ["48-11-1862"],
+        epids: ["8001862", null],
+        products: {
+          "8001862": {
+            title: "Milwaukee M18 REDLITHIUM HIGH OUTPUT XC6.0 Battery Pack (2 Pk) - 48-11-1862",
+            mpns: ["48-11-1862"],
+            gtins: [],
+          },
+        },
+        price: 210,
+        category: TOOL_BATTERIES,
+      },
+      {
+        n: 6,
+        brand: "Milwaukee",
+        titles: [
+          "Milwaukee M18 High Output 6.0 Starter Kit 48-59-1862S with charger",
+          "Milwaukee 48-59-1862S M18 HO XC6.0 starter kit",
+        ],
+        models: ["M18 Starter Kit"],
+        mpns: ["48-59-1862S"],
+        price: 170,
+        category: TOOL_BATTERIES,
+      },
+      {
+        n: 8,
+        brand: "Generic",
+        titles: [
+          "Battery adapter for Milwaukee M18 to DeWalt 20V",
+          "Wall mount holder for Milwaukee M18 6.0 battery (4 pack)",
+        ],
+        models: ["Adapter"],
+        mpns: ["MIL-ADPT-01", null],
+        price: 18,
+        category: TOOL_BATTERIES,
+      },
+      {
+        n: 10,
+        brand: "Milwaukee",
+        titles: ["Milwaukee M18 Rapid Charger 48-59-1808", "Milwaukee M12 M18 charger 48-59-1812"],
+        models: ["M18 Charger"],
+        mpns: ["48-59-1808", "48-59-1812"],
+        price: 60,
+        category: TOOL_CHARGERS,
+      },
+    ],
+    1865,
+  );
+}
+
+// ---------------------------------------------------------------------------- Sony a7 cameras
+
+const MIRRORLESS: Category = {
+  id: "31388",
+  path: "Cameras & Photo|Digital Cameras",
+};
+const CAMERA_BATTERIES: Category = {
+  id: "48515",
+  path: "Cameras & Photo|Camera, Drone & Photo Accessories|Batteries",
+};
+
+/**
+ * "sony a7 iv": the body under two ePIDs and two spellings of its part number with one barcode,
+ * the kit with its own part number, the a7 III body (it comes up too), and batteries phrased
+ * "for Sony".
+ */
+export function sonySample(): Sample {
+  const body = "Sony Alpha a7 IV 33MP Mirrorless Camera - Black (Body Only)";
+  return build(
+    4,
+    [
+      {
+        n: 30,
+        bare: 8,
+        brand: "Sony",
+        titles: [
+          "Sony Alpha a7 IV Mirrorless Camera Body ILCE-7M4/B",
+          "Sony A7 IV body only, low shutter count",
+          "Sony a7IV 33MP full frame body",
+          "Sony Alpha 7 IV ILCE7M4B camera body",
+        ],
+        models: ["Sony Alpha a7 IV", "a7 IV", "ILCE-7M4", "Alpha 7 IV"],
+        mpns: ["ILCE-7M4/B", "ILCE7M4B", null],
+        gtins: ["027242900004", null],
+        epids: ["7004001", "7004002", null],
+        products: {
+          "7004001": { title: body, mpns: ["ILCE-7M4/B"], gtins: ["027242900004"] },
+          "7004002": { title: body, mpns: ["ILCE7M4B"], gtins: ["027242900004"] },
+        },
+        price: 1650,
+        category: MIRRORLESS,
+      },
+      {
+        n: 10,
+        bare: 2,
+        brand: "Sony",
+        titles: [
+          "Sony Alpha a7 IV with FE 28-70mm lens kit ILCE-7M4K/B",
+          "Sony a7 IV kit 28-70 lens",
+        ],
+        models: ["Sony Alpha a7 IV", "a7 IV"],
+        mpns: ["ILCE-7M4K/B", null],
+        epids: ["7004010", null],
+        products: {
+          "7004010": {
+            title: "Sony Alpha a7 IV Mirrorless Camera with FE 28-70mm Lens",
+            mpns: ["ILCE-7M4K/B"],
+            gtins: ["027242900011"],
+          },
+        },
+        price: 1900,
+        category: MIRRORLESS,
+      },
+      {
+        n: 8,
+        brand: "Sony",
+        titles: ["Sony Alpha a7 III body ILCE-7M3/B", "Sony a7 III mirrorless body"],
+        models: ["Sony Alpha a7 III", "a7 III"],
+        mpns: ["ILCE-7M3/B", null],
+        epids: ["7003001", null],
+        products: {
+          "7003001": {
+            title: "Sony Alpha a7 III 24.2MP Mirrorless Camera - Black (Body Only)",
+            mpns: ["ILCE-7M3/B"],
+            gtins: [],
+          },
+        },
+        price: 1100,
+        category: MIRRORLESS,
+      },
+      {
+        n: 8,
+        brand: "Sony",
+        titles: ["Battery for Sony a7 IV NP-FZ100", "NP-FZ100 battery for Sony Alpha a7 IV a7 III"],
+        models: ["NP-FZ100"],
+        mpns: ["NP-FZ100"],
+        price: 45,
+        category: CAMERA_BATTERIES,
+      },
+    ],
+    7004,
+  );
 }
 
 // ------------------------------------------------------------------------------- Garmin Fenix
@@ -103,317 +339,81 @@ const WATCH_BANDS: Category = {
   path: "Jewelry & Watches|Watches, Parts & Accessories|Watch Accessories|Watch Bands",
 };
 
-/**
- * Shaped like the real Fenix listings (December 2026 live probe): the size is in "Size" or "Case
- * Size" (sometimes as package dimensions), display and sapphire are only in titles, "Display
- * Type" is filled on a few items, and some Model fields carry edition words.
- */
+/** One Fenix 8 size and display, in two colours with their own part numbers. */
 function fenix8(
   size: string,
-  display: string,
-  lens: "Sapphire" | "Glass",
+  display: "AMOLED" | "Solar",
   n: number,
   price: number,
-  mpn: string,
+  mpns: [string, string],
+  epids: [string, string],
 ): Row {
-  const s = lens === "Sapphire" ? " Sapphire" : "";
+  const colours = ["Slate Gray", "Black"];
   return {
     n,
+    bare: Math.floor(n / 5),
+    brand: "Garmin",
     titles: [
-      `Garmin Fenix 8 ${size}mm ${display}${s}`,
-      `Garmin fēnix 8 - ${size} mm, ${display}${s ? ", Sapphire" : ""} GPS Watch`,
-      `FENIX 8 ${size}MM ${display.toUpperCase()}${s.toUpperCase()} multisport`,
+      `Garmin Fenix 8 ${size}mm ${display} GPS Watch`,
+      `Garmin fēnix 8 - ${size} mm, ${display}, smartwatch`,
+      `FENIX 8 ${size}MM ${display.toUpperCase()} multisport watch`,
     ],
-    models: [
-      "Fenix 8",
-      "Garmin Fenix 8",
-      "fēnix 8",
-      `Fenix 8 ${size}mm`,
-      lens === "Sapphire" ? `Garmin Fenix 8 ${display} Sapphire Edition` : `Fenix 8 ${display}`,
-    ],
-    cycle: {
-      Color: ["Black", "Gray"],
-      Size: [`${size} mm`, "", `${size} x ${size} x 15 mm`, ""],
-      "Case Size": ["", `${size}mm`, "", ""],
-      "Display Type": [display, "", "", "", ""],
+    models: ["Fenix 8", "Garmin Fenix 8", "fēnix 8", `Fenix 8 ${size}mm`],
+    cycle: { Color: colours, "Case Size": [`${size} mm`, ""] },
+    mpns: [mpns[0], mpns[1], null],
+    epids: [epids[0], epids[1], null],
+    products: {
+      [epids[0]]: {
+        title: `Garmin fenix 8 ${size}mm ${display} GPS Watch - ${colours[0]}`,
+        mpns: [mpns[0]],
+        gtins: [],
+      },
+      [epids[1]]: {
+        title: `Garmin fenix 8 ${size}mm ${display} GPS Watch - ${colours[1]}`,
+        mpns: [mpns[1]],
+        gtins: [],
+      },
     },
-    mpns: [mpn, null, mpn, "Does Not Apply", mpn, null],
     price,
     category: SMART_WATCHES,
-    bare: Math.floor(n / 4),
   };
 }
 
+/**
+ * "garmin fenix 8": four sizes and displays, each in two colours with their own part numbers (one
+ * product each once colours merge), the Fenix 7 that comes up too, and bands in their own
+ * category.
+ */
 export function garminSample(): Sample {
   return build(
-    11,
-    [
-      fenix8("51", "AMOLED", "Sapphire", 12, 760, "010-02905-10"),
-      fenix8("51", "AMOLED", "Glass", 8, 660, "010-02905-00"),
-      fenix8("47", "AMOLED", "Sapphire", 8, 670, "010-02904-10"),
-      fenix8("47", "AMOLED", "Glass", 8, 570, "010-02904-00"),
-      fenix8("51", "Solar", "Sapphire", 8, 800, "010-02907-10"),
-      fenix8("47", "Solar", "Glass", 6, 610, "010-02906-00"),
-      // The Model field says Fenix 7; the title (and the price) say Fenix 8.
-      {
-        n: 3,
-        titles: ["Garmin Fenix 8 47mm AMOLED"],
-        models: ["Fenix 7"],
-        aspects: { Size: "47 mm" },
-        price: 575,
-        category: SMART_WATCHES,
-      },
-      // A family-only Model field.
-      {
-        n: 3,
-        titles: ["Garmin Fenix 8 51mm Solar Sapphire"],
-        models: ["Fenix"],
-        aspects: { Size: "51 mm", "Display Type": "Solar" },
-        price: 800,
-        category: SMART_WATCHES,
-      },
-      {
-        n: 8,
-        titles: ["Garmin Fenix 8 Pro 51mm MicroLED Sapphire", "Garmin fēnix 8 Pro - 51mm MicroLED Sapphire"],
-        models: ["Fenix 8 Pro", "Garmin Fenix 8 Pro"],
-        aspects: { Size: "51 mm" },
-        cycle: { "Display Type": ["MicroLED", ""] },
-        mpns: ["010-03100-10", null],
-        price: 1150,
-        category: SMART_WATCHES,
-        bare: 2,
-      },
-      {
-        n: 6,
-        titles: ["Garmin Fenix 8 Pro 47mm AMOLED Sapphire", "Garmin fēnix 8 Pro 47 mm AMOLED Sapphire"],
-        models: ["Fenix 8 Pro", "Garmin Fenix 8 Pro"],
-        aspects: { Size: "47 mm" },
-        cycle: { "Display Type": ["AMOLED", ""] },
-        mpns: ["010-03100-00", null],
-        price: 1000,
-        category: SMART_WATCHES,
-        bare: 1,
-      },
-      // A model nobody added: found from the data.
-      {
-        n: 5,
-        titles: ["Garmin Fenix 9 Pro 51mm MicroLED", "Garmin fēnix 9 Pro 51 mm"],
-        models: ["Fenix 9 Pro"],
-        aspects: { Size: "51 mm" },
-        price: 1250,
-        category: SMART_WATCHES,
-        bare: 1,
-      },
-      {
-        n: 12,
-        titles: ["Garmin Fenix 7 Sapphire Solar 47mm", "Garmin fenix 7 47mm Solar watch"],
-        models: ["Fenix 7", "Garmin Fenix 7"],
-        aspects: { Size: "47 mm" },
-        mpns: ["010-02540-21", null, "Varies by configuration"],
-        price: 350,
-        category: SMART_WATCHES,
-        bare: 3,
-      },
-      // Accessories in their own category...
-      {
-        n: 10,
-        titles: [
-          "Garmin QuickFit 22mm Silicone Band for Fenix 8",
-          "Replacement silicone band strap for Garmin Fenix 7 / 8 22mm",
-        ],
-        models: ["QuickFit 22", undefined],
-        price: 35,
-        category: WATCH_BANDS,
-        bare: 3,
-      },
-      // ...and two that were listed in the watch category anyway.
-      {
-        n: 2,
-        titles: ["Garmin Fenix 8 silicone band 22mm"],
-        models: ["Fenix 8"],
-        price: 30,
-        category: SMART_WATCHES,
-      },
-    ],
     1,
-  );
-}
-
-// ------------------------------------------------------------------------------------ cameras
-
-const DIGITAL_CAMERAS: Category = { id: "31388", path: "Cameras & Photo|Digital Cameras" };
-const LENSES: Category = { id: "3323", path: "Cameras & Photo|Lenses & Filters|Lenses" };
-const BATTERIES: Category = {
-  id: "15200",
-  path: "Cameras & Photo|Camera & Photo Accessories|Batteries",
-};
-
-export function sonySample(): Sample {
-  const sony = { brand: "Sony", category: DIGITAL_CAMERAS };
-  return build(
-    22,
     [
+      fenix8("47", "AMOLED", 25, 800, ["010-02904-00", "010-02904-01"], ["6004700", "6004701"]),
+      fenix8("51", "AMOLED", 25, 900, ["010-02905-00", "010-02905-01"], ["6005100", "6005101"]),
+      fenix8("47", "Solar", 12, 750, ["010-02906-00", "010-02906-01"], ["6004750", "6004751"]),
+      fenix8("43", "AMOLED", 8, 700, ["010-02903-00", "010-02903-01"], ["6004300", "6004301"]),
       {
-        ...sony,
-        n: 8,
-        titles: ["Sony Alpha a7 Mirrorless Camera Body Only", "Sony A7 24.3MP Full Frame Body"],
-        models: ["Sony Alpha a7", "a7", "ILCE-7"],
-        mpns: ["ILCE-7/B", null, "ALPHAA7II"],
-        price: 300,
-        bare: 2,
+        n: 10,
+        brand: "Garmin",
+        titles: ["Garmin Fenix 7 Sapphire Solar 47mm", "Garmin fenix 7 47mm watch"],
+        models: ["Fenix 7"],
+        mpns: ["010-02540-00", null],
+        price: 450,
+        category: SMART_WATCHES,
       },
       {
-        ...sony,
-        n: 6,
-        titles: ["Sony a7 Kit with FE 28-70mm Lens", "Sony Alpha A7 kit 28-70mm"],
-        models: ["Sony Alpha a7", "a7", "ILCE-7"],
-        mpns: ["ILCE7K/B", null],
-        price: 400,
-        bare: 1,
-      },
-      {
-        ...sony,
-        n: 12,
+        n: 15,
+        brand: "Garmin",
         titles: [
-          "Sony a7 II Mirrorless Camera Body Only",
-          "Sony A7II Body",
-          "Sony Alpha a7 Mark II body only - low shutter count",
-          "Sony a7 Mark Ⅱ mirrorless body",
+          "QuickFit 22 silicone band for Garmin Fenix 8 47mm",
+          "Garmin Fenix 8 51mm replacement band 26mm",
         ],
-        // "a7": the seller dropped the generation; the title is more specific and wins.
-        models: ["a7 II", "Sony Alpha a7 II", "a7", "ILCE-7M2", "Alpha 7 II"],
-        mpns: ["ILCE-7M2/B", null, "ALPHAA7II", "ILCE-7M2/B, ILCE7M2"],
-        price: 385,
-        bare: 2,
-      },
-      {
-        ...sony,
-        n: 10,
-        titles: ["Sony a7 II with 28-70mm Kit Lens", "Sony A7M2 Kit w/ FE 28-70mm"],
-        models: ["a7 II", "Sony Alpha a7 II", "a7", "ILCE-7M2", "Alpha 7 II"],
-        mpns: ["ILCE7M2K/B", null, "ILCE-7M2K"],
-        price: 500,
-        bare: 2,
-      },
-      {
-        ...sony,
-        n: 10,
-        titles: ["Sony a7 III Body", "Sony A7III Mirrorless Body Only"],
-        models: ["a7 III", "Sony A7III", "ILCE-7M3"],
-        mpns: ["ILCE-7M3/B", "ALPHAA7II", null],
-        price: 900,
-        bare: 2,
-      },
-      {
-        ...sony,
-        n: 6,
-        titles: ["Sony a7 III 28-70mm Kit", "Sony Alpha a7 III kit with lens"],
-        models: ["a7 III", "Sony A7III", "ILCE-7M3"],
-        mpns: ["ILCE7M3K/B", null],
-        price: 1150,
-        bare: 1,
-      },
-      {
-        ...sony,
-        n: 8,
-        titles: ["Sony a7R II Body 42MP", "Sony A7RII body only"],
-        models: ["a7R II", "ILCE-7RM2"],
-        mpns: ["ILCE-7RM2/B", null],
-        price: 600,
-        bare: 2,
-      },
-      {
-        ...sony,
-        n: 4,
-        titles: ["Sony a7 V Body", "Sony Alpha a7 V mirrorless body"],
-        models: ["a7 V"],
-        price: 2200,
-      },
-      {
-        brand: "Sony",
-        category: LENSES,
-        n: 8,
-        titles: ["Sony FE 28-70mm f/3.5-5.6 OSS Lens for a7 II", "Sony FE 28-70mm OSS zoom lens"],
-        models: ["SEL2870"],
-        price: 90,
-        bare: 2,
-      },
-      {
-        brand: "Sony",
-        category: BATTERIES,
-        n: 6,
-        titles: ["NP-FW50 Battery for Sony a7 II a7R II", "2x NP-FW50 battery charger kit"],
-        models: ["NP-FW50"],
-        price: 20,
-        bare: 2,
+        models: ["QuickFit 22"],
+        mpns: ["010-13280-00", null],
+        price: 40,
+        category: WATCH_BANDS,
       },
     ],
-    2,
-  );
-}
-
-export function canonSample(): Sample {
-  const canon = { brand: "Canon", category: DIGITAL_CAMERAS };
-  return build(
-    33,
-    [
-      {
-        ...canon,
-        n: 10,
-        titles: ["Canon EOS R6 Body Only", "Canon R6 mirrorless body"],
-        models: ["EOS R6", "Canon EOS R6", "R6"],
-        mpns: ["5082C002", null],
-        price: 1149,
-        bare: 2,
-      },
-      {
-        ...canon,
-        n: 6,
-        titles: ["Canon EOS R6 with RF 24-105mm Kit", "Canon R6 kit 24-105mm"],
-        models: ["EOS R6", "Canon EOS R6", "R6"],
-        mpns: ["5082C012", null],
-        price: 1450,
-        bare: 1,
-      },
-      {
-        ...canon,
-        n: 10,
-        titles: [
-          "Canon EOS R6 Mark II Body",
-          "Canon R6 II body only",
-          "Canon EOS R6 Mark Ⅱ Mirrorless Body",
-        ],
-        models: ["EOS R6 Mark II", "R6 Mark II", "EOS R6"],
-        mpns: ["5666C002", null],
-        price: 1695,
-        bare: 2,
-      },
-      {
-        ...canon,
-        n: 6,
-        titles: ["Canon R6 Mark II RF 24-105mm Kit", "Canon EOS R6 Mark II kit 24-105mm"],
-        models: ["EOS R6 Mark II", "R6 Mark II"],
-        mpns: ["5666C012", null],
-        price: 2150,
-        bare: 1,
-      },
-      {
-        ...canon,
-        n: 4,
-        titles: ["Canon EOS R6 Mark III Body"],
-        models: ["EOS R6 Mark III"],
-        price: 2500,
-      },
-      {
-        brand: "Canon",
-        category: LENSES,
-        n: 5,
-        titles: ["Canon RF 24-105mm f/4 L IS USM lens"],
-        models: ["RF 24-105mm"],
-        price: 800,
-        bare: 1,
-      },
-    ],
-    3,
+    8008,
   );
 }

@@ -421,7 +421,7 @@ describe("details, availability, comps and catalog samples", () => {
     expect(searchUrl(requests).searchParams.get("filter")).toContain("buyingOptions:{FIXED_PRICE}");
   });
 
-  test("catalog sample: summaries plus item specifics for the first N items", async () => {
+  test("catalog sample: summaries plus item specifics, barcode and product data for the first N", async () => {
     const { http, requests } = api(undefined, itemRoute(fixture("ebay", "item.json")));
     const sample = await ebay.catalogSample(
       { text: "garmin fenix", items: 2, details: 1 },
@@ -442,6 +442,13 @@ describe("details, availability, comps and catalog samples", () => {
         "Case Size": "51 mm",
         Lens: "Sapphire Crystal",
       },
+      gtins: ["0753759000001"],
+      epid: "6005110",
+      product: {
+        title: "Garmin fenix 8 51mm AMOLED Sapphire GPS Watch",
+        mpns: ["010-02905-10"],
+        gtins: ["0753759000001"],
+      },
     });
     expect(sample[1]).toEqual({
       itemId: "v1|110000000002|0",
@@ -452,6 +459,9 @@ describe("details, availability, comps and catalog samples", () => {
       categoryPath: null,
       mpn: null,
       aspects: {},
+      gtins: [],
+      epid: null,
+      product: null,
     });
     expect(requests.filter((r) => r.url.includes("/item/"))).toHaveLength(1);
   });

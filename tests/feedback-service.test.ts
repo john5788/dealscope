@@ -46,10 +46,10 @@ beforeEach(() => {
   ({ db, owner: me, friend } = testDb());
   const s = garminSample();
   const mined = mineSample(s.items);
-  const sample = { query: "garmin fenix", items: s.items.length, details: s.details };
+  const sample = { query: "garmin fenix 8", items: s.items.length, details: s.details };
   applyMining(db, mined, sample, T0);
   applyMining(db, mined, sample, T0);
-  f8 = getModelByKey(db, "garmin|fenix|8")?.id ?? 0;
+  f8 = getModelByKey(db, "code:0100290500")?.id ?? 0;
 });
 
 async function observe(
@@ -76,7 +76,7 @@ async function observe(
   );
   return { ids, searchId };
 }
-const fenix = (price: number, title = "Garmin Fenix 8 51mm Sapphire") =>
+const fenix = (price: number, title = "Garmin Fenix 8 51mm AMOLED") =>
   item(`f${++n}`, price, title);
 const score = (userId: number, id: number) =>
   scoreListings(db, userId, [id], { query: "garmin fenix 8", now: NOW }).get(id);
@@ -239,7 +239,7 @@ describe("preferences learned from feedback", () => {
   test("a pattern becomes a suggestion; accepted, it's a visible rule; dismissed, it's not proposed again", async () => {
     const { ids } = await observe(
       me,
-      [1, 2, 3].map(() => fenix(150, "Garmin Fenix 8 51mm for parts")),
+      [1, 2, 3].map(() => fenix(150, "Garmin Fenix 8 51mm AMOLED for parts")),
     );
     for (const id of ids) giveFeedback(db, me, { listingId: id, vote: -1, by: "user" }, NOW);
     const [s] = feedbackSuggestions(db, me);
@@ -294,13 +294,8 @@ describe("market knowledge permissions", () => {
       "needs a price",
     );
     expect(() =>
-      addMarketObservations(
-        db,
-        me,
-        [{ kind: "sold", modelId: f8, price: 500, constraints: { size: "52mm" } }],
-        NOW,
-      ),
-    ).toThrow("Known: 47mm, 51mm");
+      addMarketObservations(db, me, [{ kind: "sold", modelId: 99999, price: 500 }], NOW),
+    ).toThrow("Unknown product");
   });
 
   test("seller notes are personal", async () => {
@@ -326,14 +321,13 @@ describe("ranked results", () => {
       [500, 510, 520, 530, 540].map((price) => ({
         kind: "sold" as const,
         modelId: f8,
-        constraints: { size: "51mm", sapphire: "sapphire" },
         price,
       })),
       NOW,
     );
     const { searchId } = await observe(
       me,
-      [fenix(560), fenix(480), fenix(25, "Garmin Fenix 8 51mm Sapphire band")],
+      [fenix(560), fenix(480), fenix(25, "Garmin Fenix 8 51mm AMOLED band")],
       "garmin fenix 8",
     );
     const r = searchResults(db, me, searchId, { now: NOW, sort: "score" });
@@ -342,8 +336,8 @@ describe("ranked results", () => {
   });
 
   test("a want's view ranks by match level, then score", async () => {
-    const w = createWant(db, me, { spec: "Fenix 8 51mm sapphire", createdBy: "user" }, NOW);
-    await observe(friend, [fenix(600), fenix(550), fenix(500, "Garmin Fenix 8 51mm")]);
+    const w = createWant(db, me, { spec: "Fenix 8 51mm AMOLED", createdBy: "user" }, NOW);
+    await observe(friend, [fenix(600), fenix(550), fenix(500, "Garmin Fenix 8 watch")]);
     const r = wantResults(db, me, w.wantId, NOW);
     expect(r.map((m) => [m.level, m.score > 0])).toEqual([
       ["match", true],

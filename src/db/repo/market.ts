@@ -12,33 +12,28 @@ import type {
 
 // ------------------------------------------------------------------------------- observations
 
-type RawObs = Omit<MarketObservation, "constraints"> & { constraints: string };
 const OBS_COLUMNS = `id, reported_by AS reportedBy, kind, model_id AS modelId, scope,
-  constraints_json AS constraints, listing_id AS listingId, price, price_low AS priceLow,
+  listing_id AS listingId, price, price_low AS priceLow,
   price_high AS priceHigh, count, condition, period_start AS periodStart, period_end AS periodEnd,
   expires_at AS expiresAt, source_label AS sourceLabel, evidence, confidence, visibility,
   created_at AS createdAt, retired_at AS retiredAt`;
-const parseObs = (r: RawObs): MarketObservation => ({
-  ...r,
-  constraints: JSON.parse(r.constraints),
-});
+const parseObs = (r: MarketObservation): MarketObservation => r;
 
 export type NewObservation = Omit<MarketObservation, "id" | "createdAt" | "retiredAt">;
 
 export function insertObservationRow(db: Database, o: NewObservation, at: string): number {
   const row = db
     .query<{ id: number }, (string | number | null)[]>(
-      `INSERT INTO market_observations (reported_by, kind, model_id, scope, constraints_json, listing_id,
+      `INSERT INTO market_observations (reported_by, kind, model_id, scope, listing_id,
          price, price_low, price_high, count, condition, period_start, period_end, expires_at,
          source_label, evidence, confidence, visibility, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     )
     .get(
       o.reportedBy,
       o.kind,
       o.modelId,
       o.scope,
-      JSON.stringify(o.constraints),
       o.listingId,
       o.price,
       o.priceLow,
@@ -60,7 +55,9 @@ export function insertObservationRow(db: Database, o: NewObservation, at: string
 
 export function getObservation(db: Database, id: number): MarketObservation | null {
   const r = db
-    .query<RawObs, [number]>(`SELECT ${OBS_COLUMNS} FROM market_observations WHERE id = ?`)
+    .query<MarketObservation, [number]>(
+      `SELECT ${OBS_COLUMNS} FROM market_observations WHERE id = ?`,
+    )
     .get(id);
   return r ? parseObs(r) : null;
 }
@@ -91,7 +88,7 @@ export function visibleObservations(
     params.push(opts.listingId);
   }
   return db
-    .query<RawObs, (string | number)[]>(
+    .query<MarketObservation, (string | number)[]>(
       `SELECT ${OBS_COLUMNS} FROM market_observations WHERE ${where.join(" AND ")} ORDER BY id`,
     )
     .all(...params)
@@ -113,7 +110,6 @@ export type ObservationPatch = Partial<
     | "evidence"
     | "confidence"
     | "visibility"
-    | "constraints"
   >
 >;
 
@@ -130,7 +126,6 @@ const OBS_PATCH_COLUMNS: Record<keyof ObservationPatch, string> = {
   evidence: "evidence",
   confidence: "confidence",
   visibility: "visibility",
-  constraints: "constraints_json",
 };
 
 export function updateObservationRow(db: Database, id: number, patch: ObservationPatch): void {
@@ -139,7 +134,7 @@ export function updateObservationRow(db: Database, id: number, patch: Observatio
   for (const [k, v] of Object.entries(patch) as [keyof ObservationPatch, unknown][]) {
     if (v === undefined) continue;
     sets.push(`${OBS_PATCH_COLUMNS[k]} = ?`);
-    params.push(k === "constraints" ? JSON.stringify(v) : (v as string | number | null));
+    params.push(v as string | number | null);
   }
   if (sets.length === 0) return;
   db.run(`UPDATE market_observations SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
@@ -263,41 +258,24 @@ export interface PurchaseRow {
   userId: number;
   listingId: number | null;
   modelId: number | null;
-  constraints: Record<string, string>;
   price: number;
   condition: string | null;
   boughtAt: string;
   share: boolean;
 }
 
-type RawPurchase = Omit<PurchaseRow, "constraints" | "share"> & {
-  constraints: string;
-  share: number;
-};
+type RawPurchase = Omit<PurchaseRow, "share"> & { share: number };
 const PURCHASE_COLUMNS = `id, user_id AS userId, listing_id AS listingId, model_id AS modelId,
-  constraints_json AS constraints, price, condition, bought_at AS boughtAt, share`;
-const parsePurchase = (r: RawPurchase): PurchaseRow => ({
-  ...r,
-  constraints: JSON.parse(r.constraints) as Record<string, string>,
-  share: r.share === 1,
-});
+  price, condition, bought_at AS boughtAt, share`;
+const parsePurchase = (r: RawPurchase): PurchaseRow => ({ ...r, share: r.share === 1 });
 
 export function insertPurchase(db: Database, p: Omit<PurchaseRow, "id">): number {
   const row = db
     .query<{ id: number }, (string | number | null)[]>(
-      `INSERT INTO purchases (user_id, listing_id, model_id, constraints_json, price, condition, bought_at, share)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+      `INSERT INTO purchases (user_id, listing_id, model_id, price, condition, bought_at, share)
+       VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     )
-    .get(
-      p.userId,
-      p.listingId,
-      p.modelId,
-      JSON.stringify(p.constraints),
-      p.price,
-      p.condition,
-      p.boughtAt,
-      p.share ? 1 : 0,
-    );
+    .get(p.userId, p.listingId, p.modelId, p.price, p.condition, p.boughtAt, p.share ? 1 : 0);
   if (!row) throw new Error("insert into purchases returned no id");
   return row.id;
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Want match levels, the per-user listing view and query generation (design §7.1, §7.3, §16).
+// Want match levels, the per-user listing view and query generation, for wants that name specific
+// products or a whole line (design §7.1, §7.3, §16; docs/design/specific-products.md §3.4).
 import { describe, expect, test } from "bun:test";
 import type { ClaimFact } from "../src/domain/claims.ts";
 import type { CatalogModel } from "../src/domain/classify.ts";
@@ -8,71 +9,58 @@ import {
   type ListingFacts,
   matchLevel,
   scopeModels,
+  sellerName,
   viewFor,
   type WantSpec,
 } from "../src/domain/matching.ts";
 
-const model = (id: number, key: string, display: string, extra: Partial<CatalogModel> = {}) => {
-  const [brand, family, m] = key.split("|") as [string, string, string];
-  return {
-    id,
-    key,
-    brand,
-    family,
-    model: m,
-    series: m.split(" ")[0] || null,
-    displayName: display,
-    status: "established" as const,
-    aliases: [`${family} ${m}`.trim()],
-    axes: [
-      { axis: "case size", value: "47mm" },
-      { axis: "case size", value: "51mm" },
-      { axis: "lens", value: "glass" },
-      { axis: "lens", value: "sapphire" },
-    ],
-    ...extra,
-  } satisfies CatalogModel;
-};
-const F7 = model(1, "garmin|fenix|7", "Garmin Fenix 7");
-const F8 = model(2, "garmin|fenix|8", "Garmin Fenix 8");
-const F8PRO = model(3, "garmin|fenix|8 pro", "Garmin Fenix 8 Pro");
-const F9PRO = model(4, "garmin|fenix|9 pro", "Garmin Fenix 9 Pro", { status: "provisional" });
-const A72 = model(5, "sony|a7|2", "Sony a7 II", {
-  aliases: ["a7 2", "ilce 7 2"],
-  axes: [
-    { axis: "configuration", value: "body" },
-    { axis: "configuration", value: "kit" },
-  ],
+const FENIX8 = { key: "garmin|fenix 8", name: "Garmin Fenix 8" };
+const FENIX7 = { key: "garmin|fenix 7", name: "Garmin Fenix 7" };
+const M18 = { key: "milwaukee|m18", name: "Milwaukee M18" };
+const product = (
+  id: number,
+  displayName: string,
+  line: CatalogModel["line"],
+  aliases: string[],
+  extra: Partial<CatalogModel> = {},
+): CatalogModel => ({
+  id,
+  key: `code:${id}`,
+  brand: displayName.split(" ")[0]?.toLowerCase() ?? "",
+  line,
+  displayName,
+  status: "established",
+  aliases,
+  ...extra,
 });
-const MODELS = [F7, F8, F8PRO, F9PRO, A72];
+const F8_47 = product(1, "Garmin Fenix 8 47mm AMOLED", FENIX8, ["47mm amoled"]);
+const F8_51 = product(2, "Garmin Fenix 8 51mm AMOLED", FENIX8, ["51mm amoled"]);
+const F8_47S = product(3, "Garmin Fenix 8 47mm Solar", FENIX8, ["47mm solar"]);
+const F7 = product(4, "Garmin Fenix 7 47mm", FENIX7, []);
+const HO = product(5, "Milwaukee M18 High Output XC6.0 Battery 48-11-1865", M18, [
+  "high output xc6.0",
+]);
+const ZAP = product(6, "Acme Zap 4 Drill", null, ["zap 4"], { status: "provisional" });
+const MODELS = [F8_47, F8_51, F8_47S, F7, HO, ZAP];
 const statusOf = (id: number) => MODELS.find((m) => m.id === id)?.status ?? null;
+const lineOf = (id: number) => MODELS.find((m) => m.id === id)?.line?.key ?? null;
 
 const ME = 1;
 const SAM = 2;
-const facts = (over: Partial<ListingFacts> & { modelId?: number | null } = {}): ListingFacts => {
-  const { modelId = 2, ...rest } = over;
-  return {
-    listingId: 10,
-    title: "Garmin Fenix 8 51mm sapphire",
-    classification: {
-      modelId,
-      family: "garmin|fenix",
-      axes: { "case size": "51mm", lens: "sapphire" },
-      flags: [],
-    },
-    claims: [],
-    signals: [],
-    ...rest,
-  };
-};
-const claim = (
-  attr: string,
-  value: string,
-  userId: number,
-  source: ClaimFact["source"] = "user",
-): ClaimFact => ({
+const facts = (
+  c: Partial<NonNullable<ListingFacts["classification"]>> = {},
+  over: Partial<ListingFacts> = {},
+): ListingFacts => ({
+  listingId: 10,
+  title: "Garmin Fenix 8 51mm AMOLED",
+  classification: { modelId: 2, candidates: [], line: FENIX8.key, flags: [], ...c },
+  claims: [],
+  signals: [],
+  ...over,
+});
+const claim = (value: string, userId: number, source: ClaimFact["source"] = "user"): ClaimFact => ({
   id: Math.floor(Math.random() * 1e9),
-  attr,
+  attr: "model",
   value,
   source,
   userId,
@@ -81,172 +69,146 @@ const claim = (
   withdrawn: false,
 });
 
-const F8_51_SAPPHIRE = {
-  modelId: 2,
-  family: "garmin|fenix",
-  axes: { "case size": "51mm", lens: "sapphire" },
-  flags: [],
-};
-
 const want = (over: Partial<WantSpec> = {}): WantSpec => ({
-  modelId: 2,
-  scope: "model",
-  constraints: { "case size": "51mm", lens: "sapphire" },
+  productIds: [2],
+  line: null,
   textFilter: null,
   ...over,
 });
-const level = (w: WantSpec, f: ListingFacts, userId = ME) => {
-  const scope = scopeModels(w, MODELS);
-  return matchLevel(w, viewFor(f, userId, statusOf), scope);
-};
+const view = (f: ListingFacts, userId = ME) => viewFor(f, userId, statusOf, (id) => id, lineOf);
+const level = (w: WantSpec, f: ListingFacts, userId = ME) =>
+  matchLevel(w, view(f, userId), scopeModels(w, MODELS));
 
 describe("match levels", () => {
-  test("match: in scope, every constraint known and equal, nothing in doubt", () => {
+  test("match: the listing is one of the want's products", () => {
     expect(level(want(), facts())).toEqual({ level: "match", reasons: [] });
+    expect(level(want({ productIds: [1, 2] }), facts()).level).toBe("match");
   });
 
-  test("a narrower listing matches a broader want", () => {
-    expect(level(want({ constraints: { "case size": "51mm" } }), facts()).level).toBe("match");
-  });
-
-  test("likely: a constrained axis is unknown", () => {
-    const f = facts({
-      classification: {
-        modelId: 2,
-        family: "garmin|fenix",
-        axes: { "case size": "51mm" },
-        flags: [],
-      },
-    });
-    expect(level(want(), f)).toEqual({ level: "likely", reasons: ["lens unknown"] });
-  });
-
-  test("likely: uncertain, provisional or for parts", () => {
-    const uncertain = facts({
-      classification: { ...F8_51_SAPPHIRE, flags: ["uncertain"] },
-    });
-    expect(level(want(), uncertain).level).toBe("likely");
-    const provisional = facts({ modelId: 4 });
-    expect(level(want({ modelId: 4, constraints: {} }), provisional)).toEqual({
-      level: "likely",
-      reasons: ["the model is provisional"],
-    });
-    expect(level(want(), facts({ signals: ["for_parts"] })).level).toBe("likely");
-  });
-
-  test("likely: a disputed attribute is never a match", () => {
-    const f = facts({ claims: [claim("lens", "sapphire", SAM), claim("lens", "glass", 3)] });
-    expect(level(want(), f)).toEqual({ level: "likely", reasons: ["lens disputed"] });
-  });
-
-  test("mismatch: another model, a conflicting axis, or an accessory", () => {
-    expect(level(want(), facts({ modelId: 3 })).level).toBe("mismatch");
-    const small = facts({
-      classification: {
-        modelId: 2,
-        family: "garmin|fenix",
-        axes: { "case size": "47mm" },
-        flags: [],
-      },
-    });
-    expect(level(want(), small)).toEqual({
+  test("mismatch: another product, even in the same line", () => {
+    expect(level(want(), facts({ modelId: 1 }))).toEqual({
       level: "mismatch",
-      reasons: ["case size is 47mm, not 51mm"],
+      reasons: ["a different product"],
     });
-    const band = facts({
-      classification: { ...F8_51_SAPPHIRE, flags: ["accessory"] },
-    });
-    expect(level(want(), band).level).toBe("mismatch");
   });
 
-  test("your own claim decides in your view, and only yours", () => {
-    const f = facts({ claims: [claim("case size", "47mm", ME), claim("case size", "51mm", SAM)] });
+  test("likely: one of the listing's candidates is wanted", () => {
+    const f = facts({ modelId: null, candidates: [1, 3] });
+    expect(level(want({ productIds: [1] }), f)).toEqual({
+      level: "likely",
+      reasons: ["could be one of 2 products"],
+    });
+    // None of them wanted: not this.
+    expect(level(want(), f).level).toBe("mismatch");
+  });
+
+  test("a line want takes any product in the line, and candidates all in it", () => {
+    const line = want({ productIds: [], line: FENIX8.key });
+    expect(level(line, facts({ modelId: 1 })).level).toBe("match");
+    expect(level(line, facts({ modelId: null, candidates: [1, 3] })).level).toBe("match");
+    expect(level(line, facts({ modelId: 4, line: FENIX7.key })).level).toBe("mismatch");
+  });
+
+  test("likely: the product isn't known, still being learned, or for parts", () => {
+    expect(level(want(), facts({ modelId: null }))).toEqual({
+      level: "likely",
+      reasons: ["the product isn't known"],
+    });
+    const zap = facts({ modelId: 6, line: null }, { title: "Acme Zap 4" });
+    expect(level(want({ productIds: [6] }), zap)).toEqual({
+      level: "likely",
+      reasons: ["the product is still being learned"],
+    });
+    expect(level(want(), facts({}, { signals: ["for_parts"] })).level).toBe("likely");
+  });
+
+  test("mismatch: an accessory", () => {
+    expect(level(want(), facts({ flags: ["accessory"] })).level).toBe("mismatch");
+  });
+
+  test("your own claim decides in your view; others see a dispute", () => {
+    const f = facts({}, { claims: [claim("1", ME), claim("2", SAM)] });
     expect(level(want(), f, ME).level).toBe("mismatch");
     expect(level(want(), f, SAM).level).toBe("match");
-    // Anyone else sees two people disagreeing.
-    expect(level(want(), f, 3)).toEqual({ level: "likely", reasons: ["case size disputed"] });
+    expect(level(want(), f, 3)).toEqual({
+      level: "likely",
+      reasons: ["which product it is is disputed"],
+    });
   });
 
-  test("someone else's claim is the shared value for everyone without their own", () => {
-    const f = facts({ claims: [claim("case size", "47mm", ME)] });
-    expect(level(want(), f, SAM).level).toBe("mismatch");
-  });
-
-  test("a model claim moves the listing in or out of scope", () => {
-    const f = facts({ modelId: 1, claims: [claim("model", "2", SAM)] });
+  test("a claim settles a listing that could be one of several", () => {
+    const f = facts({ modelId: null, candidates: [1, 2] }, { claims: [claim("2", SAM)] });
     expect(level(want(), f, ME).level).toBe("match");
+    expect(view(f, ME).candidates).toEqual([]);
   });
 
   test('a wrong-product claim (model "none") is a mismatch, for whoever\'s view it decides', () => {
-    const f = facts({ claims: [claim("model", "none", ME)] });
+    const f = facts({}, { claims: [claim("none", ME)] });
     expect(level(want(), f, ME)).toEqual({
       level: "mismatch",
       reasons: ["said to be the wrong product"],
     });
-    expect(viewFor(f, ME, statusOf).modelId).toBeNull();
-  });
-
-  test("a listing with no model: likely at best", () => {
-    expect(level(want(), facts({ modelId: null })).level).toBe("likely");
-  });
-
-  test("series and family scopes", () => {
-    const series = want({ scope: "series", constraints: {} });
-    expect(level(series, facts({ modelId: 3 })).level).toBe("match");
-    expect(level(series, facts({ modelId: 1 })).level).toBe("mismatch");
-    const family = want({ scope: "family", constraints: {} });
-    expect(level(family, facts({ modelId: 1 })).level).toBe("match");
-    expect(level(family, facts({ modelId: 5 })).level).toBe("mismatch");
+    expect(view(f, ME).modelId).toBeNull();
   });
 
   test("a temporary want matches on its text filter, and only as likely", () => {
-    const w = want({ modelId: null, constraints: {}, textFilter: 'fenix 8 +"pro 2"' });
-    const yes = facts({ title: "Garmin Fenix 8 Pro 2 51mm", modelId: 3 });
-    const no = facts({ title: "Garmin Fenix 8 Pro 51mm", modelId: 3 });
-    expect(level(w, yes)).toEqual({ level: "likely", reasons: ["matched on text only"] });
-    expect(level(w, no).level).toBe("mismatch");
+    const w = want({ productIds: [], textFilter: 'fenix 8 +"pro 2"' });
+    expect(level(w, facts({}, { title: "Garmin Fenix 8 Pro 2 51mm" }))).toEqual({
+      level: "likely",
+      reasons: ["matched on text only"],
+    });
+    expect(level(w, facts({}, { title: "Garmin Fenix 8 Pro 51mm" })).level).toBe("mismatch");
   });
 
-  test("a text filter on a model want narrows it", () => {
-    const w = want({ constraints: {}, textFilter: "-titanium" });
+  test("a text filter on a product want narrows it", () => {
+    const w = want({ textFilter: "-titanium" });
     expect(level(w, facts()).level).toBe("match");
-    expect(level(w, facts({ title: "Garmin Fenix 8 51mm titanium" })).level).toBe("mismatch");
+    expect(level(w, facts({}, { title: "Garmin Fenix 8 51mm titanium" })).level).toBe("mismatch");
+  });
+});
+
+describe("the listing view", () => {
+  test("its line comes from its product", () => {
+    expect(view(facts({ modelId: 5, line: null })).line).toBe(M18.key);
+  });
+  test("candidates follow merges", () => {
+    const f = facts({ modelId: null, candidates: [7, 1] });
+    const v = viewFor(f, ME, statusOf, (id) => (id === 7 ? 3 : id), lineOf);
+    expect(v.candidates).toEqual([3, 1]);
   });
 });
 
 describe("query generation", () => {
-  test("the model's name, each constraint on its own, and the spacing variant", () => {
-    expect(generateQueries(want(), MODELS)).toEqual([
-      "fenix 8",
-      "fenix 8 51mm",
-      "fenix 8 sapphire",
-      "fenix8",
+  test("a product's line and what sets it apart, then the line written without spaces", () => {
+    expect(generateQueries(want(), MODELS)).toEqual(["fenix 8 51mm amoled", "fenix8 51mm amoled"]);
+  });
+  test("several products, each its own search", () => {
+    expect(generateQueries(want({ productIds: [2, 1] }), MODELS)).toEqual([
+      "fenix 8 51mm amoled",
+      "fenix 8 47mm amoled",
+      "fenix8 51mm amoled",
     ]);
   });
-  test("the name as sellers write it, not the normalized alias", () => {
-    expect(
-      generateQueries(want({ modelId: 5, constraints: { configuration: "body" } }), MODELS),
-    ).toEqual(["a7 ii", "a7 ii body", "a7ii"]);
+  test("a line want searches the line", () => {
+    expect(generateQueries(want({ productIds: [], line: FENIX8.key }), MODELS)).toEqual([
+      "fenix 8",
+      "fenix8",
+    ]);
+    expect(generateQueries(want({ productIds: [5] }), MODELS)).toEqual(["m18 high output xc6.0"]);
   });
-  test("series and family scopes search the wider name", () => {
-    expect(generateQueries(want({ modelId: 3, scope: "series", constraints: {} }), MODELS)).toEqual(
-      ["fenix 8", "fenix8"],
-    );
-    expect(generateQueries(want({ scope: "family", constraints: {} }), MODELS)).toEqual(["fenix"]);
+  test("a product without a line searches its name without the brand", () => {
+    expect(sellerName(ZAP)).toBe("zap 4 drill");
+    expect(generateQueries(want({ productIds: [6] }), MODELS)).toEqual([
+      "zap 4 drill",
+      "zap4drill",
+    ]);
   });
   test("a temporary want searches its text", () => {
     expect(
-      generateQueries(
-        want({ modelId: null, constraints: {}, textFilter: 'fenix 8 +"pro 2"' }),
-        MODELS,
-      ),
+      generateQueries(want({ productIds: [], textFilter: 'fenix 8 +"pro 2"' }), MODELS),
     ).toEqual(['fenix 8 +"pro 2"']);
   });
   test("never more than five", () => {
-    const many = want({
-      modelId: 2,
-      constraints: { "case size": "51mm", lens: "sapphire", display: "amoled", color: "black" },
-    });
-    expect(generateQueries(many, MODELS)).toHaveLength(5);
+    expect(generateQueries(want({ productIds: [1, 2, 3, 4, 5, 6] }), MODELS)).toHaveLength(5);
   });
 });

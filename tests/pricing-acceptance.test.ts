@@ -22,40 +22,41 @@ test("milestone 5: pasted sold prices change a want's range and offer, and calib
   const { db, owner: me } = testDb();
   const s = garminSample();
   const mined = mineSample(s.items);
-  const sample = { query: "garmin fenix", items: s.items.length, details: s.details };
+  const sample = { query: "garmin fenix 8", items: s.items.length, details: s.details };
   applyMining(db, mined, sample, T0);
   applyMining(db, mined, sample, T0);
 
   const w = createWant(
     db,
     me,
-    { spec: "Fenix 8 51mm sapphire", targetPrice: 550, createdBy: "agent" },
+    { spec: "Fenix 8 51mm AMOLED", targetPrice: 550, createdBy: "agent" },
     NOW,
   );
   const want = getWant(db, me, w.wantId);
-  if (!want?.modelId) throw new Error("want has no model");
+  const product = want?.productIds[0];
+  if (!want || product === undefined) throw new Error("want has no product");
 
   // Live eBay asking prices (summaries cached for at most 6 hours).
   const { http } = fakeHttp(
     ebayAskingRoute(
       [
         ...[600, 610, 620, 630, 640, 650, 660, 670, 680, 690].map((price) => ({
-          title: "Garmin Fenix 8 51mm Sapphire AMOLED",
+          title: "Garmin Fenix 8 51mm AMOLED",
           price,
         })),
-        { title: "Garmin Fenix 8 47mm", price: 500 },
-        { title: "Garmin Fenix 8 47mm", price: 520 },
+        { title: "Garmin Fenix 8 47mm AMOLED", price: 500 },
+        { title: "Garmin Fenix 8 47mm AMOLED", price: 520 },
       ],
       NOW,
     ),
   );
   await refreshAsking(
     { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) },
-    { modelId: want.modelId, constraints: want.constraints, condition: "used" },
+    { modelId: product, condition: "used" },
   );
 
   const before = wantPricing(db, me, want, NOW);
-  expect(before?.comparables.range).toMatchObject({ source: "estimated", count: 10, dropped: [] });
+  expect(before?.comparables.range).toMatchObject({ source: "estimated", count: 10, line: null });
   expect(before?.comparables.calibration).toEqual({ factor: 1, points: 0, calibrated: false });
   expect(getCalibrationRow(db, "all", "used")).toBeNull();
 
@@ -67,8 +68,7 @@ test("milestone 5: pasted sold prices change a want's range and offer, and calib
     me,
     prices.map((price) => ({
       kind: "sold" as const,
-      modelId: want.modelId as number,
-      constraints: want.constraints,
+      modelId: product,
       price,
       sourceLabel: "eBay sold, screenshot",
       evidence: pasted,
@@ -89,10 +89,10 @@ test("milestone 5: pasted sold prices change a want's range and offer, and calib
   expect(after?.offer?.offer).not.toBe(before?.offer?.offer);
   expect(after?.offer?.reason).toContain("sell around $543");
 
-  // The calibration factor: model-level sold median against the asking median (635).
+  // The calibration factor: the product's sold median against its asking median (645).
   const cal = getCalibrationRow(db, "all", "used");
   expect(cal?.points).toBe(6);
-  expect(cal?.factor).toBeCloseTo(542.5 / 635, 2);
+  expect(cal?.factor).toBeCloseTo(542.5 / 645, 2);
   expect(after?.comparables.calibration).toMatchObject({ calibrated: true, points: 6 });
   expect(after?.comparables.estimate?.basis).toContain("calibration from 6 sales");
 });

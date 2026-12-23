@@ -91,15 +91,19 @@ export function expiredScratchSearches(
     .all(now);
 }
 
-/** SYSTEM QUERY (crosses users on purpose): provisional models that active wants point at. */
-export function provisionalWantModels(
-  db: Database,
-): { brand: string; family: string; model: string }[] {
+/**
+ * SYSTEM QUERY (crosses users on purpose): provisional products that active wants name, as the
+ * phrase a catalog lookup samples (their names).
+ */
+export function provisionalWantedProducts(db: Database): string[] {
   return db
-    .query<{ brand: string; family: string; model: string }, []>(
-      `SELECT DISTINCT m.brand, m.family, m.model FROM wants w
-       JOIN catalog_models m ON m.id = w.model_id
-       WHERE w.status = 'active' AND m.status = 'provisional' AND m.merged_into IS NULL`,
+    .query<{ name: string }, []>(
+      `SELECT DISTINCT m.display_name AS name FROM wants w
+       JOIN want_products p ON p.want_id = w.id
+       JOIN catalog_models m ON m.id = p.model_id
+       WHERE w.status = 'active' AND m.status = 'provisional' AND m.merged_into IS NULL
+       ORDER BY name`,
     )
-    .all();
+    .all()
+    .map((r) => r.name);
 }

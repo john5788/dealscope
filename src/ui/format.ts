@@ -121,7 +121,7 @@ export function isAuctionOnly(i: Pick<ResultItem, "buying">): boolean {
 }
 
 /**
- * eBay's buying formats as badges: the auction's bids and time left (and what the model usually
+ * eBay's buying formats as badges: the auction's bids and time left (and what the product usually
  * goes for, when known), Buy It Now, Best Offer.
  */
 export function buyingBadges(
@@ -148,7 +148,7 @@ export function buyingBadges(
       out.push({
         text: `usually ~${money(i.typical.price)}`,
         kind: "buying",
-        title: `What this model usually goes for: ${i.typical.label}`,
+        title: `What this product usually goes for: ${i.typical.label}`,
       });
   }
   if (b.formats.includes("buy_it_now"))
@@ -303,7 +303,6 @@ export const observationLabel = (k: string): string =>
   OBSERVATION_KINDS.find((x) => x.value === k)?.label ?? k;
 
 export const NOTE_KINDS: { value: string; label: string }[] = [
-  { value: "valid_combo", label: "Which combinations exist" },
   { value: "identify", label: "How to identify it" },
   { value: "issue", label: "Known issue (ask the seller)" },
   { value: "value_factor", label: "What changes its value" },

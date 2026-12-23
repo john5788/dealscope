@@ -15,14 +15,19 @@ import {
   weightedQuantile,
 } from "../src/domain/estimate.ts";
 
-const F8 = { size: "51mm", sapphire: "sapphire" };
 const point = (price: number, over: Partial<CompPoint> = {}): CompPoint => ({
   source: "reported_sold",
   price,
   weight: 1,
   ageDays: 5,
-  axes: F8,
   ...over,
+});
+const own = (
+  points: CompPoint[],
+  estimate: Parameters<typeof chooseRange>[0]["estimate"] = null,
+) => ({
+  points,
+  estimate,
 });
 
 describe("weighting", () => {
@@ -53,51 +58,57 @@ describe("choosing a comparable range", () => {
       ...[500, 520, 540].map((p) => point(p, { source: "local_sold" })),
       ...[480, 500, 510, 530, 560].map((p) => point(p)),
     ];
-    const r = chooseRange(pts, F8, null);
+    const r = chooseRange(own(pts));
     expect(r).toMatchObject({
       source: "reported_sold",
       count: 5,
       median: 510,
       low: 480,
       high: 560,
+      line: null,
     });
-    expect(r?.dropped).toEqual([]);
   });
 
   test("the estimate stands in when real sales are thin", () => {
     const est = { median: 515, low: 490, high: 545, count: 18, ageDays: 0 };
-    const r = chooseRange([point(500), point(520)], F8, est);
-    expect(r).toMatchObject({ source: "estimated", median: 515, count: 18 });
+    const r = chooseRange(own([point(500), point(520)], est));
+    expect(r).toMatchObject({ source: "estimated", median: 515, count: 18, line: null });
   });
 
-  test("a thin variant falls back to a broader set, dropping what adds most, and says so", () => {
-    const pts = [
-      point(560),
-      point(570),
-      point(540, { axes: { size: "51mm" } }),
-      point(530, { axes: { size: "51mm" } }),
-      point(550, { axes: { size: "51mm", sapphire: "sapphire" } }),
-      point(500, { axes: { size: "47mm", sapphire: "sapphire" } }),
-    ];
-    // Sapphire known on 4, size 51 on 5: dropping sapphire adds more.
-    const r = chooseRange(pts, F8, null);
-    expect(r).toMatchObject({ source: "reported_sold", dropped: ["sapphire"], count: 5 });
+  test("a thin product falls back to its whole line, and says so", () => {
+    const mine = [point(560), point(570)];
+    const siblings = [point(540), point(530), point(550), point(500)];
+    const r = chooseRange(own(mine), {
+      name: "Garmin Fenix 8",
+      points: [...mine, ...siblings],
+      estimate: null,
+    });
+    expect(r).toMatchObject({ source: "reported_sold", count: 6, line: "Garmin Fenix 8" });
     expect(r?.confidence).toBe("low");
-    expect(r?.note).toContain("all sapphire values");
+    expect(r?.note).toBe(
+      "based on all Garmin Fenix 8 products (6 reported sales); only 2 sales of this one",
+    );
   });
 
-  test("points with an unknown constrained axis don't count for that variant", () => {
-    const pts = [1, 2, 3, 4, 5].map(() => point(500, { axes: { size: "51mm" } }));
-    expect(chooseRange(pts, F8, null)?.dropped).toEqual(["sapphire"]);
+  test("the product's own estimate comes before its line's sales", () => {
+    const est = { median: 515, low: 490, high: 545, count: 18, ageDays: 0 };
+    const line = {
+      name: "Garmin Fenix 8",
+      points: [1, 2, 3, 4, 5].map(() => point(400)),
+      estimate: null,
+    };
+    expect(chooseRange(own([], est), line)).toMatchObject({ source: "estimated", line: null });
   });
 
   test("stale points are left out", () => {
     const pts = [1, 2, 3, 4, 5].map(() => point(500, { ageDays: 500 }));
-    expect(chooseRange(pts, F8, null)).toBeNull();
+    expect(chooseRange(own(pts))).toBeNull();
   });
 
   test("too little anywhere: none", () => {
-    expect(chooseRange([point(500)], F8, null)).toBeNull();
+    expect(
+      chooseRange(own([point(500)]), { name: "X", points: [point(500)], estimate: null }),
+    ).toBeNull();
     expect(MIN_POINTS).toBe(5);
   });
 });

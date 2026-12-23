@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Step 6 of a run (design §12): classification, condition signals, models found in recurring
-// leftovers, catalog lookup suggestions and want matches.
+// Step 6 of a run (design §12): classification, condition signals, catalog lookup suggestions
+// and want matches.
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
-import { getModelByKey } from "../src/db/repo/catalog.ts";
 import { listChanges } from "../src/db/repo/changes.ts";
 import { getClassifications } from "../src/db/repo/classifications.ts";
 import { signalsFor } from "../src/db/repo/conditions.ts";
@@ -26,7 +25,7 @@ beforeEach(() => {
   cl = fakeSource("craigslist");
   const s = garminSample();
   const mined = mineSample(s.items);
-  const sample = { query: "garmin fenix", items: s.items.length, details: s.details };
+  const sample = { query: "garmin fenix 8", items: s.items.length, details: s.details };
   applyMining(db, mined, sample, T0);
   applyMining(db, mined, sample, T0);
 });
@@ -60,10 +59,10 @@ describe("step 6", () => {
       searchId: search(me, "garmin"),
       trigger: "ui",
     });
-    expect(keyOf(listingId("a"))).toBe("garmin|fenix|8");
-    expect(getClassifications(db, [listingId("a")]).get(listingId("a"))?.axes).toEqual({
-      "display type": "amoled",
-      size: "51mm",
+    expect(keyOf(listingId("a"))).toBe("code:0100290500");
+    expect(getClassifications(db, [listingId("a")]).get(listingId("a"))).toMatchObject({
+      line: "garmin|fenix 8",
+      candidates: [],
     });
     expect(keyOf(listingId("c"))).toBeUndefined();
     const signals = signalsFor(db, [listingId("b")])
@@ -75,33 +74,25 @@ describe("step 6", () => {
     ]);
   });
 
-  test("words that keep following a known model become a provisional model", async () => {
-    const titles = [1, 2, 3, 4, 5].map((i) =>
-      item(`p${i}`, 1300, `Garmin Fenix 8 Pro 2 51mm #${i}`),
-    );
-    cl.script = [page(...titles.slice(0, 4))];
-    const first = await executeRun(fakeDeps(db, [cl]), {
+  test("a listing that could be one of several products keeps them as candidates", async () => {
+    cl.script = [page(item("e", 700, "Garmin Fenix 8 47mm, great shape"))];
+    await executeRun(fakeDeps(db, [cl]), {
       userId: me,
       searchId: search(me, "fenix"),
       trigger: "ui",
     });
-    expect(first.discovered).toEqual([]);
-    expect(keyOf(listingId("p1"))).toBe("garmin|fenix|8 pro");
-
-    cl.script = [page(...titles)];
-    const asked: string[] = [];
-    const second = await executeRun(
-      fakeDeps(db, [cl], { requestCatalogLookup: (p) => asked.push(p) > 0 }),
-      { userId: me, searchId: search(me, "fenix 8"), trigger: "ui" },
+    const c = getClassifications(db, [listingId("e")]).get(listingId("e"));
+    const keys = (c?.candidates ?? []).map(
+      (id) =>
+        db
+          .query<{ k: string }, [number]>(
+            "SELECT canonical_key AS k FROM catalog_models WHERE id = ?",
+          )
+          .get(id)?.k,
     );
-    expect(second.discovered).toEqual(["garmin|fenix|8 pro 2"]);
-    // eBay is asked to confirm it (design §7.2).
-    expect(asked).toEqual(["garmin fenix 8 pro 2"]);
-    expect(getModelByKey(db, "garmin|fenix|8 pro 2")).toMatchObject({
-      status: "provisional",
-      displayName: "Garmin Fenix 8 Pro 2",
-    });
-    for (const i of [1, 2, 3, 4, 5]) expect(keyOf(listingId(`p${i}`))).toBe("garmin|fenix|8 pro 2");
+    expect(c?.modelId).toBeNull();
+    expect(keys.sort()).toEqual(["code:0100290400", "code:0100290600"]);
+    expect(c?.flags).toContain("ambiguous");
   });
 
   test("a mostly unclassified run suggests a catalog lookup for its words", async () => {
@@ -120,7 +111,7 @@ describe("step 6", () => {
     expect(asked).toEqual(["acme zap"]);
 
     cl.script = [
-      page(...Array.from({ length: 10 }, (_, i) => item(`f${i}`, 600, `Garmin Fenix 8 #${i}`))),
+      page(...Array.from({ length: 10 }, (_, i) => item(`f${i}`, 600, "Garmin Fenix 8 watch"))),
     ];
     const known = await executeRun(fakeDeps(db, [cl]), {
       userId: me,
@@ -133,7 +124,7 @@ describe("step 6", () => {
   test("want matches are noted for the want's owner, once, with the run and price", async () => {
     const w = createWant(db, friend, { spec: "Fenix 8 51mm", createdBy: "user" }, T0);
     cl.script = [
-      page(item("m", 640, "Garmin Fenix 8 51mm Solar"), item("x", 300, "Garmin Fenix 7 47mm")),
+      page(item("m", 640, "Garmin Fenix 8 51mm AMOLED"), item("x", 300, "Garmin Fenix 7 47mm")),
     ];
     const s = search(me, "garmin");
     const r = await executeRun(fakeDeps(db, [cl]), { userId: me, searchId: s, trigger: "ui" });
@@ -145,7 +136,7 @@ describe("step 6", () => {
     // The searcher hears only about their own search.
     expect(listChanges(db, me).some((c) => c.kind === "want_match")).toBe(false);
 
-    cl.script = [page(item("m", 620, "Garmin Fenix 8 51mm Solar"))];
+    cl.script = [page(item("m", 620, "Garmin Fenix 8 51mm AMOLED"))];
     const again = await executeRun(fakeDeps(db, [cl]), { userId: me, searchId: s, trigger: "ui" });
     expect(again.wantMatches).toBe(0);
   });

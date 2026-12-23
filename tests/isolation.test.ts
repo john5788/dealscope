@@ -8,12 +8,7 @@ import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { createInvite, createToken, hashPassword } from "../src/auth/accounts.ts";
 import { insertMember, setPasswordHash } from "../src/db/repo/auth.ts";
-import {
-  addAliases,
-  addAxisValues,
-  bumpCatalogVersion,
-  insertModel,
-} from "../src/db/repo/catalog.ts";
+import { addAliases, addCodes, bumpCatalogVersion, insertModel } from "../src/db/repo/catalog.ts";
 import { upsertListing } from "../src/db/repo/listings.ts";
 import { insertClient, insertGrant } from "../src/db/repo/oauth.ts";
 import { putReference } from "../src/db/repo/source-reference.ts";
@@ -164,7 +159,7 @@ const TABLE: Row[] = [
   ["list_runs", (i) => ({ searchId: i.a.search }), (i) => ({ searchId: i.b.search })],
   ["get_results", (i) => ({ searchId: i.a.search }), (i) => ({ searchId: i.b.search })],
   ["list_wants", () => ({})],
-  ["create_want", (i) => ({ modelId: i.m1, constraints: { size: "47mm" } })],
+  ["create_want", (i) => ({ productIds: [i.m1] })],
   [
     "update_want",
     (i) => ({ wantId: i.a.want, targetPrice: 300 }),
@@ -204,7 +199,7 @@ const TABLE: Row[] = [
   ["clear_feedback", (i) => ({ listingId: i.bListing })],
   ["add_claim", (i) => ({ listingId: i.aListing2, attr: "model", value: String(i.m1) })],
   ["withdraw_claim", (i) => ({ claimId: i.a.claim }), (i) => ({ claimId: i.b.claim })],
-  ["resolve_attribute", (i) => ({ listingId: i.aListing2, attr: "size", value: "47mm" })],
+  ["resolve_attribute", (i) => ({ listingId: i.aListing2, attr: "model", value: String(i.m1) })],
   ["add_market_observations", (i) => ({ items: [{ kind: "retail", modelId: i.m1, price: 799 }] })],
   ["list_market_observations", () => ({})],
   [
@@ -222,16 +217,12 @@ const TABLE: Row[] = [
   ["record_purchase", (i) => ({ listingId: i.aListing, price: 400 })],
   ["list_purchases", () => ({})],
   ["search_catalog", () => ({ q: "fenix" })],
-  ["get_model", (i) => ({ modelId: i.m1 })],
+  ["get_product", (i) => ({ modelId: i.m1 })],
   ["request_catalog_lookup", () => ({ phrase: "garmin venu" })],
-  ["find_model", () => ({ brand: "Garmin", name: "Fenix 8" })],
-  ["add_model", () => ({ brand: "Garmin", name: "Venu 3" })],
+  ["find_product", () => ({ brand: "Garmin", name: "x", partNumber: "010-02904-00" })],
+  ["add_product", () => ({ brand: "Garmin", name: "Venu 3S", partNumber: "010-02785-01" })],
   ["list_new_models", () => ({})],
-  [
-    "get_comparables",
-    (i) => ({ modelId: i.m1, constraints: { size: "51mm" } }),
-    (i) => ({ wantId: i.b.want }),
-  ],
+  ["get_comparables", (i) => ({ modelId: i.m1 }), (i) => ({ wantId: i.b.want })],
   ["list_comparisons", () => ({})],
   ["create_comparison", (i) => ({ name: "mine", listingIds: [i.aListing] })],
   [
@@ -276,7 +267,9 @@ const TABLE: Row[] = [
   ["recheck_listings", () => ({})],
   ["delete_model", (i) => ({ modelId: i.m4 })],
   ["merge_models", (i) => ({ from: i.m2, into: i.m3 })],
-  ["split_model", (i) => ({ modelId: i.m3, aliases: ["fr965"], displayName: "FR965" })],
+  ["split_model", (i) => ({ modelId: i.m3, codes: ["010-02809-01"], displayName: "FR965" })],
+  ["rename_product", (i) => ({ modelId: i.m1, displayName: "Garmin Fenix 8 47mm AMOLED" })],
+  ["move_product_line", (i) => ({ modelId: i.m1, line: "Fenix" })],
   ["list_activity", () => ({})],
   ["undo", (i) => ({ activityId: i.a.activity }), (i) => ({ activityId: i.b.activity })],
   ["retire_model_note", (i) => ({ noteId: i.a.modelNote }), (i) => ({ noteId: i.b.modelNote })],
@@ -315,28 +308,41 @@ function listing(w: OpsWorld, id: string, title: string): number {
   );
 }
 
-function model(w: OpsWorld, key: string, name: string, aliases: string[], sizes: string[]): number {
-  const [brand, family, rest] = key.split("|") as [string, string, string];
+function model(
+  w: OpsWorld,
+  line: string,
+  name: string,
+  aliases: string[],
+  codes: string[],
+): number {
   const { id } = insertModel(
     w.db,
-    { key, brand, family, model: rest, series: null, displayName: name, status: "established" },
+    {
+      key: `code:${codes[0]}`,
+      brand: "garmin",
+      line: { key: `garmin|${line.toLowerCase()}`, name: `Garmin ${line}` },
+      displayName: name,
+      status: "established",
+    },
     T0,
   );
   addAliases(w.db, id, aliases);
-  addAxisValues(
-    w.db,
-    id,
-    sizes.map((value) => ({ axis: "size", value, origin: "title" as const })),
-  );
+  addCodes(w.db, id, codes);
   return id;
 }
 
 async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
   w.env.sources = [w.facebook];
-  const m1 = model(w, "garmin|fenix|8", "Fenix 8", ["fenix 8"], ["47mm", "51mm"]);
-  const m2 = model(w, "garmin|forerunner|265", "Forerunner 265", ["forerunner 265"], []);
-  const m3 = model(w, "garmin|forerunner|965", "Forerunner 965", ["forerunner 965", "fr965"], []);
-  const m4 = model(w, "garmin|venu|3", "Venu 3", ["venu 3"], []);
+  const m1 = model(w, "Fenix 8", "Garmin Fenix 8 47mm", ["47mm"], ["0100290400"]);
+  const m2 = model(w, "Forerunner 265", "Garmin Forerunner 265", [], ["0100281000"]);
+  const m3 = model(
+    w,
+    "Forerunner 965",
+    "Garmin Forerunner 965",
+    ["fr965"],
+    ["0100280900", "0100280901"],
+  );
+  const m4 = model(w, "Venu 3", "Garmin Venu 3", [], ["0100278500"]);
   bumpCatalogVersion(w.db, T0);
   putReference(
     w.db,
@@ -353,7 +359,7 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
     name: `${MARKER} search`,
   });
   w.facebook.script = [
-    page(item("b1", 500, "Garmin Fenix 8 51mm"), item("b2", 450, "Garmin Fenix 8 51mm sapphire")),
+    page(item("b1", 500, "Garmin Fenix 8 47mm"), item("b2", 450, "Garmin Fenix 8 47mm sapphire")),
   ];
   await call("run_search", { searchId: bSearch.id });
   const id = (sid: string) =>
@@ -365,8 +371,7 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
   const bListing = id("b1");
   const bListing2 = id("b2");
   const bWant = await call<{ want: { id: number } }>("create_want", {
-    modelId: m1,
-    constraints: { size: "51mm" },
+    productIds: [m1],
     name: `${MARKER} want`,
   });
   await call("mark_listing", { listingId: bListing, verdict: "saved", targetPrice: 400 });
@@ -405,7 +410,7 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
     ],
   });
   const shared = await call<{ ids: number[] }>("add_market_observations", {
-    items: [{ kind: "sold", modelId: m1, price: 490, constraints: { size: "51mm" } }],
+    items: [{ kind: "sold", modelId: m1, price: 490 }],
   });
   const bModelNote = await call<{ id: number }>("add_model_note", {
     modelId: m1,
@@ -422,8 +427,8 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
   await call("hide_listing", { searchId: bSearch.id, listingIds: [bListing2] });
   const bClaim = await call<{ claimId: number }>("add_claim", {
     listingId: bListing,
-    attr: "size",
-    value: "51mm",
+    attr: "model",
+    value: String(m1),
   });
   const bActivity = (
     w.db
@@ -461,7 +466,7 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
   );
   const aClaim = await call<{ claimId: number }>(
     "add_claim",
-    { listingId: aListing, attr: "size", value: "47mm" },
+    { listingId: aListing, attr: "model", value: String(m1) },
     A,
   );
   await call("mark_listing", { listingId: aListing, verdict: "saved" }, A);

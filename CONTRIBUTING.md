@@ -19,7 +19,7 @@ These aren't style preferences; a change that breaks one won't be merged.
 - **Never get around a site's protections.** If a site answers 403, a challenge page or a login wall, the source throws `SourceBlocked` and Dealscope marks it blocked. No header spoofing to beat a 403, no CAPTCHA solving, no headless browsers, no proxy rotation, no logging in (design §2.6).
 - **Never scrape eBay pages**, including sold listings. eBay is reached only through its official APIs, with production keys.
 - **Never store eBay member data:** no seller names, IDs or feedback. eBay listings are cached at most 6 hours, and the catalog keeps product facts only, never eBay prices or counts (design §7.7).
-- **No hand-written product lists.** No tables of model names, sizes or editions in code. Improve the generic normalization and mining rules instead (below).
+- **No hand-written product lists.** No tables of product names, part numbers, sizes or editions in code. Improve the generic normalization and mining rules instead (below).
 - **Never present an asking price or an estimate as a sold price.**
 - **Every user-facing capability goes in the operation registry** (`src/ops/`), so the web UI and MCP stay in step. The parity test fails otherwise.
 - **Every repository query on personal data takes a `user_id`.** The isolation test runs every operation as two users and fails if anything personal crosses over.
@@ -103,25 +103,23 @@ A source is a plugin implementing the `Source` interface in [`src/sources/types.
 
 ## How the product catalog works, and improving it
 
-Dealscope works out which product a listing is using a catalog it **learns** from eBay's structured listings; nobody types product names into it (design §7.2). When a search or want touches something the catalog doesn't know, Dealscope samples about 200 eBay listings through the Browse API, about 100 with item specifics, and mines them:
+Dealscope works out which product a listing is using a catalog it **learns** from eBay's structured listings; nobody types product names into it (design §7.2). A catalog entry is one **specific product** you could buy by its part number (a Milwaukee 48-11-1865 battery, a Sony a7 IV body), grouped into a **line** (Milwaukee M18, Sony Alpha a7). When a search or want touches something the catalog doesn't know, Dealscope samples about 200 eBay listings through the Browse API, about 100 with item details, and mines them ([`src/catalog/mining.ts`](src/catalog/mining.ts)):
 
-1. **Normalize text** ([`src/domain/normalize.ts`](src/domain/normalize.ts)): case, accents, units ("51 mm" → `51mm`) and generation markers ("Mark II" = "II" = "M2").
-2. **Vote on the model** ([`src/catalog/mining.ts`](src/catalog/mining.ts)): each listing votes with its eBay Model field and its title; a more specific title wins. Spellings that vote together become aliases.
-3. **Anchor with part numbers:** an MPN counts for a model only when its listings' titles agree.
-4. **Learn axes** (size, display, lens…) from item specifics and recurring title words, kept only when the price moves with them. Prices are used in memory, never stored.
-5. **Find hidden axes from price clusters** ([`src/catalog/clusters.ts`](src/catalog/clusters.ts)): "body" vs "kit" for cameras.
-6. **Keep condition apart from identity** ("for parts", shutter count) and **leave accessories out** by eBay category.
+1. **Normalize text** ([`src/domain/normalize.ts`](src/domain/normalize.ts)): case, accents, units ("51 mm" → `51mm`, "6.0Ah" → `6ah`), generation markers ("Mark II" = "II" = "M2") and part numbers (`ILCE-7M4/B` → `ILCE7M4`).
+2. **Leave accessories out** by eBay category and by phrasing ("Band for Garmin Fenix 8").
+3. **Group listings into products** by shared part numbers, barcodes and eBay product ids; listings without details join by the part number in their title. Groups that differ only in colour merge.
+4. **Learn each product's line** (from the Model field), **name** (eBay's product title, else the most common title) and **the names sellers use** that set it apart from its siblings. Nothing about prices is used or stored.
 
-Classification ([`src/domain/classify.ts`](src/domain/classify.ts)) then matches every listing, from every site, against the catalog.
+Classification ([`src/domain/classify.ts`](src/domain/classify.ts)) then matches every listing, from every site, against the catalog: exactly by part number or barcode, else by name within the line the title names, or "one of these" when the title fits several products.
 
 **When the catalog gets something wrong,** fix the rule, not the product:
 
-- Find the **general pattern** behind the mistake: a unit spelling, a generation marker, a kind of seller noise in the Model field, a word that should never be an axis. If your fix names a specific product, it's a product list; find the rule underneath it instead.
+- Find the **general pattern** behind the mistake: a unit spelling, a generation marker, a kind of seller noise in the Model field, a code that isn't really a part number. If your fix names a specific product, it's a product list; find the rule underneath it instead.
 - Reproduce it in the **synthetic samples** ([`tests/fixtures/catalog/samples.ts`](tests/fixtures/catalog/samples.ts)): invented listings that show the pattern, never real eBay data.
-- Write the failing test first (`tests/normalize.test.ts`, `tests/mining.test.ts`, `tests/classify.test.ts`), then change the rule, and check the existing catalog acceptance tests still pass. Rules apply to every category, so a fix for watches mustn't break cameras.
+- Write the failing test first (`tests/normalize.test.ts`, `tests/mining.test.ts`, `tests/classify.test.ts`), then change the rule, and check the existing catalog acceptance tests still pass. Rules apply to every category, so a fix for watches mustn't break cameras or batteries.
 - An opt-in check against real eBay data is in [`tests/live/catalog.live.test.ts`](tests/live/catalog.live.test.ts) (needs keys). Use it to confirm a fix; don't commit what it fetches.
 
-The owner can still merge, split or reject models in the UI's Catalog page for the rare case no rule should decide.
+The owner can still merge, split (by part number), rename, move to another line or reject products on the UI's Catalog page for the rare case no rule should decide.
 
 ## Recording and sanitizing fixtures
 

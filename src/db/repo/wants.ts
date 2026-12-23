@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Wants (design §7.1): personal, so every read takes the user.
 import type { Database } from "bun:sqlite";
-import type { WantScope } from "../../domain/matching.ts";
 import type { Actor } from "./searches.ts";
 
 export type WantStatus = "active" | "paused" | "found";
@@ -10,9 +9,10 @@ export interface WantRow {
   id: number;
   userId: number;
   name: string;
-  modelId: number | null;
-  scope: WantScope;
-  constraints: Record<string, string>;
+  /** The specific products it wants, in the order they were added. */
+  productIds: number[];
+  /** A whole product line, by key. */
+  line: string | null;
   textFilter: string | null;
   targetPrice: number | null;
   maxPrice: number | null;
@@ -25,26 +25,26 @@ export interface WantRow {
   updatedAt: string;
 }
 
-type Raw = Omit<WantRow, "constraints"> & { constraints: string };
+type Raw = Omit<WantRow, "productIds"> & { products: string | null };
 
-const COLUMNS = `id, user_id AS userId, name, model_id AS modelId, scope,
-  constraints_json AS constraints, text_filter AS textFilter, target_price AS targetPrice,
+const COLUMNS = `id, user_id AS userId, name, line_key AS line,
+  (SELECT group_concat(model_id) FROM (SELECT model_id FROM want_products p
+     WHERE p.want_id = wants.id ORDER BY rowid)) AS products,
+  text_filter AS textFilter, target_price AS targetPrice,
   max_price AS maxPrice, condition, params_json AS paramsJson, status,
   schedule_minutes AS scheduleMinutes, created_by AS createdBy, created_at AS createdAt,
   updated_at AS updatedAt`;
 
-const parse = (r: Raw): WantRow => ({
+const parse = ({ products, ...r }: Raw): WantRow => ({
   ...r,
-  scope: r.scope ?? "model",
-  constraints: JSON.parse(r.constraints) as Record<string, string>,
+  productIds: products ? products.split(",").map(Number) : [],
 });
 
 export interface NewWant {
   userId: number;
   name: string;
-  modelId: number | null;
-  scope: WantScope;
-  constraints: Record<string, string>;
+  productIds: readonly number[];
+  line: string | null;
   textFilter: string | null;
   targetPrice?: number | null;
   maxPrice?: number | null;
@@ -58,16 +58,14 @@ export interface NewWant {
 export function insertWant(db: Database, w: NewWant): number {
   const row = db
     .query<{ id: number }, (string | number | null)[]>(
-      `INSERT INTO wants (user_id, name, model_id, scope, constraints_json, text_filter, target_price,
+      `INSERT INTO wants (user_id, name, line_key, text_filter, target_price,
          max_price, condition, params_json, schedule_minutes, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     )
     .get(
       w.userId,
       w.name,
-      w.modelId,
-      w.scope,
-      JSON.stringify(w.constraints),
+      w.line,
       w.textFilter,
       w.targetPrice ?? null,
       w.maxPrice ?? null,
@@ -79,7 +77,15 @@ export function insertWant(db: Database, w: NewWant): number {
       w.createdAt,
     );
   if (!row) throw new Error("insert into wants returned no id");
+  setWantProducts(db, row.id, w.productIds);
   return row.id;
+}
+
+/** Replace a want's products (the caller has checked the want is the user's). */
+export function setWantProducts(db: Database, wantId: number, productIds: readonly number[]): void {
+  db.run("DELETE FROM want_products WHERE want_id = ?", [wantId]);
+  for (const id of new Set(productIds))
+    db.run("INSERT INTO want_products (want_id, model_id) VALUES (?, ?)", [wantId, id]);
 }
 
 export function getWant(db: Database, userId: number, wantId: number): WantRow | null {
@@ -98,9 +104,8 @@ export function listWants(db: Database, userId: number): WantRow[] {
 
 export interface WantPatch {
   name?: string;
-  modelId?: number | null;
-  scope?: WantScope;
-  constraints?: Record<string, string>;
+  productIds?: readonly number[];
+  line?: string | null;
   textFilter?: string | null;
   targetPrice?: number | null;
   maxPrice?: number | null;
@@ -116,11 +121,9 @@ export function updateWant(
   patch: WantPatch,
   at: string,
 ): boolean {
-  const cols: Record<keyof WantPatch, string> = {
+  const cols: Record<Exclude<keyof WantPatch, "productIds">, string> = {
     name: "name",
-    modelId: "model_id",
-    scope: "scope",
-    constraints: "constraints_json",
+    line: "line_key",
     textFilter: "text_filter",
     targetPrice: "target_price",
     maxPrice: "max_price",
@@ -130,16 +133,18 @@ export function updateWant(
   };
   const sets: string[] = [];
   const params: (string | number | null)[] = [];
-  for (const [k, v] of Object.entries(patch) as [keyof WantPatch, unknown][]) {
+  const { productIds, ...rest } = patch;
+  for (const [k, v] of Object.entries(rest) as [keyof typeof cols, unknown][]) {
     if (v === undefined) continue;
     sets.push(`${cols[k]} = ?`);
-    params.push(k === "constraints" ? JSON.stringify(v) : (v as string | number | null));
+    params.push(v as string | number | null);
   }
   sets.push("updated_at = ?");
   params.push(at, wantId, userId);
-  return (
-    db.run(`UPDATE wants SET ${sets.join(", ")} WHERE id = ? AND user_id = ?`, params).changes > 0
-  );
+  const ok =
+    db.run(`UPDATE wants SET ${sets.join(", ")} WHERE id = ? AND user_id = ?`, params).changes > 0;
+  if (ok && productIds !== undefined) setWantProducts(db, wantId, productIds);
+  return ok;
 }
 
 /**
@@ -153,14 +158,31 @@ export function activeWants(db: Database): WantRow[] {
     .map(parse);
 }
 
-/** SYSTEM QUERY: re-point wants from one model to another (catalog merge, undo). */
+/**
+ * SYSTEM QUERY: re-point wants from one product to another (catalog merge, undo). Returns the
+ * wants that changed.
+ */
 export function repointWants(db: Database, from: number, to: number): number[] {
-  return db
-    .query<{ id: number }, [number, number]>(
-      "UPDATE wants SET model_id = ? WHERE model_id = ? RETURNING id",
-    )
-    .all(to, from)
+  const ids = db
+    .query<{ id: number }, [number]>("SELECT want_id AS id FROM want_products WHERE model_id = ?")
+    .all(from)
     .map((r) => r.id);
+  for (const id of ids) {
+    db.run("INSERT OR IGNORE INTO want_products (want_id, model_id) VALUES (?, ?)", [id, to]);
+    db.run("DELETE FROM want_products WHERE want_id = ? AND model_id = ?", [id, from]);
+  }
+  return ids;
+}
+
+/** SYSTEM QUERY: how many wants, anyone's, name this product. */
+export function wantsUsingProduct(db: Database, modelId: number): number {
+  return (
+    db
+      .query<{ n: number }, [number]>(
+        "SELECT COUNT(DISTINCT want_id) AS n FROM want_products WHERE model_id = ?",
+      )
+      .get(modelId)?.n ?? 0
+  );
 }
 
 /** Listings observed by this want's own generated searches. */

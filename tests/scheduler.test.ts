@@ -444,7 +444,26 @@ describe("catalog lookups in the background", () => {
     await q.idle();
   });
 
-  test("a run that mostly matched no model queues a lookup for its words", async () => {
+  test("daily maintenance samples eBay again for provisional products active wants name", async () => {
+    const { w, scheduler } = world();
+    const asked: string[] = [];
+    w.env.lookups = {
+      request: (p: string) => asked.push(p) > 0,
+    } as unknown as typeof w.env.lookups;
+    const p = await w.call<{ modelId: number }>("add_product", w.owner, {
+      brand: "Acme",
+      name: "Zap 4 drill",
+      partNumber: "ZP-4000",
+    });
+    await w.call("create_want", w.owner, { productIds: [p.modelId] });
+    // Creating the want asked once; maintenance asks again, daily, while it's provisional.
+    expect(asked).toEqual(["Acme Zap 4 drill"]);
+    asked.length = 0;
+    expect(scheduler.maintenance().lookupsRequested).toBe(1);
+    expect(asked).toEqual(["Acme Zap 4 drill"]);
+  });
+
+  test("a run that mostly matched no product queues a lookup for its words", async () => {
     const { w } = world();
     const q = createLookupQueue({
       deps: () => ({ db: w.db, ebay: null, now: w.env.now }),

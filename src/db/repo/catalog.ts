@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The product catalog (design §7.2): shared, mined, never hand-written. Plain product facts only:
-// no eBay prices or counts are ever stored here (design §7.7).
+// The product catalog (design §7.2): specific products, shared, mostly learned from eBay. Plain
+// product facts only: names, lines, part numbers and barcodes. No eBay prices or counts are ever
+// stored here (design §7.7). (The table and column names say "model"; each row is one product.)
 import type { Database } from "bun:sqlite";
-import type { AxisOrigin, Catalog, CatalogModel } from "../../domain/classify.ts";
+import type { Catalog, CatalogModel, ProductLine } from "../../domain/classify.ts";
 
 export type ModelStatus = "provisional" | "established" | "rejected";
 
@@ -10,9 +11,7 @@ export interface ModelRow {
   id: number;
   key: string;
   brand: string;
-  family: string;
-  model: string;
-  series: string | null;
+  line: ProductLine | null;
   displayName: string;
   status: ModelStatus;
   mergedInto: number | null;
@@ -20,9 +19,19 @@ export interface ModelRow {
   updatedAt: string;
 }
 
-const MODEL_COLUMNS = `id, canonical_key AS key, brand, family, model, series,
+interface RawRow extends Omit<ModelRow, "line"> {
+  lineKey: string | null;
+  lineName: string | null;
+}
+
+const MODEL_COLUMNS = `id, canonical_key AS key, brand, line_key AS lineKey, line_name AS lineName,
   display_name AS displayName, status, merged_into AS mergedInto, first_seen_at AS firstSeenAt,
   updated_at AS updatedAt`;
+
+function toRow(r: RawRow): ModelRow {
+  const { lineKey, lineName, ...rest } = r;
+  return { ...rest, line: lineKey && lineName ? { key: lineKey, name: lineName } : null };
+}
 
 export function catalogVersion(db: Database): number {
   return (
@@ -41,20 +50,20 @@ export function bumpCatalogVersion(db: Database, at: string): number {
 }
 
 export function getModel(db: Database, id: number): ModelRow | null {
-  return db
-    .query<ModelRow, [number]>(`SELECT ${MODEL_COLUMNS} FROM catalog_models WHERE id = ?`)
+  const r = db
+    .query<RawRow, [number]>(`SELECT ${MODEL_COLUMNS} FROM catalog_models WHERE id = ?`)
     .get(id);
+  return r ? toRow(r) : null;
 }
 
 export function getModelByKey(db: Database, key: string): ModelRow | null {
-  return db
-    .query<ModelRow, [string]>(
-      `SELECT ${MODEL_COLUMNS} FROM catalog_models WHERE canonical_key = ?`,
-    )
+  const r = db
+    .query<RawRow, [string]>(`SELECT ${MODEL_COLUMNS} FROM catalog_models WHERE canonical_key = ?`)
     .get(key);
+  return r ? toRow(r) : null;
 }
 
-/** The live model an id stands for today: merges are followed; rejected or unknown gives null. */
+/** The live product an id stands for today: merges are followed; rejected or unknown gives null. */
 export function resolveModelId(db: Database, id: number): number | null {
   let cur = getModel(db, id);
   for (let guard = 0; cur && cur.mergedInto !== null && guard < 20; guard++) {
@@ -63,19 +72,26 @@ export function resolveModelId(db: Database, id: number): number | null {
   return cur && cur.status !== "rejected" && cur.mergedInto === null ? cur.id : null;
 }
 
+/** The product a part number or barcode belongs to, if any (merged-away or rejected included). */
+export function modelByCode(db: Database, code: string): number | null {
+  return (
+    db
+      .query<{ id: number }, [string]>("SELECT model_id AS id FROM catalog_codes WHERE code = ?")
+      .get(code)?.id ?? null
+  );
+}
+
 export interface NewModel {
   key: string;
   brand: string;
-  family: string;
-  model: string;
-  series: string | null;
+  line: ProductLine | null;
   displayName: string;
   status?: "provisional" | "established";
 }
 
 /**
- * Create a model, or find the one with this canonical key. The UNIQUE key makes concurrent
- * creates of the same model safe: one insert wins, the other finds it.
+ * Create a product, or find the one with this key. The UNIQUE key makes concurrent creates of the
+ * same product safe: one insert wins, the other finds it.
  */
 export function insertModel(
   db: Database,
@@ -84,17 +100,16 @@ export function insertModel(
 ): { id: number; created: boolean } {
   const inserted = db
     .query<{ id: number }, (string | null)[]>(
-      `INSERT INTO catalog_models (canonical_key, brand, family, model, series, display_name, status,
+      `INSERT INTO catalog_models (canonical_key, brand, line_key, line_name, display_name, status,
          first_seen_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (canonical_key) DO NOTHING RETURNING id`,
     )
     .get(
       m.key,
       m.brand,
-      m.family,
-      m.model,
-      m.series,
+      m.line?.key ?? null,
+      m.line?.name ?? null,
       m.displayName,
       m.status ?? "provisional",
       at,
@@ -102,7 +117,7 @@ export function insertModel(
     );
   if (inserted) return { id: inserted.id, created: true };
   const existing = getModelByKey(db, m.key);
-  if (!existing) throw new Error(`catalog model ${m.key} vanished`);
+  if (!existing) throw new Error(`catalog product ${m.key} vanished`);
   return { id: existing.id, created: false };
 }
 
@@ -110,7 +125,32 @@ export function setModelStatus(db: Database, id: number, status: ModelStatus, at
   db.run("UPDATE catalog_models SET status = ?, updated_at = ? WHERE id = ?", [status, at, id]);
 }
 
-/** Adds aliases; returns the ones that were new. */
+/** A product's name, and its line; returns whether anything changed. */
+export function setModelNames(
+  db: Database,
+  id: number,
+  patch: { displayName?: string; line?: ProductLine | null },
+  at: string,
+): boolean {
+  const sets: string[] = [];
+  const params: (string | number | null)[] = [];
+  if (patch.displayName !== undefined) {
+    sets.push("display_name = ?");
+    params.push(patch.displayName);
+  }
+  if (patch.line !== undefined) {
+    sets.push("line_key = ?", "line_name = ?");
+    params.push(patch.line?.key ?? null, patch.line?.name ?? null);
+  }
+  if (!sets.length) return false;
+  params.push(at, id);
+  return (
+    db.run(`UPDATE catalog_models SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`, params)
+      .changes > 0
+  );
+}
+
+/** Adds names; returns the ones that were new. */
 export function addAliases(db: Database, modelId: number, aliases: readonly string[]): string[] {
   const stmt = db.query<{ alias: string }, [number, string]>(
     "INSERT INTO catalog_aliases (model_id, alias) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING alias",
@@ -118,39 +158,21 @@ export function addAliases(db: Database, modelId: number, aliases: readonly stri
   return aliases.map((a) => stmt.get(modelId, a)?.alias).filter((a): a is string => !!a);
 }
 
-/** Adds axis values; returns how many were new. */
-export function addAxisValues(
-  db: Database,
-  modelId: number,
-  axes: readonly { axis: string; value: string; origin: AxisOrigin }[],
-): number {
-  const stmt = db.query<{ v: string }, [number, string, string, string]>(
-    `INSERT INTO catalog_axes (model_id, axis, value, origin) VALUES (?, ?, ?, ?)
-     ON CONFLICT DO NOTHING RETURNING value AS v`,
+/**
+ * Ties part numbers and barcodes to a product. A code another product already has stays with it.
+ * Returns the codes that were new.
+ */
+export function addCodes(db: Database, modelId: number, codes: readonly string[]): string[] {
+  const stmt = db.query<{ code: string }, [string, number]>(
+    "INSERT INTO catalog_codes (code, model_id) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING code",
   );
-  return axes.filter((a) => stmt.get(modelId, a.axis, a.value, a.origin)).length;
+  return codes.map((c) => stmt.get(c, modelId)?.code).filter((c): c is string => !!c);
 }
 
-/** Ties an MPN to a model; a later sample may move it. Returns true when anything changed. */
-export function upsertMpn(
-  db: Database,
-  mpn: string,
-  modelId: number,
-  axes: Record<string, string>,
-): boolean {
-  const json = JSON.stringify(axes);
-  const prev = db
-    .query<{ modelId: number; axes: string }, [string]>(
-      "SELECT model_id AS modelId, axes_json AS axes FROM catalog_mpns WHERE mpn_norm = ?",
-    )
-    .get(mpn);
-  if (prev && prev.modelId === modelId && prev.axes === json) return false;
-  db.run(
-    `INSERT INTO catalog_mpns (mpn_norm, model_id, axes_json) VALUES (?, ?, ?)
-     ON CONFLICT (mpn_norm) DO UPDATE SET model_id = excluded.model_id, axes_json = excluded.axes_json`,
-    [mpn, modelId, json],
-  );
-  return true;
+/** Move codes to another product (split, merge undo). */
+export function moveCodes(db: Database, codes: readonly string[], modelId: number): void {
+  for (const c of codes)
+    db.run("UPDATE catalog_codes SET model_id = ? WHERE code = ?", [modelId, c]);
 }
 
 export function recordSample(
@@ -186,32 +208,19 @@ export function aliasesOf(db: Database, modelId: number): string[] {
     .map((r) => r.alias);
 }
 
-export function axesOf(
-  db: Database,
-  modelId: number,
-): { axis: string; value: string; origin: AxisOrigin }[] {
+/** A product's part numbers and barcodes, part numbers first. */
+export function codesOf(db: Database, modelId: number): string[] {
   return db
-    .query<{ axis: string; value: string; origin: AxisOrigin }, [number]>(
-      "SELECT axis, value, origin FROM catalog_axes WHERE model_id = ? ORDER BY axis, value",
-    )
-    .all(modelId);
-}
-
-export function mpnsOf(
-  db: Database,
-  modelId: number,
-): { mpn: string; axes: Record<string, string> }[] {
-  return db
-    .query<{ mpn: string; axes: string }, [number]>(
-      "SELECT mpn_norm AS mpn, axes_json AS axes FROM catalog_mpns WHERE model_id = ? ORDER BY mpn_norm",
+    .query<{ code: string }, [number]>(
+      "SELECT code FROM catalog_codes WHERE model_id = ? ORDER BY code LIKE 'G%', code",
     )
     .all(modelId)
-    .map((r) => ({ mpn: r.mpn, axes: JSON.parse(r.axes) as Record<string, string> }));
+    .map((r) => r.code);
 }
 
 export function listModels(
   db: Database,
-  opts: { status?: ModelStatus; includeMerged?: boolean } = {},
+  opts: { status?: ModelStatus; includeMerged?: boolean; line?: string } = {},
 ): ModelRow[] {
   const where: string[] = [];
   const params: string[] = [];
@@ -219,43 +228,46 @@ export function listModels(
     where.push("status = ?");
     params.push(opts.status);
   }
+  if (opts.line) {
+    where.push("line_key = ?");
+    params.push(opts.line);
+  }
   if (!opts.includeMerged) where.push("merged_into IS NULL");
   return db
-    .query<ModelRow, string[]>(
+    .query<RawRow, string[]>(
       `SELECT ${MODEL_COLUMNS} FROM catalog_models ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-       ORDER BY canonical_key`,
+       ORDER BY coalesce(line_name, display_name), display_name`,
     )
-    .all(...params);
+    .all(...params)
+    .map(toRow);
 }
 
 /** The live catalog (not rejected, not merged away), ready for classification. */
 export function loadCatalog(db: Database): Catalog {
   const rows = db
-    .query<ModelRow, []>(
+    .query<RawRow, []>(
       `SELECT ${MODEL_COLUMNS} FROM catalog_models
        WHERE status <> 'rejected' AND merged_into IS NULL ORDER BY id`,
     )
-    .all();
+    .all()
+    .map(toRow);
   const models: CatalogModel[] = rows.map((r) => ({
     id: r.id,
     key: r.key,
     brand: r.brand,
-    family: r.family,
-    model: r.model,
-    series: r.series,
+    line: r.line,
     displayName: r.displayName,
     status: r.status as "provisional" | "established",
     aliases: aliasesOf(db, r.id),
-    axes: axesOf(db, r.id).map(({ axis, value }) => ({ axis, value })),
   }));
   const live = new Set(models.map((m) => m.id));
-  const mpns = new Map<string, { modelId: number; axes: Record<string, string> }>();
+  const codes = new Map<string, number>();
   for (const r of db
-    .query<{ mpn: string; modelId: number; axes: string }, []>(
-      "SELECT mpn_norm AS mpn, model_id AS modelId, axes_json AS axes FROM catalog_mpns",
+    .query<{ code: string; modelId: number }, []>(
+      "SELECT code, model_id AS modelId FROM catalog_codes",
     )
     .all()) {
-    if (live.has(r.modelId)) mpns.set(r.mpn, { modelId: r.modelId, axes: JSON.parse(r.axes) });
+    if (live.has(r.modelId)) codes.set(r.code, r.modelId);
   }
-  return { version: catalogVersion(db), models, mpns };
+  return { version: catalogVersion(db), models, codes };
 }

@@ -66,11 +66,10 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   wants: {
     title: "Wants",
     intro:
-      'What the user wants to buy, as a catalog model plus constraints ("Fenix 8, 51mm, sapphire, under $600"). Dealscope makes the queries, runs them, and matches every listing in the shared pool. Find the model with catalog → search (or lookup) first; never invent model names or axis values.',
+      'What the user wants to buy: specific catalog products, any of which will do ("Fenix 8 51mm AMOLED under $600"), or a whole product line ("any Fenix 8", lineId). Dealscope makes the queries, runs them, and matches every listing in the shared pool. Find products with catalog → search (or lookup) first; never invent products.',
     example: {
       action: "create",
-      modelId: 14,
-      constraints: { size: "51mm", lens: "sapphire" },
+      productIds: [14],
       maxPrice: 600,
     },
   },
@@ -83,32 +82,31 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   claims: {
     title: "Claims",
     intro:
-      "Facts about a listing's product, with the evidence you saw: its model, or an axis value (size, lens, edition). Claims shape matching and comparables for everyone, so only claim what the listing shows.",
+      'Which product a listing is (attr "model", a product id, or "none" for no catalog product), with the evidence you saw. Claims shape matching and comparables for everyone, so only claim what the listing shows.',
     example: {
       action: "add",
       listingId: 812,
-      attr: "size",
-      value: "47mm",
+      attr: "model",
+      value: "15",
       evidence: "The title says 51mm, but the description and the back of the case say 47mm.",
     },
   },
   catalog: {
     title: "Catalog",
     intro:
-      "The product catalog mined from eBay: find models (search, or find by exact brand and name), see a model's axes and values, ask for a lookup when a model is missing, add one by hand when a lookup learned nothing, and list newly found models.",
+      "The product catalog mined from eBay: specific products, each with its part numbers and barcodes, grouped into product lines. Find products (search by name or part number, or find exactly), see one with get_product, ask for a lookup when a product is missing, add one by hand when a lookup learned nothing, and list newly found products.",
     example: { action: "search", q: "fenix 8" },
   },
   market: {
     title: "Market knowledge",
     intro:
-      "What's known about a model's market: observations (sold prices, offers, retail sales, how fast things sell), model notes (known issues, scam patterns, valid combinations), and the user's purchases. When the user shares a screenshot or a statement, show what you understood and save only after they confirm. Never invent figures.",
+      "What's known about a product's market: observations (sold prices, offers, retail sales, how fast things sell), product notes (how to identify it, known issues, scam patterns), and the user's purchases. Set scope to line for something about the product's whole line. When the user shares a screenshot or a statement, show what you understood and save only after they confirm. Never invent figures.",
     example: {
       action: "add_observations",
       items: [
         {
           kind: "sold",
           modelId: 14,
-          constraints: { size: "51mm", lens: "sapphire" },
           price: 520,
           sourceLabel: "eBay sold listings",
           evidence: "the user's screenshot",
@@ -119,7 +117,7 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   comparables: {
     title: "Comparables",
     intro:
-      "The comparable prices for a listing, a want, or a model plus constraints: the sources used (local sold, reported sold, the estimate from asking prices), the estimated sale price, bounds and the suggested offer.",
+      "The comparable prices for a listing, a want for one product, or a product, falling back to the product's whole line when it has too little: the sources used (local sold, reported sold, the estimate from asking prices), the estimated sale price, bounds and the suggested offer.",
     example: { action: "get", listingId: 812 },
   },
   comparisons: {

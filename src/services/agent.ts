@@ -53,7 +53,7 @@ export interface DealCandidate {
   why: string[];
   /** The score's reasons, strongest first. */
   reasons: string[];
-  /** Friends' factual warnings, scam patterns, impossible combinations. */
+  /** Friends' factual warnings and scam patterns. */
   warnings: string[];
   want: { id: number; name: string; level: string } | null;
   search: { id: number; name: string } | null;
@@ -305,9 +305,7 @@ export async function findDeals(
       score: Math.round(i.score),
       why,
       reasons: i.reasons.slice(0, 6),
-      warnings: [
-        ...new Set([...i.warnings, ...(pricing?.scam ?? []), ...(pricing?.impossible ?? [])]),
-      ],
+      warnings: [...new Set([...i.warnings, ...(pricing?.scam ?? [])])],
       want,
       search,
       comparable,

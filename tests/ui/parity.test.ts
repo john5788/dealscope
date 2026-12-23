@@ -13,8 +13,8 @@ const NOT_IN_UI: Record<string, string> = {
     "the assistant proposes preferences; you edit them directly and answer its suggestions",
   get_want_matches:
     "the want page reads its matches through get_results, which adds the listing data",
-  find_model:
-    "for assistants checking an exact name; the UI offers the products a lookup found instead",
+  find_product:
+    "for assistants checking an exact name or part number; the UI offers the products a lookup found instead",
 };
 
 function uiSources(dir = join(import.meta.dir, "../../src/ui")): string {

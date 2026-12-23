@@ -174,9 +174,47 @@ export async function unhide(ctx: Ctx, searchId: number, listingIds: number[]) {
   if (await ctx.run(ctx.call("unhide_listing", { searchId, listingIds }))) ctx.changed();
 }
 
-/** "Want this kind": a want from this listing's model and values. */
+/**
+ * "Want this kind": a want for this listing's product. When the listing could be one of several
+ * products, or its product is in a line, ask which: some of the products, or the whole line.
+ */
 export async function wantThisKind(ctx: Ctx, listingId: number) {
-  const r = await ctx.run(ctx.call("want_from_listing", { listingId }));
+  const l = await ctx.run(ctx.call("get_listing", { listingId }));
+  if (!l) return;
+  const c = l.classification;
+  const products =
+    c.modelId !== null
+      ? [{ value: String(c.modelId), label: c.modelName ?? "This product" }]
+      : c.candidates.map((x) => ({ value: String(x.id), label: x.name }));
+  const options = [
+    ...products,
+    ...(c.line ? [{ value: "line", label: `Any ${c.line.name} product` }] : []),
+  ];
+  let input: { listingId: number; productIds?: number[]; wholeLine?: boolean } = { listingId };
+  if (options.length > 1) {
+    const v = await ask({
+      title: "Want this kind",
+      message:
+        c.modelId === null
+          ? "This listing could be one of several products. Tick the ones you'd take, or the whole line."
+          : "Want this product, or any product in its line?",
+      fields: [
+        {
+          name: "pick",
+          label: "Any of these will do",
+          type: "checkboxes",
+          options,
+          value: c.modelId === null ? products.map((p) => p.value) : [products[0]?.value ?? ""],
+        },
+      ],
+      ok: "Create want",
+    });
+    if (!v || !Array.isArray(v.pick) || v.pick.length === 0) return;
+    input = v.pick.includes("line")
+      ? { listingId, wholeLine: true }
+      : { listingId, productIds: v.pick.map(Number) };
+  }
+  const r = await ctx.run(ctx.call("want_from_listing", input));
   if (!r) return;
   toast(
     r.temporary

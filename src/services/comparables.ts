@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// get_comparables (design §8, §9.2): for a listing, a want, or a model plus constraints. Live eBay
+// get_comparables (design §8, §9.2): for a listing, a want, or a product. Live eBay
 // asking prices are fetched when the 6-hour summary is missing and eBay is set up.
 import { getAsking } from "../db/repo/comps.ts";
 import { getWant } from "../db/repo/wants.ts";
@@ -17,7 +17,6 @@ export interface ComparablesTarget {
   listingId?: number | undefined;
   wantId?: number | undefined;
   modelId?: number | undefined;
-  constraints?: Record<string, string> | undefined;
   condition?: CompCondition | undefined;
 }
 
@@ -37,16 +36,12 @@ export async function comparablesFor(
   opts: { refresh?: boolean } = {},
 ): Promise<ComparablesView> {
   const given = [t.listingId, t.wantId, t.modelId].filter((x) => x !== undefined).length;
-  if (given !== 1)
-    throw new ServiceError("Give one of listingId, wantId, or modelId (with constraints).");
+  if (given !== 1) throw new ServiceError("Give one of listingId, wantId, or modelId.");
   const now = () => env.now().toISOString();
   const { db } = env;
 
-  const target = (): {
-    modelId: number;
-    constraints: Record<string, string>;
-    condition: CompCondition;
-  } | null => {
+  let note: string | null = null;
+  const target = (): { modelId: number; condition: CompCondition } | null => {
     if (t.listingId !== undefined) {
       const p = listingPricing(db, userId, t.listingId, now());
       if (!p) throw new ServiceError("No such listing.", "not_found");
@@ -55,18 +50,17 @@ export async function comparablesFor(
     if (t.wantId !== undefined) {
       const w = getWant(db, userId, t.wantId);
       if (!w) throw new ServiceError("No such want.", "not_found");
-      if (w.modelId === null) return null;
-      return {
-        modelId: w.modelId,
-        constraints: w.constraints,
-        condition: w.condition === "new" ? "new" : "used",
-      };
+      const [only, ...more] = w.productIds;
+      if (only === undefined || more.length) {
+        note =
+          w.productIds.length || w.line
+            ? "This want covers several products, so it has no single price. Ask for each product, or for a listing."
+            : null;
+        return null;
+      }
+      return { modelId: only, condition: w.condition === "new" ? "new" : "used" };
     }
-    return {
-      modelId: t.modelId as number,
-      constraints: t.constraints ?? {},
-      condition: t.condition ?? "used",
-    };
+    return { modelId: t.modelId as number, condition: t.condition ?? "used" };
   };
 
   const tg = target();
@@ -75,12 +69,14 @@ export async function comparablesFor(
       comparables: null,
       offer: null,
       refreshedAsking: false,
-      note: "The catalog doesn't know this product yet, so there's nothing to compare with.",
+      note:
+        note ??
+        "The catalog doesn't know this product yet, or which of several it is, so there's nothing to compare with.",
     };
   }
   let refreshed = false;
   const ebay = env.ebay();
-  if (ebay && (opts.refresh || !getAsking(db, tg.modelId, tg.constraints, tg.condition, now()))) {
+  if (ebay && (opts.refresh || !getAsking(db, tg.modelId, tg.condition, now()))) {
     try {
       await refreshAsking({ db, ebay, now: env.now }, tg);
       refreshed = true;
@@ -98,7 +94,7 @@ export async function comparablesFor(
     };
   }
   const c = comparables(db, userId, tg, now());
-  if (!c) throw new ServiceError("Unknown model. Find it with the catalog search.", "not_found");
+  if (!c) throw new ServiceError("Unknown product. Find it with the catalog search.", "not_found");
   return {
     comparables: c,
     offer: null,

@@ -191,9 +191,8 @@ CREATE TABLE wants (
   id               INTEGER PRIMARY KEY,
   user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   name             TEXT    NOT NULL,
-  model_id         INTEGER REFERENCES catalog_models (id),
-  scope            TEXT    CHECK (scope IN ('model', 'series', 'family')),
-  constraints_json TEXT    NOT NULL DEFAULT '{}',
+  -- A whole product line ("any Fenix 8"), by key; the want's specific products are in want_products.
+  line_key         TEXT,
   text_filter      TEXT,
   target_price     REAL,
   max_price        REAL,
@@ -205,6 +204,15 @@ CREATE TABLE wants (
   created_at       TEXT    NOT NULL,
   updated_at       TEXT    NOT NULL
 ) STRICT;
+
+-- The specific products a want targets (design §7.1). A want with none is a line want (line_key)
+-- or a temporary one (text_filter alone).
+CREATE TABLE want_products (
+  want_id  INTEGER NOT NULL REFERENCES wants (id) ON DELETE CASCADE,
+  model_id INTEGER NOT NULL REFERENCES catalog_models (id),
+  PRIMARY KEY (want_id, model_id)
+) STRICT;
+CREATE INDEX want_products_model ON want_products (model_id);
 CREATE INDEX wants_user ON wants (user_id);
 
 CREATE TABLE searches (
@@ -264,13 +272,14 @@ CREATE INDEX availability_checks_listing ON availability_checks (listing_id, id)
 
 -- Product catalog (shared, mined; design §7.2). No eBay-derived counts or prices are stored. ----
 
+-- Specific products (design §7.2): one item you could buy new by its part number. Grouped into
+-- lines ("Milwaukee M18", "Garmin Fenix 8") for browsing and line wants.
 CREATE TABLE catalog_models (
   id            INTEGER PRIMARY KEY,
   canonical_key TEXT    NOT NULL UNIQUE,
   brand         TEXT    NOT NULL,
-  family        TEXT    NOT NULL,
-  model         TEXT    NOT NULL,
-  series        TEXT,
+  line_key      TEXT,
+  line_name     TEXT,
   display_name  TEXT    NOT NULL,
   status        TEXT    NOT NULL CHECK (status IN ('provisional', 'established', 'rejected')),
   merged_into   INTEGER REFERENCES catalog_models (id),
@@ -284,19 +293,10 @@ CREATE TABLE catalog_aliases (
   PRIMARY KEY (model_id, alias)
 ) STRICT;
 CREATE INDEX catalog_aliases_alias ON catalog_aliases (alias);
-
-CREATE TABLE catalog_axes (
-  model_id INTEGER NOT NULL REFERENCES catalog_models (id) ON DELETE CASCADE,
-  axis     TEXT    NOT NULL,
-  value    TEXT    NOT NULL,
-  origin   TEXT    NOT NULL CHECK (origin IN ('ebay_field', 'title', 'price_cluster')),
-  PRIMARY KEY (model_id, axis, value)
-) STRICT;
-
-CREATE TABLE catalog_mpns (
-  mpn_norm  TEXT    PRIMARY KEY,
-  model_id  INTEGER NOT NULL REFERENCES catalog_models (id) ON DELETE CASCADE,
-  axes_json TEXT    NOT NULL DEFAULT '{}'
+-- A product's part numbers ("48111865") and barcodes ("G45242533381", leading zeros dropped).
+CREATE TABLE catalog_codes (
+  code     TEXT    PRIMARY KEY,
+  model_id INTEGER NOT NULL REFERENCES catalog_models (id) ON DELETE CASCADE
 ) STRICT;
 
 -- One row: the catalog's version, bumped on every catalog change so classifications made against
@@ -321,11 +321,10 @@ CREATE TABLE catalog_samples (
 CREATE TABLE classifications (
   listing_id      INTEGER PRIMARY KEY REFERENCES listings (id) ON DELETE CASCADE,
   model_id        INTEGER REFERENCES catalog_models (id),
-  family          TEXT,
-  axes_json       TEXT    NOT NULL DEFAULT '{}',
+  line_key        TEXT,
   confidence      REAL    NOT NULL,
-  -- {"flags": [...], "leftover": [...], "matched": "..."}: doubts, plus the model-like words
-  -- after the matched alias, from which recurring unknown models are found (design §7.2).
+  -- {"flags": [...], "candidates": [...], "matched": "..."}: doubts, the products it could be
+  -- when it isn't clear which ("one of these"), and what identified it.
   flags_json      TEXT    NOT NULL DEFAULT '{}',
   catalog_version INTEGER NOT NULL,
   classified_at   TEXT    NOT NULL
@@ -370,7 +369,6 @@ CREATE TABLE market_observations (
                      'trade_in', 'bound', 'velocity', 'supply', 'event', 'regional')),
   model_id         INTEGER REFERENCES catalog_models (id),
   scope            TEXT,
-  constraints_json TEXT    NOT NULL DEFAULT '{}',
   listing_id       INTEGER REFERENCES listings (id) ON DELETE SET NULL,
   price            REAL,
   price_low        REAL,
@@ -394,7 +392,7 @@ CREATE TABLE model_notes (
   reported_by     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   model_id        INTEGER NOT NULL REFERENCES catalog_models (id),
   scope           TEXT,
-  kind            TEXT    NOT NULL CHECK (kind IN ('valid_combo', 'identify', 'issue', 'value_factor', 'scam_pattern')),
+  kind            TEXT    NOT NULL CHECK (kind IN ('identify', 'issue', 'value_factor', 'scam_pattern')),
   body            TEXT    NOT NULL,
   structured_json TEXT,
   source_label    TEXT,
@@ -411,7 +409,6 @@ CREATE TABLE purchases (
   user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   listing_id       INTEGER REFERENCES listings (id) ON DELETE SET NULL,
   model_id         INTEGER REFERENCES catalog_models (id),
-  constraints_json TEXT    NOT NULL DEFAULT '{}',
   price            REAL    NOT NULL,
   condition        TEXT,
   bought_at        TEXT    NOT NULL,
@@ -423,13 +420,12 @@ CREATE INDEX purchases_user ON purchases (user_id);
 
 CREATE TABLE comps_cache (
   model_id        INTEGER NOT NULL REFERENCES catalog_models (id) ON DELETE CASCADE,
-  constraints_key TEXT    NOT NULL,
   condition       TEXT    NOT NULL,
   source          TEXT    NOT NULL,
   summary_json    TEXT    NOT NULL,
   fetched_at      TEXT    NOT NULL,
   expires_at      TEXT    NOT NULL,
-  PRIMARY KEY (model_id, constraints_key, condition, source)
+  PRIMARY KEY (model_id, condition, source)
 ) STRICT;
 
 CREATE TABLE calibration (

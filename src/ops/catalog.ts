@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The product catalog and comparables (design §7.2, §8, §9.2). Browsing and lookups are for
-// everyone; reject, merge, split and the report are the owner's.
+// everyone; reject, merge, split, rename, moving lines and the report are the owner's.
 import { z } from "zod";
-import { addModelByHand, findModelByName, lookupCatalog } from "../services/catalog.ts";
+import { addProductByHand, findProduct, lookupCatalog } from "../services/catalog.ts";
 import {
   catalogReport,
   deleteModel,
+  lineFor,
+  listingCount,
   listRejectedModels,
   type MergeRecord,
   mergeModels,
   modelDetails,
+  moveModelLine,
   listNewModels as newModels,
+  productListings,
   recheckAllListings,
   rejectModel,
+  renameModel,
   restoreModel,
   restoreRejected,
   searchCatalog,
@@ -21,58 +26,89 @@ import {
 } from "../services/catalog-admin.ts";
 import { type ComparablesView, comparablesFor } from "../services/comparables.ts";
 import { Id, ListOpts, listOf, notFound, op, page, typed } from "./op.ts";
-import { Constraints } from "./schemas.ts";
+
+const LineOut = z.object({ key: z.string(), name: z.string() });
 
 const ModelOut = z.object({
   id: z.number(),
   key: z.string(),
   brand: z.string(),
-  family: z.string(),
-  model: z.string(),
-  series: z.string().nullable(),
+  /** The product line it belongs to ("Garmin Fenix 8"), when known. */
+  line: LineOut.nullable(),
   displayName: z.string(),
   status: z.enum(["provisional", "established", "rejected"]),
   mergedInto: z.number().nullable(),
 });
 
+const modelOut = (m: z.infer<typeof ModelOut>) => ({
+  id: m.id,
+  key: m.key,
+  brand: m.brand,
+  line: m.line,
+  displayName: m.displayName,
+  status: m.status,
+  mergedInto: m.mergedInto,
+});
+
 export const searchCatalogOp = op({
   name: "search_catalog",
-  summary: "Find catalog models by name or alias; without q, list them all",
+  summary:
+    "Find catalog products by name, line, seller name or part number; without q, list them all",
   description:
-    "Use before create_want or add_claim to get a model's id. If nothing matches, request_catalog_lookup mines eBay for it. Never invent model names.",
+    "Each result is one specific product (a part number you could buy), with its line. Use before create_want or add_claim to get a product's id. If nothing matches, request_catalog_lookup mines eBay for it. Never invent product names.",
   input: z.object({ q: z.string().min(1).optional(), ...ListOpts }).strict(),
-  output: listOf(ModelOut),
+  /** listings: how many listings are sorted into it. */
+  output: listOf(ModelOut.extend({ listings: z.number() })),
   rest: { method: "GET", path: "/api/catalog" },
   mcp: { tool: "catalog", action: "search" },
   permission: "member",
   writes: false,
-  handler: (ctx, i) => page(searchCatalog(ctx.env.db, i.q), i, 20),
+  handler: (ctx, i) =>
+    page(
+      searchCatalog(ctx.env.db, i.q).map((m) => ({
+        ...modelOut(m),
+        listings: listingCount(ctx.env.db, m.id),
+      })),
+      i,
+      20,
+    ),
 });
 
-export const getModelOp = op({
-  name: "get_model",
-  summary: "A catalog model: its axes and their values, aliases, MPNs and status",
+export const getProductOp = op({
+  name: "get_product",
+  summary: "A catalog product: its line, part numbers, barcodes, the names sellers use, and status",
   input: z.object({ modelId: Id }).strict(),
   output: ModelOut.extend({
     aliases: z.array(z.string()),
-    axes: z.array(z.object({ axis: z.string(), value: z.string(), origin: z.string() })),
-    mpns: z.array(z.object({ mpn: z.string(), axes: Constraints })),
+    partNumbers: z.array(z.string()),
+    barcodes: z.array(z.string()),
     resolvesTo: z.number().nullable(),
+    /** How many listings are sorted into it, and the newest few. */
+    listingCount: z.number(),
+    listings: z.array(z.object({ listingId: z.number(), title: z.string() })),
   }),
   rest: { method: "GET", path: "/api/catalog/models/:modelId" },
-  mcp: { tool: "catalog", action: "get_model" },
+  mcp: { tool: "catalog", action: "get_product" },
   permission: "member",
   writes: false,
   handler(ctx, i) {
     const m = modelDetails(ctx.env.db, i.modelId);
-    if (!m) throw notFound("model");
-    return m;
+    if (!m) throw notFound("product");
+    return {
+      ...modelOut(m),
+      aliases: m.aliases,
+      partNumbers: m.partNumbers,
+      barcodes: m.barcodes,
+      resolvesTo: m.resolvesTo,
+      listingCount: listingCount(ctx.env.db, m.resolvesTo ?? m.id),
+      listings: productListings(ctx.env.db, m.resolvesTo ?? m.id),
+    };
   },
 });
 
 export const requestLookup = op({
   name: "request_catalog_lookup",
-  summary: "Mine eBay for a product phrase now, adding models and axes to the catalog",
+  summary: "Mine eBay for a product phrase now, adding specific products to the catalog",
   input: z.object({ phrase: z.string().min(2).max(120) }).strict(),
   output: z.object({
     query: z.string(),
@@ -115,14 +151,19 @@ export const requestLookup = op({
   },
 });
 
-const ModelName = { brand: z.string().min(1).max(60), name: z.string().min(1).max(120) };
+const ProductName = {
+  brand: z.string().min(1).max(60),
+  name: z.string().min(1).max(120),
+  /** Its part number, e.g. "48-11-1865". */
+  partNumber: z.string().min(1).max(40).nullable().optional(),
+};
 
-export const findModelOp = op({
-  name: "find_model",
-  summary: "The catalog model a brand and model name stand for exactly, or null",
+export const findProductOp = op({
+  name: "find_product",
+  summary: "The catalog product a part number, or a brand and name, stand for exactly, or null",
   description:
-    'Exact, unlike search_catalog: brand "Garmin" and name "Fenix 8" find the Fenix 8 and never the Fenix 8 Pro. Use it after request_catalog_lookup to see whether the lookup learned the product.',
-  input: z.object(ModelName).strict(),
+    'Exact, unlike search_catalog: a part number finds the product that has it; otherwise brand "Garmin" and name "Fenix 8 51mm AMOLED" find a product added under exactly that name. Use it after request_catalog_lookup to see whether the lookup learned the product.',
+  input: z.object(ProductName).strict(),
   output: z
     .object({ modelId: z.number(), key: z.string(), displayName: z.string(), status: z.string() })
     .nullable(),
@@ -130,15 +171,17 @@ export const findModelOp = op({
   mcp: { tool: "catalog", action: "find" },
   permission: "member",
   writes: false,
-  handler: (ctx, i) => findModelByName(ctx.env.db, i),
+  handler: (ctx, i) => findProduct(ctx.env.db, i),
 });
 
-export const addModelOp = op({
-  name: "add_model",
-  summary: "Add a model to the catalog by hand, when a lookup couldn't learn it",
+export const addProductOp = op({
+  name: "add_product",
+  summary: "Add a specific product to the catalog by hand, when a lookup couldn't learn it",
   description:
-    'Only after request_catalog_lookup found nothing for the product, and only for a product the user named. Give the brand and the model\'s name as sellers write it ("Fenix 8", not just "Fenix"). It starts provisional with no axes; a later lookup with eBay fills in this same model. Never invent models.',
-  input: z.object({ brand: z.string().min(1).max(60), name: z.string().min(1).max(120) }).strict(),
+    'Only after request_catalog_lookup found nothing for the product, and only for a product the user named. Give the brand and the product\'s name as sellers write it ("M18 High Output XC6.0 battery", not just "M18"), its line ("Milwaukee M18") and its part number when known. It starts provisional; a later lookup with eBay fills in this same product when the part number matches. Never invent products or part numbers.',
+  input: z
+    .object({ ...ProductName, line: z.string().min(1).max(80).nullable().optional() })
+    .strict(),
   output: z.object({
     modelId: z.number(),
     key: z.string(),
@@ -147,13 +190,13 @@ export const addModelOp = op({
     reclassified: z.number(),
   }),
   rest: { method: "POST", path: "/api/catalog/models" },
-  mcp: { tool: "catalog", action: "add_model" },
+  mcp: { tool: "catalog", action: "add_product" },
   permission: "member",
-  // Shared catalog, like a lookup: logged as activity; the owner can reject or merge the model.
+  // Shared catalog, like a lookup: logged as activity; the owner can reject or merge the product.
   writes: true,
   undo: "never",
   handler(ctx, i) {
-    const r = addModelByHand(ctx.env.db, i, ctx.at);
+    const r = addProductByHand(ctx.env.db, i, ctx.at);
     ctx.log({ target: `model:${r.modelId}`, after: { key: r.key, created: r.created } });
     return r;
   },
@@ -161,19 +204,24 @@ export const addModelOp = op({
 
 export const listNewModelsOp = op({
   name: "list_new_models",
-  summary: "Recently found provisional models, with example listing titles",
+  summary: "Recently found provisional products, with example listing titles",
   input: z.object({ ...ListOpts }).strict(),
   output: listOf(ModelOut.extend({ examples: z.array(z.string()) })),
   rest: { method: "GET", path: "/api/catalog/new" },
   mcp: { tool: "catalog", action: "list_new" },
   permission: "member",
   writes: false,
-  handler: (ctx, i) => page(newModels(ctx.env.db, 200), i, 20),
+  handler: (ctx, i) =>
+    page(
+      newModels(ctx.env.db, 200).map((m) => ({ ...modelOut(m), examples: m.examples })),
+      i,
+      20,
+    ),
 });
 
 export const rejectModelOp = op({
   name: "reject_model",
-  summary: "Reject a mined model: classification stops using it (owner)",
+  summary: "Reject a mined product: classification stops using it (owner)",
   input: z.object({ modelId: Id }).strict(),
   output: z.object({ modelId: z.number(), previous: z.string() }),
   rest: { method: "POST", path: "/api/catalog/models/:modelId/reject" },
@@ -202,7 +250,7 @@ export const listRejectedModelsOp = op({
   mcp: { tool: "admin", action: "list_rejected_models" },
   permission: "owner",
   writes: false,
-  handler: (ctx, i) => page(listRejectedModels(ctx.env.db), i, 50),
+  handler: (ctx, i) => page(listRejectedModels(ctx.env.db).map(modelOut), i, 50),
 });
 
 export const restoreModelOp = op({
@@ -229,7 +277,7 @@ export const deleteModelOp = op({
   name: "delete_model",
   summary: "Delete a product for good (owner); a later lookup may learn it again",
   description:
-    "Unlike reject_model, nothing remembers it. Its names, variants and part numbers go with it, claims that listings are it are withdrawn, and its listings are re-checked. Refused while wants or price notes use it. Can't be undone.",
+    "Unlike reject_model, nothing remembers it. Its names, part numbers and barcodes go with it, claims that listings are it are withdrawn, and its listings are re-checked. Refused while wants or price notes use it. Can't be undone.",
   input: z.object({ modelId: Id }).strict(),
   output: z.object({
     deleted: z.array(z.number()),
@@ -271,7 +319,7 @@ export const recheckListingsOp = op({
 
 export const mergeModelsOp = op({
   name: "merge_models",
-  summary: "Merge one model into another (owner); undo puts everything back",
+  summary: "Merge one product into another (owner); undo puts everything back",
   input: z.object({ from: Id, into: Id }).strict(),
   output: z.object({
     from: z.number(),
@@ -298,11 +346,13 @@ export const mergeModelsOp = op({
 
 export const splitModelOp = op({
   name: "split_model",
-  summary: "Split some aliases off into a new model (owner)",
+  summary: "Split some part numbers off into a new product in the same line (owner)",
+  description:
+    "For a product whose part numbers turn out to be two products, e.g. a body and a kit. Barcodes can be moved too. Listings are re-sorted.",
   input: z
     .object({
       modelId: Id,
-      aliases: z.array(z.string().min(1)).min(1),
+      codes: z.array(z.string().min(1)).min(1),
       displayName: z.string().min(1),
     })
     .strict(),
@@ -318,7 +368,7 @@ export const splitModelOp = op({
       ctx.env.db,
       ctx.caller.userId,
       i.modelId,
-      { aliases: i.aliases, displayName: i.displayName },
+      { codes: i.codes, displayName: i.displayName },
       ctx.at,
     );
     ctx.log({ target: `model:${i.modelId}`, after: r });
@@ -326,9 +376,63 @@ export const splitModelOp = op({
   },
 });
 
+export const renameProductOp = op({
+  name: "rename_product",
+  summary: "Rename a catalog product (owner)",
+  input: z.object({ modelId: Id, displayName: z.string().min(1).max(120) }).strict(),
+  output: z.object({ modelId: z.number(), displayName: z.string() }),
+  rest: { method: "POST", path: "/api/catalog/models/:modelId/rename" },
+  mcp: { tool: "admin", action: "rename_product" },
+  permission: "owner",
+  writes: true,
+  undo: (ctx, e) => {
+    const b = e.before as { modelId: number; displayName: string };
+    renameModel(ctx.env.db, ctx.caller.userId, b.modelId, b.displayName, ctx.at);
+  },
+  handler(ctx, i) {
+    const before = renameModel(ctx.env.db, ctx.caller.userId, i.modelId, i.displayName, ctx.at);
+    ctx.log({
+      target: `model:${i.modelId}`,
+      before: { modelId: i.modelId, displayName: before },
+      after: { displayName: i.displayName },
+    });
+    return { modelId: i.modelId, displayName: i.displayName.trim().replace(/\s+/g, " ") };
+  },
+});
+
+export const moveProductLineOp = op({
+  name: "move_product_line",
+  summary: "Move a product to another product line, or out of any (owner)",
+  description:
+    'Give the line\'s name, e.g. "Milwaukee M18" or "Garmin Fenix 8"; an existing line with the same words is used. null takes it out of any line. Wants for a whole line follow the line.',
+  input: z.object({ modelId: Id, line: z.string().max(80).nullable() }).strict(),
+  output: z.object({ modelId: z.number(), line: LineOut.nullable() }),
+  rest: { method: "POST", path: "/api/catalog/models/:modelId/line" },
+  mcp: { tool: "admin", action: "move_product_line" },
+  permission: "owner",
+  writes: true,
+  undo: (ctx, e) => {
+    const b = e.before as { modelId: number; line: { key: string; name: string } | null };
+    moveModelLine(ctx.env.db, ctx.caller.userId, b.modelId, b.line, ctx.at);
+  },
+  handler(ctx, i) {
+    const m = modelDetails(ctx.env.db, i.modelId);
+    if (!m || m.resolvesTo !== m.id) throw notFound("product");
+    const line = lineFor(ctx.env.db, m.brand, i.line);
+    const before = moveModelLine(ctx.env.db, ctx.caller.userId, i.modelId, line, ctx.at);
+    ctx.log({
+      target: `model:${i.modelId}`,
+      before: { modelId: i.modelId, line: before },
+      after: { line },
+    });
+    return { modelId: i.modelId, line };
+  },
+});
+
 export const catalogReportOp = op({
   name: "catalog_report",
-  summary: "Catalog checks: aliases on two models, listings matching two models (owner)",
+  summary:
+    "Catalog checks: seller names on two products, listings that could be several products (owner)",
   input: z.object({}).strict(),
   output: z.object({
     overlappingAliases: z.array(
@@ -348,15 +452,14 @@ export const catalogReportOp = op({
 
 export const getComparables = op({
   name: "get_comparables",
-  summary: "Comparables for a listing, a want, or a model plus constraints",
+  summary: "Comparables for a listing, a want for one product, or a product",
   description:
-    "The comparable range from the strongest source with enough data (local sales, reported sales, then the estimated sale price from live eBay asking prices), bounds, the calibration factor, and for a listing the suggested offer. Say which kind of comparable a price is judged against: sold, asking or local gone. Asking prices are never sold prices.",
+    "The comparable range from the strongest source with enough data (local sales, reported sales, then the estimated sale price from live eBay asking prices), for the product itself or, when it has too little, its whole line (the range says so), bounds, the calibration factor, and for a listing the suggested offer. Say which kind of comparable a price is judged against: sold, asking or local gone. Asking prices are never sold prices.",
   input: z
     .object({
       listingId: Id.optional(),
       wantId: Id.optional(),
       modelId: Id.optional(),
-      constraints: Constraints.optional(),
       condition: z.enum(["used", "new"]).optional(),
       /** Fetch live eBay asking prices even when a fresh summary is cached. */
       refresh: z.boolean().optional(),
@@ -376,10 +479,10 @@ export const getComparables = op({
 
 export const CATALOG_OPS = [
   searchCatalogOp,
-  getModelOp,
+  getProductOp,
   requestLookup,
-  findModelOp,
-  addModelOp,
+  findProductOp,
+  addProductOp,
   listRejectedModelsOp,
   restoreModelOp,
   deleteModelOp,
@@ -388,6 +491,8 @@ export const CATALOG_OPS = [
   rejectModelOp,
   mergeModelsOp,
   splitModelOp,
+  renameProductOp,
+  moveProductLineOp,
   catalogReportOp,
   getComparables,
 ];

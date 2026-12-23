@@ -85,8 +85,10 @@ export interface ListingView {
   classification: {
     modelId: number | null;
     modelName: string | null;
-    family: string | null;
-    axes: Record<string, string>;
+    /** When the product isn't clear: the products it could be. */
+    candidates: { id: number; name: string }[];
+    /** Its product line, when known. */
+    line: { key: string; name: string } | null;
     disputed: string[];
     flags: string[];
     attributes: Record<
@@ -204,8 +206,13 @@ export function getListingView(
     classification: {
       modelId,
       modelName: modelId === null ? null : (getModel(db, modelId)?.displayName ?? null),
-      family: view?.family ?? null,
-      axes: view?.axes ?? {},
+      candidates: (view?.candidates ?? []).map((id) => ({
+        id,
+        name: catalog.models.find((m) => m.id === id)?.displayName ?? `Product ${id}`,
+      })),
+      line: view?.line
+        ? (catalog.models.find((m) => m.line?.key === view.line)?.line ?? null)
+        : null,
       disputed: view?.disputed ?? [],
       flags: view?.flags ?? [],
       attributes,
@@ -286,7 +293,7 @@ export async function fetchListingDetails(
         { description: d.description, photos: d.photos, postedAt: d.postedAt },
         at,
       );
-      // The description often settles the model or an axis the title left open.
+      // The description often settles the product (a part number, a size) the title left open.
       classifyListings(env.db, [listingId], at);
     })();
     return { details: getDetails(env.db, listingId), fetched: true, error: null };

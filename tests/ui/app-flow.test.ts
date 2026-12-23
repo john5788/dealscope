@@ -6,7 +6,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createApp } from "../../src/app.ts";
 import { OPS } from "../../src/ops/registry.ts";
-import { addModelByHand } from "../../src/services/catalog.ts";
+import { addProductByHand } from "../../src/services/catalog.ts";
 import { rejectModel } from "../../src/services/catalog-admin.ts";
 import { ebay } from "../../src/sources/ebay.ts";
 import { must, text, until, useDom } from "../helpers/dom.ts";
@@ -254,7 +254,7 @@ describe("the catalog page", () => {
     await until(() => text(document.querySelector(".view-slot h1")) === "Catalog");
     const view = must(document.querySelector<HTMLElement>(".view-slot .view"));
     await until(() => text(view).includes("No products yet"));
-    expect(text(view)).toContain("The products Dealscope recognizes in listings");
+    expect(text(view)).toContain("The specific products Dealscope recognizes in listings");
     // No eBay source here: lookups learn from titles alone, and the page says so.
     expect(text(view.querySelector(".warn-note"))).toContain("eBay isn't set up");
     const find = must(view.querySelector<HTMLInputElement>("input.catalog-find"));
@@ -268,10 +268,59 @@ describe("the catalog page", () => {
     expect(text(view)).not.toContain("Possible mix-ups");
   });
 
+  test("products by line; a product's page shows its part numbers, and the owner renames it", async () => {
+    await boot((w) => {
+      const at = "2026-12-01T00:00:00.000Z";
+      addProductByHand(
+        w.db,
+        {
+          brand: "Milwaukee",
+          name: "M18 High Output XC6.0 battery",
+          line: "M18",
+          partNumber: "48-11-1865",
+        },
+        at,
+      );
+      addProductByHand(w.db, { brand: "Acme", name: "Zap 4 drill" }, at);
+    });
+    location.hash = "#/catalog";
+    await until(() => text(document.querySelector(".view-slot h1")) === "Catalog");
+    const view = must(document.querySelector<HTMLElement>(".view-slot .view"));
+    await until(() => text(view).includes("Products by line"));
+    const groups = [...view.querySelectorAll("details.line-group > summary")].map(text);
+    // Lines by name; products without a line last.
+    expect(groups).toEqual(["Milwaukee M18 · 1 product", "Not in a line · 1 product"]);
+    // Search finds a product by its part number, as sellers write it.
+    const find = must(view.querySelector<HTMLInputElement>("input.catalog-find"));
+    find.value = "48-11-1865";
+    find.dispatchEvent(new Event("input"));
+    const link = await until(() =>
+      [...view.querySelectorAll<HTMLAnchorElement>("ul.model-list a")].find(
+        (a) => text(a) === "Milwaukee M18 High Output XC6.0 battery",
+      ),
+    );
+    location.hash = must(link.getAttribute("href"));
+    await until(() =>
+      text(document.querySelector(".view-slot h1")).startsWith("Milwaukee M18 High Output"),
+    );
+    const page = must(document.querySelector<HTMLElement>(".view-slot .view"));
+    expect(text(page)).toContain("Line: Milwaukee M18");
+    expect(text(page)).toContain("48111865");
+    must(button(page, "Rename…")).click();
+    const form = await until(() => document.querySelector<HTMLFormElement>(".modal"));
+    must(form.querySelector<HTMLInputElement>("input[name=name]")).value = "Milwaukee 48-11-1865";
+    form.requestSubmit();
+    await until(() => text(document.querySelector(".view-slot h1")) === "Milwaukee 48-11-1865");
+  });
+
   test("rejected products are listed for the owner; Restore brings one back", async () => {
     await boot((w) => {
       const at = "2026-12-01T00:00:00.000Z";
-      const m = addModelByHand(w.db, { brand: "Milwaukee", name: "M18" }, at);
+      const m = addProductByHand(
+        w.db,
+        { brand: "Milwaukee", name: "M18 High Output XC6.0 battery" },
+        at,
+      );
       rejectModel(w.db, w.owner.userId, m.modelId, at);
     });
     location.hash = "#/catalog";
@@ -289,7 +338,11 @@ describe("the catalog page", () => {
   test("a product can be deleted for good, after confirming", async () => {
     const { w } = await boot((w) => {
       const at = "2026-12-01T00:00:00.000Z";
-      const m = addModelByHand(w.db, { brand: "Milwaukee", name: "M18" }, at);
+      const m = addProductByHand(
+        w.db,
+        { brand: "Milwaukee", name: "M18 High Output XC6.0 battery" },
+        at,
+      );
       rejectModel(w.db, w.owner.userId, m.modelId, at);
     });
     location.hash = "#/catalog";
@@ -449,10 +502,10 @@ describe("adding a listing's product to the catalog", () => {
       w.facebook.script = [
         page(
           item("x", 500, "Garmin Fenix 8 47mm AMOLED, like new"),
-          item("y1", 520, "Garmin Fenix 8 51mm"),
-          item("y2", 530, "Garmin Fenix 8 sapphire"),
-          item("y3", 540, "Garmin Fenix 8 solar"),
-          item("y4", 550, "Garmin Fenix 8 47mm"),
+          item("y1", 520, "Garmin Fenix 8 47mm"),
+          item("y2", 530, "Garmin Fenix 8 47mm watch"),
+          item("y3", 540, "Garmin Fenix 8 47mm black"),
+          item("y4", 550, "Garmin Fenix 8 47mm with charger"),
         ),
       ];
     });
@@ -474,7 +527,7 @@ describe("adding a listing's product to the catalog", () => {
       w.owner,
       { listingId },
     );
-    expect(view.classification.modelName).toBe("Garmin Fenix 8");
+    expect(view.classification.modelName).toBe("Garmin Fenix 8 47mm");
   });
 
   test("when it can't learn the product, it asks; a new product is added and claimed", async () => {
@@ -489,18 +542,20 @@ describe("adding a listing's product to the catalog", () => {
     expect(text(form)).toContain("needs at least 5 that use the name");
     expect(must(form.querySelector<HTMLSelectElement>("select[name=choice]")).value).toBe("new");
     expect(must(form.querySelector<HTMLInputElement>("input[name=brand]")).value).toBe("Garmin");
-    expect(must(form.querySelector<HTMLInputElement>("input[name=name]")).value).toBe("Fenix 8");
+    expect(must(form.querySelector<HTMLInputElement>("input[name=name]")).value).toBe(
+      "Fenix 8 47mm",
+    );
     form.requestSubmit();
     await until(
       () =>
         text(drawer).includes("Garmin Fenix 8") &&
         !button(drawer, "Add this product to the catalog…"),
     );
-    const model = await w.call<{ key: string } | null>("find_model", w.owner, {
+    const model = await w.call<{ key: string } | null>("find_product", w.owner, {
       brand: "Garmin",
-      name: "Fenix 8",
+      name: "Fenix 8 47mm",
     });
-    expect(model?.key).toBe("garmin|fenix|8");
+    expect(model?.key).toBe("name:garmin|fenix 8 47mm");
   });
 });
 

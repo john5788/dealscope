@@ -7,7 +7,6 @@ import { SearchParamsSchema, SourceLayerSchema } from "../domain/source-settings
 export { SearchParamsSchema, SourceLayerSchema };
 
 export const Money = z.number().min(0).finite();
-export const Constraints = z.record(z.string(), z.string());
 export const Schedule = z
   .number()
   .int()
@@ -67,7 +66,6 @@ export const RunOut = z.object({
   observed: z.number(),
   changes: z.number(),
   wantMatches: z.number(),
-  discovered: z.array(z.string()),
   /** When most results matched no model: a phrase worth a catalog lookup. */
   catalogLookup: z.string().nullable(),
   /** Whether it was queued; false when it was sampled in the last week or lookups are off. */
@@ -83,10 +81,10 @@ export const RunOut = z.object({
 export const WantOut = z.object({
   id: z.number(),
   name: z.string(),
-  modelId: z.number().nullable(),
-  model: z.string().nullable(),
-  scope: z.enum(["model", "series", "family"]),
-  constraints: Constraints,
+  /** The specific products it wants, any of which will do. */
+  products: z.array(z.object({ id: z.number(), displayName: z.string() })),
+  /** A whole product line it wants ("any Fenix 8"). */
+  line: z.object({ key: z.string(), name: z.string() }).nullable(),
   textFilter: z.string().nullable(),
   targetPrice: z.number().nullable(),
   maxPrice: z.number().nullable(),
@@ -182,15 +180,10 @@ export const ObservationKindSchema = z.enum([
   "event",
   "regional",
 ]);
-export const NoteKindSchema = z.enum([
-  "valid_combo",
-  "identify",
-  "issue",
-  "value_factor",
-  "scam_pattern",
-]);
+export const NoteKindSchema = z.enum(["identify", "issue", "value_factor", "scam_pattern"]);
 export const Visibility = z.enum(["shared", "private"]);
-export const Scope = z.enum(["model", "series", "family"]);
+/** What a price or a note is about: the product itself, or its whole line. */
+export const Scope = z.enum(["product", "line"]);
 
 export const ObservationOut = z.object({
   id: z.number(),
@@ -198,7 +191,6 @@ export const ObservationOut = z.object({
   kind: ObservationKindSchema,
   modelId: z.number().nullable(),
   scope: z.string().nullable(),
-  constraints: Constraints,
   listingId: z.number().nullable(),
   price: z.number().nullable(),
   priceLow: z.number().nullable(),

@@ -36,10 +36,8 @@ describe("the UI's client", () => {
     expect(r.calls[0]?.url).toBe("/api/results?searchId=3&hidePassed=true&fields=new%2Chidden");
     expect(r.calls[0]?.init.method).toBe("GET");
     expect(r.calls[0]?.init.body).toBeUndefined();
-    await r.call("get_comparables", { modelId: 4, constraints: { size: "51mm" } });
-    expect(r.calls[1]?.url).toBe(
-      `/api/comparables?modelId=4&constraints=${encodeURIComponent('{"size":"51mm"}')}`,
-    );
+    await r.call("get_comparables", { modelId: 4, condition: "used" });
+    expect(r.calls[1]?.url).toBe("/api/comparables?modelId=4&condition=used");
   });
 
   test("path ids fill the route and leave the body", async () => {

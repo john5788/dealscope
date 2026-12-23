@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Comparables, calibration and listing pricing through the services (design §8, §16).
+// Comparables, calibration and listing pricing through the services, per product with its line
+// as the fallback (design §8, §16; docs/design/specific-products.md §3.5).
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
@@ -33,7 +34,8 @@ const LATER = "2026-12-15T17:00:00.000Z"; // 7 hours on: past the eBay cache lim
 let db: Database;
 let me: number;
 let friend: number;
-let f8: number;
+let f51: number;
+let f47: number;
 let target: CompsTarget;
 let n = 0;
 
@@ -41,11 +43,12 @@ beforeEach(() => {
   ({ db, owner: me, friend } = testDb());
   const s = garminSample();
   const mined = mineSample(s.items);
-  const sample = { query: "garmin fenix", items: s.items.length, details: s.details };
+  const sample = { query: "garmin fenix 8", items: s.items.length, details: s.details };
   applyMining(db, mined, sample, T0);
   applyMining(db, mined, sample, T0);
-  f8 = getModelByKey(db, "garmin|fenix|8")?.id ?? 0;
-  target = { modelId: f8, constraints: { size: "51mm", sapphire: "sapphire" }, condition: "used" };
+  f51 = getModelByKey(db, "code:0100290500")?.id ?? 0;
+  f47 = getModelByKey(db, "code:0100290400")?.id ?? 0;
+  target = { modelId: f51, condition: "used" };
 });
 
 /** Run a search that observes these listings; returns their ids, in order. */
@@ -72,17 +75,18 @@ async function observe(userId: number, listings: RawListing[]): Promise<number[]
 const gone = (id: number) =>
   recordAvailabilityCheck(db, id, { result: "gone", detail: "" }, "test", T0);
 const uid = () => `x${++n}`;
-const fenix = (price: number, title = "Garmin Fenix 8 51mm Sapphire") => item(uid(), price, title);
+const fenix = (price: number, title = "Garmin Fenix 8 51mm AMOLED") => item(uid(), price, title);
 
 const ASKING = [
   ...[600, 610, 620, 630, 640, 650, 660, 670, 680, 690].map((price) => ({
-    title: "Garmin Fenix 8 51mm Sapphire AMOLED",
+    title: "Garmin Fenix 8 51mm AMOLED",
     price,
   })),
-  { title: "Garmin Fenix 8 47mm", price: 500 },
-  { title: "Garmin Fenix 8 47mm", price: 520 },
+  { title: "Garmin Fenix 8 47mm AMOLED", price: 500 },
+  { title: "Garmin Fenix 8 47mm AMOLED", price: 520 },
+  { title: "Garmin Fenix 8 watch", price: 560 },
   { title: "Silicone band for Garmin Fenix 8", price: 30 },
-  { title: "Garmin Fenix 8 51mm Sapphire for parts", price: 100 },
+  { title: "Garmin Fenix 8 51mm AMOLED for parts", price: 100 },
 ];
 const askingDeps = () => {
   const { http } = fakeHttp(ebayAskingRoute(ASKING, NOW));
@@ -90,17 +94,18 @@ const askingDeps = () => {
 };
 
 describe("eBay asking prices and the estimate", () => {
-  test("summaries per level, never listings, for at most six hours", async () => {
+  test("a summary for the product, never listings, for at most six hours", async () => {
     await refreshAsking(askingDeps(), target);
     const c = comparables(db, me, target, NOW);
-    expect(c?.range).toMatchObject({ source: "estimated", count: 10, dropped: [] });
+    expect(c?.range).toMatchObject({ source: "estimated", count: 10, line: null });
     expect(c?.estimate?.confidence).toBe("low");
     expect(c?.estimate?.basis).toContain("uncalibrated");
-    // The band and the for-parts listing were left out; the 47mms only count at the model level.
-    expect(getAsking(db, f8, {}, "used", NOW)?.summary.count).toBe(12);
+    // The 47mms are another product; "one of these", the band and the for-parts listing are out.
+    expect(getAsking(db, f51, "used", NOW)?.summary.count).toBe(10);
+    expect(getAsking(db, f47, "used", NOW)).toBeNull();
     const stored = db.query<{ s: string }, []>("SELECT summary_json AS s FROM comps_cache").all();
     expect(stored.every((r) => !r.s.includes("Garmin"))).toBe(true);
-    expect(getAsking(db, f8, target.constraints, "used", LATER)).toBeNull();
+    expect(getAsking(db, f51, "used", LATER)).toBeNull();
     expect(comparables(db, me, target, LATER)?.range).toBeNull();
     expect(purgeExpiredAsking(db, LATER)).toBeGreaterThan(0);
   });
@@ -117,23 +122,26 @@ describe("real sales", () => {
       [500, 510, 520, 530, 540].map((p) => fenix(p)),
     );
     const [band, parts, disputed] = await observe(me, [
-      fenix(30, "Sapphire band for Garmin Fenix 8 51mm"),
-      fenix(90, "Garmin Fenix 8 51mm Sapphire for parts"),
+      fenix(30, "Silicone band for Garmin Fenix 8 51mm"),
+      fenix(90, "Garmin Fenix 8 51mm AMOLED for parts"),
       fenix(300),
     ]);
+    // Two people disagree on which product it is: left out for everyone.
     addClaim(
       db,
       me,
-      { listingId: disputed as number, attr: "size", value: "47mm", by: "user" },
+      { listingId: disputed as number, attr: "model", value: String(f47), by: "user" },
       T0,
     );
     addClaim(
       db,
       friend,
-      { listingId: disputed as number, attr: "size", value: "51mm", by: "user" },
+      { listingId: disputed as number, attr: "model", value: String(f51), by: "user" },
       T0,
     );
-    for (const id of [...ids, band, parts, disputed]) gone(id as number);
+    // Could be one of several products: left out too.
+    const [someFenix] = await observe(me, [fenix(200, "Garmin Fenix 8 watch")]);
+    for (const id of [...ids, band, parts, disputed, someFenix]) gone(id as number);
     const c = comparables(db, me, target, NOW);
     expect(c?.range).toMatchObject({
       source: "local_sold",
@@ -141,7 +149,7 @@ describe("real sales", () => {
       median: 520,
       low: 500,
       high: 540,
-      dropped: [],
+      line: null,
     });
     expect(c?.sales.local).toBe(5);
   });
@@ -160,17 +168,7 @@ describe("real sales", () => {
       [500, 510, 520, 530].map((p) => fenix(p)),
     );
     for (const id of ids) gone(id);
-    recordPurchase(
-      db,
-      friend,
-      {
-        modelId: f8,
-        constraints: { size: "51mm", sapphire: "sapphire" },
-        price: 480,
-        share: false,
-      },
-      T0,
-    );
+    recordPurchase(db, friend, { modelId: f51, price: 480, share: false }, T0);
     expect(comparables(db, me, target, NOW)?.range).toBeNull();
     expect(comparables(db, friend, target, NOW)?.range).toMatchObject({
       source: "local_sold",
@@ -184,8 +182,7 @@ describe("real sales", () => {
       friend,
       [530, 540, 550, 560, 570].map((price) => ({
         kind: "sold" as const,
-        modelId: f8,
-        constraints: { size: "51mm", sapphire: "sapphire" },
+        modelId: f51,
         price,
         visibility: "private" as const,
       })),
@@ -198,21 +195,26 @@ describe("real sales", () => {
     });
   });
 
-  test("a thin variant falls back to a broader set, labeled, at low confidence", () => {
+  test("a thin product falls back to its whole line, labeled, at low confidence", () => {
     addMarketObservations(
       db,
       me,
-      [500, 510, 520, 530, 540].map((price) => ({
-        kind: "sold" as const,
-        modelId: f8,
-        constraints: { size: "51mm" },
-        price,
-      })),
+      [500, 510, 520, 530, 540].map((price) => ({ kind: "sold" as const, modelId: f47, price })),
       T0,
     );
+    addMarketObservations(db, me, [{ kind: "sold", modelId: f51, price: 600 }], T0);
     const r = comparables(db, me, target, NOW)?.range;
-    expect(r).toMatchObject({ source: "reported_sold", dropped: ["sapphire"], confidence: "low" });
-    expect(r?.note).toContain("only 0 for the exact variant");
+    expect(r).toMatchObject({
+      source: "reported_sold",
+      count: 6,
+      line: "Garmin Fenix 8",
+      confidence: "low",
+    });
+    expect(r?.note).toBe(
+      "based on all Garmin Fenix 8 products (6 reported sales); only 1 sale of this one",
+    );
+    // The sibling with enough of its own uses its own.
+    expect(comparables(db, me, { modelId: f47, condition: "used" }, NOW)?.range?.line).toBeNull();
   });
 });
 
@@ -224,13 +226,13 @@ describe("calibration", () => {
       me,
       [570, 570, 570, 570, 570, 570].map((price) => ({
         kind: "sold" as const,
-        modelId: f8,
+        modelId: f51,
         price,
       })),
       NOW,
     );
     const r = recalibrate(db, NOW);
-    const askingMedian = getAsking(db, f8, {}, "used", NOW)?.summary.median ?? 0;
+    const askingMedian = getAsking(db, f51, "used", NOW)?.summary.median ?? 0;
     expect(r.changed).toBe(true);
     expect(r.all.points).toBe(6);
     expect(r.all.factor).toBeCloseTo(570 / askingMedian, 2);
@@ -243,7 +245,7 @@ describe("calibration", () => {
     addMarketObservations(
       db,
       me,
-      [{ kind: "sold", modelId: f8, price: 400, visibility: "private" }],
+      [{ kind: "sold", modelId: f51, price: 400, visibility: "private" }],
       NOW,
     );
     expect(recalibrate(db, NOW).changed).toBe(false);
@@ -257,8 +259,7 @@ describe("a listing's pricing", () => {
       me,
       prices.map((price) => ({
         kind: "sold" as const,
-        modelId: f8,
-        constraints: { size: "51mm", sapphire: "sapphire" },
+        modelId: f51,
         price,
       })),
       T0,
@@ -283,7 +284,7 @@ describe("a listing's pricing", () => {
         ] as const
       ).map(([price, priceHigh]) => ({
         kind: "offer_accepted" as const,
-        modelId: f8,
+        modelId: f51,
         price,
         priceHigh,
       })),
@@ -294,13 +295,13 @@ describe("a listing's pricing", () => {
     );
   });
 
-  test("an outlier, seller questions, scam warnings and impossible combinations", async () => {
+  test("an outlier, seller questions and scam warnings", async () => {
     sold([500, 510, 520, 530, 540]);
     addModelNote(
       db,
       friend,
       {
-        modelId: f8,
+        modelId: f51,
         kind: "issue",
         body: "early screens delaminate",
         structured: { question: "Any bubbling under the screen?" },
@@ -311,37 +312,20 @@ describe("a listing's pricing", () => {
       db,
       friend,
       {
-        modelId: f8,
+        modelId: f51,
         kind: "scam_pattern",
         body: "cheap 51mms on Craigslist with stock photos",
         structured: { price_below: 300, sources: ["craigslist"] },
       },
       T0,
     );
-    addModelNote(
-      db,
-      friend,
-      {
-        modelId: f8,
-        kind: "valid_combo",
-        body: "no Solar in this test",
-        structured: { axis: "display type", excluded: "solar", when: { size: "51mm" } },
-      },
-      T0,
-    );
-    const [cheap, solar] = await observe(me, [
-      fenix(200),
-      fenix(600, "Garmin Fenix 8 51mm Solar Sapphire"),
-    ]);
+    const [cheap] = await observe(me, [fenix(200)]);
     const p = listingPricing(db, me, cheap as number, NOW);
     expect(p).toMatchObject({
       outlier: true,
       questions: ["Any bubbling under the screen?"],
       scam: ["matches a reported scam pattern: cheap 51mms on Craigslist with stock photos"],
     });
-    expect(listingPricing(db, me, solar as number, NOW)?.impossible).toEqual([
-      "impossible combination: no Solar in this test",
-    ]);
   });
 
   test("a reported low bound keeps a cheap listing from looking like a scam", async () => {
@@ -349,7 +333,7 @@ describe("a listing's pricing", () => {
     addMarketObservations(
       db,
       me,
-      [{ kind: "bound", modelId: f8, priceLow: 180, evidence: "sells as low as $180" }],
+      [{ kind: "bound", modelId: f51, priceLow: 180, evidence: "sells as low as $180" }],
       T0,
     );
     const [cheap] = await observe(me, [fenix(200)]);

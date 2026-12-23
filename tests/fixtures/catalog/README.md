@@ -1,19 +1,18 @@
-Synthetic eBay catalog samples for the mining tests (design §7.2, §7.8, §16). Every title, MPN,
-id and price is invented. They reproduce the patterns the December 2026 spikes found, not their
-data, which is never committed (design §7.7):
+Synthetic eBay catalog samples for the mining tests (design §7.2, §16). Every title, part
+number, barcode, ePID and price is invented. They reproduce the patterns live samples showed in
+December 2026, not their data, which is never committed (design §7.7):
 
-- messy Model fields: brand prefixes, accents, sizes and display words inside the Model field,
-  family-only values ("Fenix"), and a few Model fields that contradict the title
-- sellers dropping the generation from the Model field ("a7" for an a7 II)
-- generation-marker spellings: II, Mark II, M2, Ⅱ, ILCE-7M2
-- MPNs on about half the items, with placeholders ("Does Not Apply") and a junk value
-  (`ALPHAA7II`) shared by several models
-- the Garmin shape seen live: size split across "Size" and "Case Size" (sometimes as package
-  dimensions), display and sapphire only in titles, "Display Type" filled on a few items, edition
-  words in Model fields ("Fenix 8 AMOLED Sapphire Edition"); body vs kit only in titles and
-  prices (cameras)
-- accessories (bands, batteries, lenses) in their own eBay categories
-- only the first `DETAILS` items carry item specifics, as in a real sample
+- **batteries** ("milwaukee m18 6.0 battery"): one product under two ePIDs with two spellings of
+  its part number; a 2-pack and a starter kit with their own part numbers; Model fields that are
+  the line ("M18"), the product line's long name, or the part number; adapters phrased "for
+  Milwaukee M18"; chargers in their own category
+- **cameras** ("sony a7 iv"): the body under two ePIDs, two part number spellings and one barcode;
+  the kit with its own part number; the a7 III that comes up too; batteries phrased "for Sony"
+- **watches** ("garmin fenix 8"): sizes and displays as separate products, each in two colours
+  with their own part numbers and colour-named eBay product titles; varied Model fields ("Fenix
+  8", "Garmin Fenix 8", "Fenix 8 47mm"); the Fenix 7; bands in their own category
+- only the first items of each product carry item details (item specifics, barcode, eBay product
+  data); the rest are summaries, as in a real sample
 
 `samples.ts` builds the items; `tests/helpers/ebay-catalog.ts` serves them as Browse API
 responses so the acceptance test goes through the real eBay source.

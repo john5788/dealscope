@@ -2,7 +2,6 @@
 // The start of every conversation (get_context, design §9.2, §10.3) and catching up on the change
 // log (whats_changed). Personal: everything here is the caller's own, plus shared facts.
 import type { Database } from "bun:sqlite";
-import { getModel } from "../db/repo/catalog.ts";
 import { listChanges, newestChangeId } from "../db/repo/changes.ts";
 import { getListings, listingObservations } from "../db/repo/listings.ts";
 import { listMarks } from "../db/repo/marks.ts";
@@ -14,7 +13,7 @@ import { listWants } from "../db/repo/wants.ts";
 import { targetMet } from "../domain/derive.ts";
 import type { Env } from "./env.ts";
 import { type SearchSummary, searchSummaries } from "./searches.ts";
-import { wantResults } from "./wants.ts";
+import { wantResults, wantTargets } from "./wants.ts";
 
 const price = (db: Database, listingId: number) =>
   listingObservations(db, listingId).at(-1)?.price ?? null;
@@ -26,8 +25,10 @@ export interface ContextView {
     id: number;
     name: string;
     status: string;
-    model: string | null;
-    constraints: Record<string, string>;
+    /** The products it wants, by name. */
+    products: string[];
+    /** The whole product line it wants, by name. */
+    line: string | null;
     targetPrice: number | null;
     maxPrice: number | null;
     createdBy: string;
@@ -74,12 +75,13 @@ export function getContext(env: Env, userId: number, now: string): ContextView {
       db,
       top.map((t) => t.listingId),
     );
+    const targets = wantTargets(db, w);
     return {
       id: w.id,
       name: w.name,
       status: w.status,
-      model: w.modelId === null ? null : (getModel(db, w.modelId)?.displayName ?? null),
-      constraints: w.constraints,
+      products: targets.products.map((p) => p.displayName),
+      line: targets.line?.name ?? null,
       targetPrice: w.targetPrice,
       maxPrice: w.maxPrice,
       createdBy: w.createdBy,

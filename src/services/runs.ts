@@ -49,7 +49,7 @@ import {
   SourceNotConfigured,
 } from "../sources/types.ts";
 import { availabilityPass, type CheckTally } from "./availability.ts";
-import { classifyListings, discoverFromLeftovers, reclassifyStale } from "./classification.ts";
+import { classifyListings } from "./classification.ts";
 import type { OwnerLimits } from "./sources.ts";
 import { actingFor } from "./usage.ts";
 import { noteWantMatches } from "./wants.ts";
@@ -126,7 +126,6 @@ export interface RunResult {
   /** Of the changes, want_match rows. */
   wantMatches: number;
   /** Provisional models found from recurring words after known ones. */
-  discovered: string[];
   /** The phrase passed to requestCatalogLookup, if the run suggested one. */
   catalogLookup: string | null;
   /** Whether that phrase was queued for mining in the background (not when sampled lately). */
@@ -408,7 +407,6 @@ async function run(
       observed: 0,
       changes: 0,
       wantMatches: 0,
-      discovered: [],
       catalogLookup: null,
       catalogLookupQueued: false,
       availability: { checked: 0, live: 0, gone: 0, unknown: 0 },
@@ -484,14 +482,15 @@ async function run(
         });
       }
 
-      // Step 6: classification, condition signals, and models found in recurring leftovers.
+      // Step 6: classification and condition signals.
       const ids = [...new Set(observed.map((o) => o.listingId))];
       classifyListings(db, ids, at, loadCatalog(db));
-      const discovered = discoverFromLeftovers(db, at);
-      const touched = new Set(ids);
-      if (discovered.length) for (const id of reclassifyStale(db, at)) touched.add(id);
       const classes = getClassifications(db, ids);
-      const unclassified = ids.filter((id) => classes.get(id)?.modelId == null).length;
+      // Listings that could be one of several known products are known well enough.
+      const unclassified = ids.filter((id) => {
+        const c = classes.get(id);
+        return c?.modelId == null && !c?.candidates.length;
+      }).length;
       const catalogLookup =
         ids.length >= LOOKUP_MIN_LISTINGS && unclassified / ids.length >= LOOKUP_UNCLASSIFIED_SHARE
           ? query.text
@@ -505,7 +504,7 @@ async function run(
         seenBefore,
       );
       const wantMatches = noteWantMatches(db, {
-        listingIds: [...touched],
+        listingIds: ids,
         runId,
         at,
         prices: new Map(observed.map((o) => [o.listingId, o.price])),
@@ -520,18 +519,16 @@ async function run(
         observed: observed.length,
         changes: changes + wantMatches,
         wantMatches,
-        discovered: discovered.map((d) => d.key),
         catalogLookup,
         catalogLookupQueued: false,
         availability: { checked: 0, live: 0, gone: 0, unknown: 0 },
       };
     })();
-    // Mining requests for the background queue: the query, when most of what came back matched no
-    // model, and models just found in marketplace titles, which eBay should confirm (design §7.2).
+    // A mining request for the background queue: the query, when most of what came back matched no
+    // product (design §7.2).
     if (result.catalogLookup) {
       result.catalogLookupQueued = deps.requestCatalogLookup?.(result.catalogLookup) ?? false;
     }
-    for (const key of result.discovered) deps.requestCatalogLookup?.(key.split("|").join(" "));
     if (deps.prewarmImages) {
       const fresh = newListingImages(db, req.userId, runId);
       if (fresh.length) deps.prewarmImages(fresh);

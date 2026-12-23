@@ -1,27 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Catalog browsing for everyone, and the owner's tools for the rare ambiguous case (design §7.2):
-// the new-models list, reject, merge (with undo), split and the catalog check report.
+// the new-products list, reject, merge (with undo), split by part number, rename, move to another
+// line, and the catalog check report.
 import type { Database } from "bun:sqlite";
 import {
   addAliases,
-  addAxisValues,
   aliasesOf,
-  axesOf,
   bumpCatalogVersion,
+  codesOf,
   getModel,
   insertModel,
   listModels,
   type ModelRow,
-  mpnsOf,
+  modelByCode,
+  moveCodes,
   resolveModelId,
+  setModelNames,
   setModelStatus,
 } from "../db/repo/catalog.ts";
-import { listingsClassifiedAs } from "../db/repo/classifications.ts";
+import { countClassifiedAs, listingsClassifiedAs } from "../db/repo/classifications.ts";
 import { getListings } from "../db/repo/listings.ts";
 import { getUser } from "../db/repo/users.ts";
 import { repointWants } from "../db/repo/wants.ts";
-import type { AxisOrigin } from "../domain/classify.ts";
-import { titleTokens } from "../domain/normalize.ts";
+import type { ProductLine } from "../domain/classify.ts";
+import { normalizeMpns, titleTokens } from "../domain/normalize.ts";
 import { reclassifyStale } from "./classification.ts";
 
 export class CatalogError extends Error {}
@@ -34,17 +36,31 @@ function requireOwner(db: Database, userId: number): void {
 function liveModel(db: Database, id: number): ModelRow {
   const m = getModel(db, id);
   if (!m || m.mergedInto !== null || m.status === "rejected") {
-    throw new CatalogError(`Model ${id} isn't a live catalog model.`);
+    throw new CatalogError(`Product ${id} isn't a live catalog product.`);
   }
   return m;
 }
 
 export interface ModelDetails extends ModelRow {
+  /** The names sellers use for it. */
   aliases: string[];
-  axes: { axis: string; value: string; origin: AxisOrigin }[];
-  mpns: { mpn: string; axes: Record<string, string> }[];
-  /** Where a merged-away model now points. */
+  /** Part numbers, normalized ("48111865"). */
+  partNumbers: string[];
+  /** Barcodes (UPC, EAN), digits only. */
+  barcodes: string[];
+  /** Where a merged-away product now points. */
   resolvesTo: number | null;
+}
+
+/** Part numbers and barcodes apart: barcodes are stored as "G" + their digits. */
+export function splitCodes(codes: readonly string[]): {
+  partNumbers: string[];
+  barcodes: string[];
+} {
+  return {
+    partNumbers: codes.filter((c) => !c.startsWith("G")),
+    barcodes: codes.filter((c) => c.startsWith("G")).map((c) => c.slice(1)),
+  };
 }
 
 export function modelDetails(db: Database, id: number): ModelDetails | null {
@@ -55,23 +71,50 @@ export function modelDetails(db: Database, id: number): ModelDetails | null {
   return {
     ...m,
     aliases: aliasesOf(db, source),
-    axes: axesOf(db, source),
-    mpns: mpnsOf(db, source),
+    ...splitCodes(codesOf(db, source)),
     resolvesTo: live,
   };
 }
 
-/** Models whose name, key or aliases contain the words. */
-/** Models matching a name or alias; with no text, every model, by name. Never rejected ones. */
+/** How many listings are sorted into a product. */
+export const listingCount = (db: Database, id: number) => countClassifiedAs(db, id);
+
+/** The newest listings sorted into a product, for its page. */
+export function productListings(
+  db: Database,
+  id: number,
+  limit = 10,
+): { listingId: number; title: string }[] {
+  const ids = listingsClassifiedAs(db, [id]).slice(-limit).reverse();
+  const listings = getListings(db, ids);
+  return ids.map((l) => ({ listingId: l, title: listings.get(l)?.title ?? "" }));
+}
+
+/**
+ * Products matching a name, line, seller name or part number; with no text, every product, by
+ * line and name. Never rejected ones.
+ */
 export function searchCatalog(db: Database, text?: string): ModelRow[] {
   const live = listModels(db).filter((m) => m.status !== "rejected");
-  if (text === undefined) return live.sort((a, b) => a.displayName.localeCompare(b.displayName));
+  if (text === undefined)
+    return live.sort(
+      (a, b) =>
+        (a.line?.name ?? "~").localeCompare(b.line?.name ?? "~") ||
+        a.displayName.localeCompare(b.displayName),
+    );
   const q = titleTokens(text).join(" ");
   if (!q) return [];
+  const byCode = new Set(
+    normalizeMpns(text)
+      .map((c) => modelByCode(db, c))
+      .filter((id): id is number => id !== null)
+      .map((id) => resolveModelId(db, id)),
+  );
   return live.filter(
     (m) =>
-      m.key.replaceAll("|", " ").includes(q) ||
+      byCode.has(m.id) ||
       titleTokens(m.displayName).join(" ").includes(q) ||
+      (m.line !== null && titleTokens(m.line.name).join(" ").includes(q)) ||
       aliasesOf(db, m.id).some((a) => a.includes(q)),
   );
 }
@@ -134,7 +177,7 @@ export interface DeletedModel {
 
 /**
  * Delete a product for good (delete_model): unlike a reject, nothing remembers it, so a later
- * lookup may learn it again. Its names, variants, part numbers and cached prices go with it, and
+ * lookup may learn it again. Its names, part numbers, barcodes and cached prices go with it, and
  * so do products merged into it. Claims that listings are it are withdrawn, reported sales and
  * purchases stay but no longer point at a product, and listings filed under it are re-checked.
  * Refused while wants or price notes use it: those are people's own, and would break.
@@ -152,7 +195,9 @@ export function deleteModel(
   const ids = [modelId, ...mergedInto(db, modelId)];
   const marks = ids.map(() => "?").join(",");
   const count = (sql: string) => db.query<{ n: number }, number[]>(sql).get(...ids)?.n ?? 0;
-  const wants = count(`SELECT COUNT(*) AS n FROM wants WHERE model_id IN (${marks})`);
+  const wants = count(
+    `SELECT COUNT(DISTINCT want_id) AS n FROM want_products WHERE model_id IN (${marks})`,
+  );
   const notes = count(`SELECT COUNT(*) AS n FROM model_notes WHERE model_id IN (${marks})`);
   if (wants || notes) {
     const what = [
@@ -238,8 +283,7 @@ export interface MergeRecord {
   from: number;
   into: number;
   aliases: string[];
-  axes: { axis: string; value: string; origin: AxisOrigin }[];
-  mpns: string[];
+  codes: string[];
   classifications: number[];
   wants: number[];
   marketObservations: number[];
@@ -262,8 +306,8 @@ function repointIds(db: Database, table: string, ids: readonly number[], to: num
 }
 
 /**
- * Merge model `from` into `into`, in one transaction: `from` keeps resolving to `into`; its
- * aliases, axes and MPNs join `into`; wants, classifications and market knowledge are re-pointed;
+ * Merge product `from` into `into`, in one transaction: `from` keeps resolving to `into`; its
+ * seller names, part numbers and barcodes join `into`; wants, classifications and market knowledge are re-pointed;
  * its cached comparables are dropped (they're recomputed). Returns what undo needs.
  */
 export function mergeModels(
@@ -274,27 +318,18 @@ export function mergeModels(
   at: string,
 ): MergeRecord {
   requireOwner(db, userId);
-  if (from === into) throw new CatalogError("Pick two different models to merge.");
+  if (from === into) throw new CatalogError("Pick two different products to merge.");
   liveModel(db, from);
   liveModel(db, into);
   return db.transaction((): MergeRecord => {
     const aliases = addAliases(db, into, aliasesOf(db, from));
-    const fromAxes = axesOf(db, from);
-    const existing = new Set(axesOf(db, into).map((a) => `${a.axis}|${a.value}`));
-    const axes = fromAxes.filter((a) => !existing.has(`${a.axis}|${a.value}`));
-    addAxisValues(db, into, axes);
-    const mpns = db
-      .query<{ mpn: string }, [number, number]>(
-        "UPDATE catalog_mpns SET model_id = ? WHERE model_id = ? RETURNING mpn_norm AS mpn",
-      )
-      .all(into, from)
-      .map((r) => r.mpn);
+    const codes = codesOf(db, from);
+    moveCodes(db, codes, into);
     const record: MergeRecord = {
       from,
       into,
       aliases,
-      axes,
-      mpns,
+      codes,
       classifications: repoint(db, "classifications", from, into),
       wants: repointWants(db, from, into),
       marketObservations: repoint(db, "market_observations", from, into),
@@ -323,17 +358,12 @@ export function undoMerge(db: Database, userId: number, r: MergeRecord, at: stri
     for (const a of r.aliases) {
       db.run("DELETE FROM catalog_aliases WHERE model_id = ? AND alias = ?", [r.into, a]);
     }
-    for (const a of r.axes) {
-      db.run("DELETE FROM catalog_axes WHERE model_id = ? AND axis = ? AND value = ?", [
-        r.into,
-        a.axis,
-        a.value,
-      ]);
-    }
-    for (const m of r.mpns)
-      db.run("UPDATE catalog_mpns SET model_id = ? WHERE mpn_norm = ?", [r.from, m]);
+    moveCodes(db, r.codes, r.from);
     repointIds(db, "classifications", r.classifications, r.from);
-    for (const id of r.wants) db.run("UPDATE wants SET model_id = ? WHERE id = ?", [r.from, id]);
+    for (const id of r.wants) {
+      db.run("INSERT OR IGNORE INTO want_products (want_id, model_id) VALUES (?, ?)", [id, r.from]);
+      db.run("DELETE FROM want_products WHERE want_id = ? AND model_id = ?", [id, r.into]);
+    }
     repointIds(db, "market_observations", r.marketObservations, r.from);
     repointIds(db, "model_notes", r.modelNotes, r.from);
     repointIds(db, "purchases", r.purchases, r.from);
@@ -343,57 +373,116 @@ export function undoMerge(db: Database, userId: number, r: MergeRecord, at: stri
 }
 
 /**
- * Split a model whose listings turn out to be two products: the given aliases move to a new
- * model (with the same axes), and affected listings are reclassified.
+ * Split a product whose part numbers turn out to be two products (split_model): the given part
+ * numbers and barcodes move to a new product in the same line, and listings are reclassified.
  */
 export function splitModel(
   db: Database,
   userId: number,
   modelId: number,
-  split: { aliases: string[]; displayName: string },
+  split: { codes: string[]; displayName: string },
   at: string,
 ): { modelId: number; reclassified: number } {
   requireOwner(db, userId);
   const m = liveModel(db, modelId);
-  const have = aliasesOf(db, modelId);
-  const moving = [...new Set(split.aliases.map((a) => titleTokens(a).join(" ")))];
-  const missing = moving.filter((a) => !have.includes(a));
-  if (moving.length === 0 || missing.length) {
-    throw new CatalogError(`Move some of the model's own aliases (${have.join(", ")}).`);
-  }
+  const have = codesOf(db, modelId);
+  const shown = (c: string) => (c.startsWith("G") ? c.slice(1) : c);
+  const moving = [
+    ...new Set(
+      split.codes.flatMap((c) => {
+        const digits = c.replace(/\D/g, "");
+        const asBarcode = /^\d{8,14}$/.test(c.trim()) ? `G${digits.replace(/^0+/, "")}` : null;
+        return asBarcode && have.includes(asBarcode) ? [asBarcode] : normalizeMpns(c);
+      }),
+    ),
+  ];
+  const missing = moving.filter((c) => !have.includes(c));
+  if (moving.length === 0 || missing.length)
+    throw new CatalogError(
+      `Move some of the product's own part numbers (${have.map(shown).join(", ") || "it has none"}).`,
+    );
   if (moving.length >= have.length)
-    throw new CatalogError("Leave the original model at least one alias.");
-  const tokens = (moving[0] as string).split(" ");
+    throw new CatalogError("Leave the original product at least one part number.");
+  const name = split.displayName.trim();
+  if (!name) throw new CatalogError("Name the new product.");
   return db.transaction(() => {
     const created = insertModel(
       db,
       {
-        key: `${m.brand}|${tokens[0]}|${tokens.slice(1).join(" ")}`,
+        key: `code:${moving.find((c) => !c.startsWith("G")) ?? moving[0]}`,
         brand: m.brand,
-        family: tokens[0] as string,
-        model: tokens.slice(1).join(" "),
-        series: tokens[1] ?? null,
-        displayName: split.displayName.trim() || (moving[0] as string),
+        line: m.line,
+        displayName: name,
         status: m.status === "established" ? "established" : "provisional",
       },
       at,
     );
     if (!created.created)
-      throw new CatalogError("A model with that name already exists; merge instead.");
-    for (const a of moving)
-      db.run("DELETE FROM catalog_aliases WHERE model_id = ? AND alias = ?", [modelId, a]);
-    addAliases(db, created.id, moving);
-    addAxisValues(db, created.id, axesOf(db, modelId));
+      throw new CatalogError("A product with that part number already exists; merge instead.");
+    moveCodes(db, moving, created.id);
     bumpCatalogVersion(db, at);
     const reclassified = reclassifyStale(db, at);
     return { modelId: created.id, reclassified: reclassified.length };
   })();
 }
 
+/** Rename a product (rename_product). Returns the old name, for undo. */
+export function renameModel(
+  db: Database,
+  userId: number,
+  modelId: number,
+  displayName: string,
+  at: string,
+): string {
+  requireOwner(db, userId);
+  const m = liveModel(db, modelId);
+  const name = displayName.trim().replace(/\s+/g, " ");
+  if (!name) throw new CatalogError("Give the product a name.");
+  setModelNames(db, modelId, { displayName: name }, at);
+  return m.displayName;
+}
+
+/**
+ * The line a typed name stands for, in the product's brand: an existing line with the same words
+ * keeps its name; otherwise a new one, named as typed. Empty means no line.
+ */
+export function lineFor(db: Database, brand: string, name: string | null): ProductLine | null {
+  const typed = (name ?? "").trim().replace(/\s+/g, " ");
+  if (!typed) return null;
+  const brandTokens = brand.split(" ");
+  let tokens = titleTokens(typed);
+  if (brandTokens.every((t, i) => tokens[i] === t)) tokens = tokens.slice(brandTokens.length);
+  if (tokens.length === 0) throw new CatalogError("Give the line a name besides the brand.");
+  const key = `${brand}|${tokens.join(" ")}`;
+  const known = listModels(db).find((m) => m.line?.key === key)?.line;
+  return known ?? { key, name: typed };
+}
+
+/**
+ * Move a product to another line, or out of any (move_product_line). Returns its old line, for
+ * undo. Line wants follow the line, so they gain or lose this product.
+ */
+export function moveModelLine(
+  db: Database,
+  userId: number,
+  modelId: number,
+  line: ProductLine | null,
+  at: string,
+): ProductLine | null {
+  requireOwner(db, userId);
+  const m = liveModel(db, modelId);
+  db.transaction(() => {
+    setModelNames(db, modelId, { line }, at);
+    bumpCatalogVersion(db, at);
+    reclassifyStale(db, at);
+  })();
+  return m.line;
+}
+
 export interface CatalogReport {
-  /** The same alias on two live models. */
+  /** The same seller name on two live products. */
   overlappingAliases: { alias: string; models: { id: number; key: string }[] }[];
-  /** Listings whose titles match two models equally well. */
+  /** Listings that could be one of several products. */
   ambiguousListings: { listingId: number; title: string }[];
 }
 

@@ -55,8 +55,9 @@ Each milestone ends with passing tests and a short demo.
 10. **Scheduler.** Per-search and per-want schedules, the queue, catch-up, source health backoff, scratch cleanup.
 11. **Server deployment, users and remote access.** Configurable listen address, the start-up refusal without sign-in, web sign-in, invites, the account and admin pages, personal access tokens, per-user OAuth on `/mcp`, quotas, the fair queue and shared request budget, trusted proxy handling, backups, the example systemd unit and Caddy config. *Accept when* it runs on your VPS behind HTTPS, live source tests pass from there (or blocked sources are reported), a friend can accept an invite and see only their own data, and claude.ai connects as a custom connector and answers "did you find anything good for me?" for each of you.
 12. **Open-source readiness and docs.** design §14.
+13. **Specific products** (approved and built, December 2026): one catalog entry per specific product, identified by part numbers and barcodes, grouped into lines; wants target products or a line; comparables per product. Replaces models with variants. See [`docs/design/specific-products.md`](../design/specific-products.md). *Accept when* its §5 cases pass. Needs a fresh install.
 
-Stop for the user's review after milestones 3, 4, 8, 9 and 11.
+Stop for the user's review after milestones 3, 4, 8, 9, 11 and 13.
 
 ## 4. Using the old repo as a reference
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A search (design §13): its header ("refreshed X ago", "removed by -/+ filters: N", the
-// effective settings), refresh in place, the filters with their counts, group by model (eBay
+// effective settings), refresh in place, the filters with their counts, group by product (eBay
 // mixed in, §7.7), the Options panel, schedule, run history, promote, archive and delete.
 import type { OpInput, OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
@@ -153,7 +153,7 @@ export function filterToggles(f: Filters, counts: Counts, onChange: () => void):
       `Auctions ending soon (${counts.auctions})`,
       counts.auctions > 0 || f.auctionsOnly,
     ),
-    toggle("groupByProduct", "Group by model"),
+    toggle("groupByProduct", "Group by product"),
     // With more than one source, a checkbox each: untick to leave that source out.
     counts.bySource.length > 1 &&
       h(
@@ -200,7 +200,7 @@ export function textFilter(f: Filters, onChange: () => void): HTMLInputElement {
   }) as HTMLInputElement;
 }
 
-/** Group by model: each group with its count and price range. */
+/** Group by product: each group with its count and price range. */
 export function groupRows(
   items: readonly ResultItem[],
   groups: readonly { modelId: number | null; model: string; listingIds: number[] }[],
@@ -219,7 +219,7 @@ export function groupRows(
     .filter((g) => g.rows.length > 0);
 }
 
-/** Tables for a set of rows: grouped by model or not. Shared by searches and Saved. */
+/** Tables for a set of rows: grouped by product or not. Shared by searches and Saved. */
 export function resultSections(
   items: readonly ResultItem[],
   groups: OpOutput<"get_results">["groups"],
@@ -419,11 +419,11 @@ export function searchView(ctx: Ctx, searchId: number): View {
       });
       if (r.catalogLookup && r.catalogLookupQueued) {
         toast(
-          `Most results matched no catalog model, so Dealscope is looking up "${r.catalogLookup}" in the background.`,
+          `Most results matched no catalog product, so Dealscope is looking up "${r.catalogLookup}" in the background.`,
         );
       } else if (r.catalogLookup) {
         toast(
-          `Most results matched no catalog model. Look up "${r.catalogLookup}" in the catalog?`,
+          `Most results matched no catalog product. Look up "${r.catalogLookup}" in the catalog?`,
           {
             action: {
               label: "Look it up",

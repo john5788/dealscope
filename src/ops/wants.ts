@@ -18,11 +18,11 @@ import {
   type WantRow,
   wantFromListing,
   wantMatchCounts,
-  wantModel,
   wantNextRun,
   wantQueries,
   wantResults,
   wantSearchIds,
+  wantTargets,
 } from "../services/wants.ts";
 import {
   Id,
@@ -34,19 +34,18 @@ import {
   page,
   type UndoContext,
 } from "./op.ts";
-import { Constraints, Money, RunOut, Schedule, Scope, WantOut } from "./schemas.ts";
+import { Money, RunOut, Schedule, WantOut } from "./schemas.ts";
 
 const target = (id: number) => `want:${id}`;
 
 function wantOut(ctx: OpContext, w: WantRow): z.infer<typeof WantOut> {
   const { db } = ctx.env;
+  const targets = wantTargets(db, w);
   return {
     id: w.id,
     name: w.name,
-    modelId: w.modelId,
-    model: wantModel(db, w)?.displayName ?? null,
-    scope: w.scope,
-    constraints: w.constraints,
+    products: targets.products,
+    line: targets.line,
     textFilter: w.textFilter,
     targetPrice: w.targetPrice,
     maxPrice: w.maxPrice,
@@ -74,7 +73,7 @@ const CreatedOut = z.object({
   temporary: z.boolean(),
   /** want_match changes written for listings already in the pool. */
   matches: z.number(),
-  /** When the model is still provisional: the phrase queued for another catalog sample. */
+  /** When a product is still provisional: the phrase queued for another catalog sample. */
   lookup: z.string().nullable(),
 });
 
@@ -95,8 +94,6 @@ const undoCreate = (ctx: UndoContext, e: { after: unknown }) => {
 
 const WantFields = {
   name: z.string().optional(),
-  scope: Scope.optional(),
-  constraints: Constraints.optional(),
   targetPrice: Money.nullable().optional(),
   maxPrice: Money.nullable().optional(),
   condition: z.enum(["new", "used"]).nullable().optional(),
@@ -140,13 +137,14 @@ export const listWants = op({
 export const createWantOp = op({
   name: "create_want",
   summary:
-    "Create a want: a catalog model plus constraints, or words for a product the catalog doesn't know",
+    "Create a want: specific catalog products, a whole product line, or words for a product the catalog doesn't know",
   description:
-    'Give spec ("Fenix 8 51mm sapphire"), or modelId with constraints (axis → value, from get_model). If the catalog doesn\'t know the product, the want matches on its words (temporary: true); say so to the user. Find models with search_catalog first; use request_catalog_lookup if one is missing. Never invent model names or axis values.',
+    'Give productIds (any of them will do, e.g. a battery and its 2-pack), lineId for a whole line ("any Fenix 8", the line key from search_catalog), or spec in plain words ("Fenix 8 51mm AMOLED"). If the catalog doesn\'t know the product, the want matches on its words (temporary: true); say so to the user. Find products with search_catalog first; use request_catalog_lookup if one is missing. Never invent products.',
   input: z
     .object({
       spec: z.string().min(1).optional(),
-      modelId: Id.optional(),
+      productIds: z.array(Id).min(1).max(20).optional(),
+      lineId: z.string().min(1).optional(),
       textFilter: z.string().nullable().optional(),
       ...WantFields,
     })
@@ -160,12 +158,13 @@ export const createWantOp = op({
   handler: (ctx, i) => {
     checkQuota(ctx.env, ctx.caller, "wants");
     checkSchedule(ctx.env, ctx.caller, i.scheduleMinutes);
+    const { lineId, ...rest } = strip(i);
     return created(
       ctx,
       createWant(
         ctx.env.db,
         ctx.caller.userId,
-        { ...strip(i), createdBy: ctx.caller.actor },
+        { ...rest, ...(lineId !== undefined ? { line: lineId } : {}), createdBy: ctx.caller.actor },
         ctx.at,
       ),
     );
@@ -174,11 +173,13 @@ export const createWantOp = op({
 
 export const updateWantOp = op({
   name: "update_want",
-  summary: "Change a want: constraints, scope, prices, status, schedule, or its generated queries",
+  summary:
+    "Change a want: its products or line, prices, status, schedule, or its generated queries",
   input: z
     .object({
       wantId: Id,
-      modelId: Id.nullable().optional(),
+      productIds: z.array(Id).max(20).optional(),
+      lineId: z.string().min(1).nullable().optional(),
       textFilter: z.string().nullable().optional(),
       status: z.enum(["active", "paused", "found"]).optional(),
       /** Replace the generated queries (one to six). */
@@ -210,7 +211,8 @@ export const updateWantOp = op({
     const before = requireWant(ctx, i.wantId);
     checkSchedule(ctx.env, ctx.caller, i.scheduleMinutes);
     const queriesBefore = wantQueries(ctx.env.db, ctx.caller.userId, i.wantId);
-    const { wantId, queries, params, ...rest } = strip(i);
+    const { wantId, queries, params, lineId, ...fields } = strip(i);
+    const rest = { ...fields, ...(lineId !== undefined ? { line: lineId } : {}) };
     const patch = Object.keys(rest).length ? rest : null;
     if (!patch && !queries && !params) throw new ServiceError("Nothing to change.");
     if (params) setWantParams(ctx.env.db, ctx.caller.userId, wantId, params, ctx.at);
@@ -314,8 +316,18 @@ export const getWantMatches = op({
 
 export const wantFromListingOp = op({
   name: "want_from_listing",
-  summary: "Create a want from a listing: its model, with the axis values it has",
-  input: z.object({ listingId: Id, ...WantFields }).strict(),
+  summary:
+    "Create a want from a listing: its product, one or more of the products it could be, or its whole line",
+  description:
+    "When the listing could be one of several products, give productIds from its candidates (get_listing), or leave them out to want all of them. wholeLine wants every product in its line.",
+  input: z
+    .object({
+      listingId: Id,
+      productIds: z.array(Id).min(1).max(20).optional(),
+      wholeLine: z.boolean().optional(),
+      ...WantFields,
+    })
+    .strict(),
   output: CreatedOut,
   rest: { method: "POST", path: "/api/listings/:listingId/want" },
   mcp: { tool: "wants", action: "from_listing" },

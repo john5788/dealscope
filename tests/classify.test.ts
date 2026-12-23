@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Classifying listings against the catalog (design §7.3, §16).
+// Classifying listings against the catalog of specific products (design §7.3, §16;
+// docs/design/specific-products.md §3.3).
 import { describe, expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
 import {
@@ -7,132 +8,146 @@ import {
   type CatalogModel,
   type Classification,
   classify,
+  codesIn,
   indexCatalog,
 } from "../src/domain/classify.ts";
-import { garminSample, sonySample } from "./fixtures/catalog/samples.ts";
+import { batterySample, garminSample, sonySample } from "./fixtures/catalog/samples.ts";
 
-/** A catalog built the way the service builds it: mined models, ids in key order. */
+/** A catalog built the way the service builds it: mined products, ids in order. */
 function catalogFrom(...samples: ReturnType<typeof garminSample>[]): Catalog {
   const models: CatalogModel[] = [];
-  const mpns = new Map<string, { modelId: number; axes: Record<string, string> }>();
+  const codes = new Map<string, number>();
   for (const s of samples) {
-    for (const m of mineSample(s.items).models) {
+    for (const m of mineSample(s.items).products) {
       const id = models.length + 1;
       models.push({
         id,
         key: m.key,
         brand: m.brand,
-        family: m.family,
-        model: m.model,
-        series: m.series,
+        line: m.line,
         displayName: m.displayName,
         status: m.support >= 10 ? "established" : "provisional",
         aliases: m.aliases,
-        axes: m.axes.map(({ axis, value }) => ({ axis, value })),
       });
-      for (const p of m.mpns) mpns.set(p.mpn, { modelId: id, axes: p.axes });
+      for (const c of m.codes) codes.set(c, id);
     }
   }
-  return { version: 1, models, mpns };
+  return { version: 1, models, codes };
 }
 
-const catalog = catalogFrom(garminSample(), sonySample());
+const catalog = catalogFrom(batterySample(), sonySample(), garminSample());
 const index = indexCatalog(catalog);
-const keyOf = (c: Classification) => catalog.models.find((m) => m.id === c.modelId)?.key ?? null;
+const idOf = (code: string) => catalog.codes.get(code) ?? -1;
 const run = (title: string, extra: Partial<Parameters<typeof classify>[0]> = {}) =>
   classify({ title, description: null, mpn: null, condition: "used", ...extra }, index);
+const product = (c: Classification) => c.modelId;
+const oneOf = (c: Classification) => [...c.candidates].sort((a, b) => a - b);
+const ids = (...codes: string[]) => codes.map(idOf).sort((a, b) => a - b);
 
-describe("the four design-review cases", () => {
-  test("Fenix 8 51mm: the Fenix 8, with the size known and the rest open", () => {
-    const c = run("Garmin Fenix 8 51mm");
-    expect(keyOf(c)).toBe("garmin|fenix|8");
-    expect(c.axes).toEqual({ size: "51mm" });
-    expect(c.flags).toEqual([]);
-    expect(c.confidence).toBeGreaterThanOrEqual(0.85);
+const HO = "48111865";
+const XC = "48111860";
+const TWO = "48111862";
+const KIT = "48591862S";
+
+describe("batteries (the acceptance cases)", () => {
+  test("a part number in the title is exactly that product", () => {
+    const c = run("Milwaukee 48-11-1865 battery");
+    expect(product(c)).toBe(idOf(HO));
+    expect(c.matched).toBe(HO);
+    expect(c.confidence).toBeGreaterThanOrEqual(0.7);
   });
 
-  test("Fenix 8 51mm AMOLED: the same model, one more axis known", () => {
-    const c = run("Garmin Fēnix 8 - 51 mm AMOLED");
-    expect(keyOf(c)).toBe("garmin|fenix|8");
-    expect(c.axes).toEqual({ "display type": "amoled", size: "51mm" });
+  test("'M18 6.0 battery' is one of the 6.0 batteries, in the M18 line", () => {
+    const c = run("Milwaukee M18 6.0 battery");
+    expect(product(c)).toBeNull();
+    expect(oneOf(c)).toEqual(ids(HO, XC, TWO));
+    expect(c.flags).toContain("ambiguous");
+    expect(c.line).toBe("milwaukee|m18");
   });
 
-  test("Fenix 8 Pro 51mm: a different model, because the longest alias wins", () => {
-    const c = run("Garmin Fenix 8 Pro 51mm");
-    expect(keyOf(c)).toBe("garmin|fenix|8 pro");
-    expect(c.axes).toEqual({ size: "51mm" });
-    expect(c.flags).toEqual([]);
+  test("words that only a sibling has count against a product", () => {
+    expect(product(run("Milwaukee M18 XC6.0 2 pack"))).toBe(idOf(TWO));
+    expect(product(run("Milwaukee M18 starter kit"))).toBe(idOf(KIT));
+    expect(oneOf(run("Milwaukee M18 High Output 6.0 battery"))).toEqual(ids(HO, TWO));
   });
 
-  test("Fenix 8 Pro 2 51mm MicroLED: the leftover '2' makes it uncertain", () => {
-    const c = run("Garmin Fenix 8 Pro 2 51mm MicroLED");
-    expect(keyOf(c)).toBe("garmin|fenix|8 pro");
-    expect(c.axes).toEqual({ "display type": "microled", size: "51mm" });
-    expect(c.flags).toContain("uncertain");
-    expect(c.leftover).toEqual(["2"]);
-    expect(c.confidence).toBeLessThan(0.7);
+  test("a different capacity is no product, only the line", () => {
+    const c = run("Milwaukee M18 5.0 battery");
+    expect(product(c)).toBeNull();
+    expect(c.candidates).toEqual([]);
+    expect(c.line).toBe("milwaukee|m18");
+  });
+
+  test("the listing's MPN or description can say which", () => {
+    expect(product(run("Milwaukee M18 6.0 battery", { mpn: "48-11-1860" }))).toBe(idOf(XC));
+    expect(
+      product(run("Milwaukee M18 6.0 battery", { description: "Model 48-11-1862, both work" })),
+    ).toBe(idOf(TWO));
   });
 });
 
-describe("extraction rules", () => {
-  test("spacing and generation spellings don't matter", () => {
-    expect(keyOf(run("garmin fenix8 47mm"))).toBe("garmin|fenix|8");
-    expect(keyOf(run("Sony Alpha A7M2 body"))).toBe("sony|a7|2");
-    expect(keyOf(run("Sony a7 Mark Ⅱ kit"))).toBe("sony|a7|2");
-    expect(keyOf(run("Sony A7RII"))).toBe("sony|a7r|2");
-    expect(run("Sony a7 II kit with 28-70").axes).toEqual({ configuration: "kit" });
+describe("cameras", () => {
+  test("body and kit apart by what the title says", () => {
+    expect(product(run("Sony a7 IV body"))).toBe(idOf("ILCE7M4B"));
+    expect(product(run("Sony a7 IV with 28-70 kit lens"))).toBe(idOf("ILCE7M4K"));
   });
 
-  test("an unknown variant word after the model is uncertain too", () => {
-    const c = run("Garmin Fenix 7 Pro Solar");
-    expect(keyOf(c)).toBe("garmin|fenix|7");
-    expect(c.flags).toContain("uncertain");
-    expect(c.leftover).toEqual(["pro"]);
+  test("either spelling of the body's part number, or its barcode", () => {
+    expect(product(run("Sony ILCE-7M4/B"))).toBe(idOf("ILCE7M4B"));
+    expect(product(run("Sony a7 IV 027242900004"))).toBe(idOf("ILCE7M4B"));
   });
 
-  test("sizes, years and part numbers after the model are not leftovers", () => {
-    expect(run("Garmin Fenix 8 47mm 2025").flags).toEqual([]);
+  test("another generation in the same line is never this one", () => {
+    expect(product(run("Sony a7 III body"))).toBe(idOf("ILCE7M3"));
+    expect(oneOf(run("Sony a7 III body"))).toEqual([]);
+  });
+});
+
+describe("watches", () => {
+  test("size and display pick the product; colours don't matter", () => {
+    expect(product(run("Garmin Fenix 8 51mm AMOLED"))).toBe(idOf("0100290500"));
+    expect(product(run("Garmin Fēnix 8 - 47 mm, Solar, Black"))).toBe(idOf("0100290600"));
   });
 
-  test("two values for one axis: that axis stays unknown", () => {
-    const c = run("Garmin Fenix 8 47mm or 51mm");
-    expect(c.axes.size).toBeUndefined();
-    expect(c.flags).toContain("axis_conflict:size");
+  test("a band named in a watch's title doesn't make it a band", () => {
+    const c = run("Garmin Fenix 8 51 mm AMOLED GPS Smartwatch - Black/Pebble Gray Silicone Band");
+    expect(product(c)).toBe(idOf("0100290500"));
+    expect(c.flags).not.toContain("accessory");
   });
 
-  test("the description fills axes the title doesn't give", () => {
-    const c = run("Garmin Fenix 8", { description: "The 51mm one, sapphire lens." });
-    expect(c.axes).toEqual({ sapphire: "sapphire", size: "51mm" });
+  test("a size alone leaves the displays open; the line alone leaves everything open", () => {
+    expect(oneOf(run("Garmin Fenix 8 47mm"))).toEqual(ids("0100290400", "0100290600"));
+    const any = run("Garmin Fenix 8");
+    expect(any.candidates.length).toBe(4);
+    expect(any.line).toBe("garmin|fenix 8");
   });
 
-  test("a provisional model is labeled and less confident", () => {
-    const c = run("Garmin Fenix 9 Pro 51mm");
-    expect(keyOf(c)).toBe("garmin|fenix|9 pro");
+  test("a size the product doesn't come in rules it out", () => {
+    const c = run("Garmin Fenix 8 49mm AMOLED");
+    expect(product(c)).toBeNull();
+    expect(c.candidates).toEqual([]);
+  });
+
+  test("a provisional product is labeled and less confident", () => {
+    const c = run("Garmin Fenix 8 43mm AMOLED");
+    expect(product(c)).toBe(idOf("0100290300"));
     expect(c.flags).toContain("provisional");
-    expect(c.confidence).toBeLessThan(0.85);
+    expect(c.confidence).toBeLessThanOrEqual(0.7);
   });
 
-  test("an unknown model creates nothing: no model, the family if it's clear", () => {
-    const c = run("Garmin Fenix 10 51mm");
-    expect(c.modelId).toBeNull();
-    expect(c.family).toBe("garmin|fenix");
-    expect(run("Garmin Venu 3").family).toBeNull();
-    expect(catalog.models.length).toBe(9);
+  test("an unknown product is nothing, with the line when the title names it", () => {
+    const c = run("Garmin Venu 3");
+    expect(product(c)).toBeNull();
+    expect(c.line).toBeNull();
   });
 });
 
-describe("MPNs", () => {
-  test("an MPN alone identifies the model and its axes", () => {
-    const c = run("Garmin smartwatch, barely used", { mpn: "010-02905-10" });
-    expect(keyOf(c)).toBe("garmin|fenix|8");
-    expect(c.axes).toEqual({ "display type": "amoled", sapphire: "sapphire", size: "51mm" });
-  });
-  test("an MPN that agrees raises confidence; one that disagrees is flagged", () => {
-    expect(run("Garmin Fenix 8", { mpn: "010-02905-10" }).confidence).toBeGreaterThan(
-      run("Garmin Fenix 8").confidence,
-    );
-    const c = run("Garmin Fenix 7 47mm", { mpn: "010-02905-10" });
-    expect(c.flags).toContain("mpn_conflict");
+describe("part numbers in text", () => {
+  test("hyphenated, slashed or long codes count; sizes, words and model names don't", () => {
+    expect(codesIn("Milwaukee 48-11-1865 battery")).toContain("48111865");
+    expect(codesIn("Sony ILCE-7M4/B body")).toContain("ILCE7M4");
+    expect(codesIn("Garmin Fenix 8 47mm AMOLED")).toEqual([]);
+    expect(codesIn("Sony a7 IV 28-70mm")).toEqual([]);
   });
 });
 
@@ -140,17 +155,14 @@ describe("names that can't identify a product", () => {
   test('a saved name like "for" or "48 11" is ignored, so it can\'t claim every title', () => {
     const zap: CatalogModel = {
       id: 1,
-      key: "acme|zap|",
+      key: "name:acme|zap",
       brand: "acme",
-      family: "zap",
-      model: "",
-      series: null,
+      line: null,
       displayName: "Acme Zap",
       status: "provisional",
       aliases: ["zap", "for", "48 11", "48 11 1865", "for zap 4"],
-      axes: [],
     };
-    const idx = indexCatalog({ version: 1, models: [zap], mpns: new Map() });
+    const idx = indexCatalog({ version: 1, models: [zap], codes: new Map([["48111865", 1]]) });
     const modelOf = (title: string) =>
       classify({ title, description: null, mpn: null, condition: null }, idx).modelId;
     expect(modelOf("Garmin quickfit 26mm band for fenix , epix ..")).toBeNull();
@@ -158,7 +170,6 @@ describe("names that can't identify a product", () => {
     expect(modelOf("Size 48 11 jacket")).toBeNull();
     expect(modelOf("Acme 48-11-1865 battery")).toBe(1);
     expect(modelOf("Acme Zap battery")).toBe(1);
-    // A saved "for zap 4" is read as "zap 4", so the battery is still an accessory for it.
     expect(
       classify({ title: "Battery for Zap 4", description: null, mpn: null, condition: null }, idx)
         .flags,
@@ -195,7 +206,7 @@ describe("accessories, by how they're phrased", () => {
       "Garmin Fenix 8 51mm titanium case sapphire",
       "Garmin Fenix 8 for parts or repair",
       "Garmin Fenix 8 for sale, 47mm",
-      "Sony a7 III kit with 28-70mm lens",
+      "Sony a7 IV kit with 28-70mm lens",
       "Trek FX 3 hybrid bike with rear rack and fenders",
     ]) {
       expect({ t, flags: run(t).flags }).not.toMatchObject({

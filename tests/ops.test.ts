@@ -31,10 +31,10 @@ describe("the runner", () => {
       status: 404,
       message: "No such search.",
     });
-    const r = await refusal(w.call("create_want", w.owner, { modelId: 12345 }));
+    const r = await refusal(w.call("create_want", w.owner, { productIds: [12345] }));
     expect(r).toEqual({
       status: 400,
-      message: "Unknown model. Use the catalog search or ask for a catalog lookup first.",
+      message: "Unknown product 12345. Use the catalog search or ask for a catalog lookup first.",
     });
   });
 

@@ -25,7 +25,7 @@ export function loadFacts(db: Database, listingIds: readonly number[]): Map<numb
       listingId: id,
       title: l.title,
       classification: c
-        ? { modelId: c.modelId, family: c.family, axes: c.axes, flags: c.flags }
+        ? { modelId: c.modelId, candidates: c.candidates, line: c.line, flags: c.flags }
         : null,
       claims: claims.get(id) ?? [],
       signals: (signals.get(id) ?? []).map((s) => s.signal),
@@ -37,13 +37,18 @@ export function loadFacts(db: Database, listingIds: readonly number[]): Map<numb
 /** Turns stored model ids into live ones (following merges), with the catalog's statuses. */
 export function modelResolver(db: Database, catalog: Catalog) {
   const status = new Map(catalog.models.map((m) => [m.id, m.status]));
+  const lines = new Map(catalog.models.map((m) => [m.id, m.line?.key ?? null]));
   const cache = new Map<number, number | null>();
   const resolve = (id: number): number | null => {
     if (status.has(id)) return id;
     if (!cache.has(id)) cache.set(id, resolveModelId(db, id));
     return cache.get(id) ?? null;
   };
-  return { resolve, status: (id: number) => status.get(id) ?? null };
+  return {
+    resolve,
+    status: (id: number) => status.get(id) ?? null,
+    line: (id: number) => lines.get(id) ?? null,
+  };
 }
 
 export function viewsFor(
@@ -55,7 +60,7 @@ export function viewsFor(
   const r = modelResolver(db, catalog);
   const out = new Map<number, ListingView>();
   for (const [id, f] of loadFacts(db, listingIds)) {
-    out.set(id, viewFor(f, userId, r.status, r.resolve));
+    out.set(id, viewFor(f, userId, r.status, r.resolve, r.line));
   }
   return out;
 }

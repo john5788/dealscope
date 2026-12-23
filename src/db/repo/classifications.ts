@@ -6,11 +6,11 @@ import type { Classification } from "../../domain/classify.ts";
 export interface ClassificationRow {
   listingId: number;
   modelId: number | null;
-  family: string | null;
-  axes: Record<string, string>;
+  /** "One of these", when the product isn't clear. */
+  candidates: number[];
+  line: string | null;
   confidence: number;
   flags: string[];
-  leftover: string[];
   matched: string | null;
   catalogVersion: number;
   classifiedAt: string;
@@ -19,8 +19,7 @@ export interface ClassificationRow {
 interface Raw {
   listingId: number;
   modelId: number | null;
-  family: string | null;
-  axes: string;
+  line: string | null;
   confidence: number;
   flags: string;
   catalogVersion: number;
@@ -30,24 +29,23 @@ interface Raw {
 function parse(r: Raw): ClassificationRow {
   const f = JSON.parse(r.flags) as {
     flags?: string[];
-    leftover?: string[];
+    candidates?: number[];
     matched?: string | null;
   };
   return {
     listingId: r.listingId,
     modelId: r.modelId,
-    family: r.family,
-    axes: JSON.parse(r.axes) as Record<string, string>,
+    candidates: f.candidates ?? [],
+    line: r.line,
     confidence: r.confidence,
     flags: f.flags ?? [],
-    leftover: f.leftover ?? [],
     matched: f.matched ?? null,
     catalogVersion: r.catalogVersion,
     classifiedAt: r.classifiedAt,
   };
 }
 
-const COLUMNS = `listing_id AS listingId, model_id AS modelId, family, axes_json AS axes, confidence,
+const COLUMNS = `listing_id AS listingId, model_id AS modelId, line_key AS line, confidence,
   flags_json AS flags, catalog_version AS catalogVersion, classified_at AS classifiedAt`;
 
 export function upsertClassification(
@@ -58,20 +56,19 @@ export function upsertClassification(
   at: string,
 ): void {
   db.run(
-    `INSERT INTO classifications (listing_id, model_id, family, axes_json, confidence, flags_json,
+    `INSERT INTO classifications (listing_id, model_id, line_key, confidence, flags_json,
        catalog_version, classified_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (listing_id) DO UPDATE SET model_id = excluded.model_id, family = excluded.family,
-       axes_json = excluded.axes_json, confidence = excluded.confidence,
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (listing_id) DO UPDATE SET model_id = excluded.model_id,
+       line_key = excluded.line_key, confidence = excluded.confidence,
        flags_json = excluded.flags_json, catalog_version = excluded.catalog_version,
        classified_at = excluded.classified_at`,
     [
       listingId,
       c.modelId,
-      c.family,
-      JSON.stringify(c.axes),
+      c.line,
       c.confidence,
-      JSON.stringify({ flags: c.flags, leftover: c.leftover, matched: c.matched }),
+      JSON.stringify({ flags: c.flags, candidates: c.candidates, matched: c.matched }),
       catalogVersion,
       at,
     ],
@@ -105,6 +102,31 @@ export function listingsClassifiedAs(db: Database, modelIds: readonly number[]):
     .map((r) => r.id);
 }
 
+/** Listings that could be one of these products ("one of these"), by their candidates. */
+export function listingsWithCandidates(db: Database, modelIds: readonly number[]): number[] {
+  if (modelIds.length === 0) return [];
+  return db
+    .query<{ id: number }, number[]>(
+      `SELECT DISTINCT c.listing_id AS id FROM classifications c,
+         json_each(c.flags_json, '$.candidates') j
+       WHERE c.model_id IS NULL AND j.value IN (${modelIds.map(() => "?").join(",")})
+       ORDER BY c.listing_id`,
+    )
+    .all(...modelIds)
+    .map((r) => r.id);
+}
+
+/** Listings in a product line whose product isn't known. */
+export function listingsInLineOnly(db: Database, lineKey: string): number[] {
+  return db
+    .query<{ id: number }, [string]>(
+      `SELECT listing_id AS id FROM classifications
+       WHERE model_id IS NULL AND line_key = ? ORDER BY listing_id`,
+    )
+    .all(lineKey)
+    .map((r) => r.id);
+}
+
 /** Listings classified against an older catalog, or never classified. */
 export function staleListings(db: Database, version: number): number[] {
   return db
@@ -114,17 +136,6 @@ export function staleListings(db: Database, version: number): number[] {
     )
     .all(version)
     .map((r) => r.id);
-}
-
-/** Classifications that left model-like words after their alias, for finding new models. */
-export function classificationsWithLeftovers(db: Database): ClassificationRow[] {
-  return db
-    .query<Raw, []>(
-      `SELECT ${COLUMNS} FROM classifications
-       WHERE model_id IS NOT NULL AND json_array_length(flags_json, '$.leftover') > 0`,
-    )
-    .all()
-    .map(parse);
 }
 
 export function countClassifiedAs(db: Database, modelId: number): number {

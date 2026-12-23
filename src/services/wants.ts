@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Wants (design §7.1, §7.3): a catalog model plus constraints, matched against the whole shared
-// listing pool, with generated searches. Personal: every call acts for one user.
+// Wants (design §7.1, §7.3): specific catalog products or a whole product line, matched against
+// the whole shared listing pool, with generated searches. Personal: every call acts for one user.
 import type { Database } from "bun:sqlite";
 import { getModel, loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
 import { insertChange } from "../db/repo/changes.ts";
 import { listingsClaimedAs } from "../db/repo/claims.ts";
-import { listingsClassifiedAs } from "../db/repo/classifications.ts";
+import {
+  listingsClassifiedAs,
+  listingsInLineOnly,
+  listingsWithCandidates,
+} from "../db/repo/classifications.ts";
 import { listingChecks, listingObservations, removeOrphanListings } from "../db/repo/listings.ts";
 import { listRuns } from "../db/repo/runs.ts";
 import { type Actor, insertSearch, listSearches, updateSearch } from "../db/repo/searches.ts";
@@ -22,14 +26,14 @@ import {
   wantMatchNoted,
   wantObservedListings,
 } from "../db/repo/wants.ts";
-import { type Catalog, type CatalogModel, classify, indexCatalog } from "../domain/classify.ts";
+import { type Catalog, classify, indexCatalog } from "../domain/classify.ts";
 import { isGone } from "../domain/derive.ts";
 import {
   generateQueries,
+  isTemporary,
   type MatchLevel,
   matchLevel,
   scopeModels,
-  type WantScope,
   type WantSpec,
 } from "../domain/matching.ts";
 import { titleTokens } from "../domain/normalize.ts";
@@ -46,11 +50,12 @@ export type { WantRow };
 export class WantError extends Error {}
 
 export interface WantInput {
-  /** Plain words, e.g. "Fenix 8 51mm sapphire". Resolved against the catalog. */
+  /** Plain words, e.g. "Fenix 8 51mm AMOLED". Resolved against the catalog. */
   spec?: string;
-  modelId?: number;
-  scope?: WantScope;
-  constraints?: Record<string, string>;
+  /** Specific products, any of which will do. */
+  productIds?: number[];
+  /** A whole product line, by key ("any Fenix 8"). */
+  line?: string | null;
   textFilter?: string | null;
   name?: string;
   targetPrice?: number | null;
@@ -70,68 +75,94 @@ export interface WantCreated {
   /** want_match rows written for listings already in the pool. */
   matches: number;
   /**
-   * A phrase to sample eBay for when the model is still provisional (design §7.2: a want that
+   * A phrase to sample eBay for when a product is still provisional (design §7.2: a want that
    * touches an area the catalog covers only provisionally triggers mining). Null otherwise.
    */
   lookup: string | null;
 }
 
-const norm = (v: string) => titleTokens(v).join(" ");
-
-/** "Fenix 8 51mm sapphire" → the Fenix 8 with size and lens constraints, or a temporary want. */
+/**
+ * "Fenix 8 51mm AMOLED" → that product; words that fit several products equally → all of them;
+ * a line's name alone ("Garmin Fenix 8") → the line; otherwise a temporary want on the words.
+ */
 export function resolveSpec(
   catalog: Catalog,
   spec: string,
-): { modelId: number | null; constraints: Record<string, string>; textFilter: string | null } {
+): { productIds: number[]; line: string | null; textFilter: string | null } {
   const c = classify(
     { title: spec, description: null, mpn: null, condition: null },
     indexCatalog(catalog),
   );
-  if (c.modelId !== null && !c.flags.includes("uncertain") && !c.flags.includes("ambiguous")) {
-    return { modelId: c.modelId, constraints: c.axes, textFilter: null };
+  const notProduct = { productIds: [], line: null, textFilter: spec.trim() };
+  if (c.flags.includes("accessory")) return notProduct;
+  if (c.line) {
+    const line = catalog.models.find((m) => m.line?.key === c.line)?.line;
+    const lineWords = new Set(titleTokens(line?.name ?? ""));
+    const brand = catalog.models.find((m) => m.line?.key === c.line)?.brand ?? "";
+    for (const t of brand.split(" ")) lineWords.add(t);
+    // Nothing besides the brand and the line: the whole line.
+    if (titleTokens(spec).every((t) => lineWords.has(t)))
+      return { productIds: [], line: c.line, textFilter: null };
   }
+  if (c.modelId !== null) return { productIds: [c.modelId], line: null, textFilter: null };
+  if (c.candidates.length) return { productIds: [...c.candidates], line: null, textFilter: null };
   // The catalog doesn't know it (yet): every word must be in the title.
-  return { modelId: null, constraints: {}, textFilter: spec.trim() };
+  return notProduct;
 }
 
-function checkConstraints(
-  model: CatalogModel,
-  constraints: Record<string, string>,
-): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [axis, value] of Object.entries(constraints)) {
-    const a = norm(axis);
-    const known = model.axes.filter((x) => x.axis === a).map((x) => x.value);
-    if (known.length === 0) {
-      const axes = [...new Set(model.axes.map((x) => x.axis))];
+function specOf(w: WantRow): WantSpec {
+  return { productIds: w.productIds, line: w.line, textFilter: w.textFilter };
+}
+
+/**
+ * The want's spec with its products resolved through merges (a merged-away product still works).
+ * A rejected or deleted product stays as an id nothing has, so the want doesn't turn into a
+ * temporary one.
+ */
+function liveSpec(db: Database, w: WantRow): WantSpec {
+  const s = specOf(w);
+  return { ...s, productIds: s.productIds.map((id) => resolveModelId(db, id) ?? -1) };
+}
+
+/** Live product ids for the given ones, checked against the catalog. */
+function checkProducts(db: Database, catalog: Catalog, ids: readonly number[]): number[] {
+  const out: number[] = [];
+  for (const id of ids) {
+    const live = resolveModelId(db, id);
+    if (live === null || !catalog.models.some((m) => m.id === live))
       throw new WantError(
-        `${model.displayName} has no "${axis}" axis. Known axes: ${axes.length ? axes.join(", ") : "none yet"}.`,
+        `Unknown product ${id}. Use the catalog search or ask for a catalog lookup first.`,
       );
-    }
-    const v = norm(value);
-    if (!known.includes(v)) {
-      throw new WantError(
-        `"${value}" isn't a known ${a} for ${model.displayName}. Known: ${known.join(", ")}.`,
-      );
-    }
-    out[a] = v;
+    if (!out.includes(live)) out.push(live);
   }
   return out;
 }
 
-function specOf(w: WantRow): WantSpec {
-  return {
-    modelId: w.modelId,
-    scope: w.scope,
-    constraints: w.constraints,
-    textFilter: w.textFilter,
-  };
+function checkLine(catalog: Catalog, line: string | null | undefined): string | null {
+  if (!line) return null;
+  if (!catalog.models.some((m) => m.line?.key === line))
+    throw new WantError(`Unknown product line "${line}". Lines are listed on the Catalog page.`);
+  return line;
 }
 
-/** The want's spec with its model resolved through merges (a merged-away model still works). */
-function liveSpec(db: Database, w: WantRow): WantSpec {
-  const s = specOf(w);
-  return s.modelId === null ? s : { ...s, modelId: resolveModelId(db, s.modelId) ?? -1 };
+function checkTextFilter(textFilter: string | null): void {
+  if (!textFilter) return;
+  try {
+    parseQuery(textFilter.replace(/^\s*-/, "x -"));
+  } catch (err) {
+    throw new WantError(`The text filter doesn't parse: ${(err as Error).message}`);
+  }
+}
+
+/** A want's name from what it targets: "Any Garmin Fenix 8", or its products' names. */
+function defaultName(catalog: Catalog, spec: WantSpec): string {
+  const names = spec.productIds
+    .map((id) => catalog.models.find((m) => m.id === id)?.displayName)
+    .filter((n): n is string => !!n);
+  const line = spec.line ? catalog.models.find((m) => m.line?.key === spec.line)?.line : null;
+  const parts = [...(line ? [`Any ${line.name}`] : []), ...names];
+  if (parts.length === 0) return spec.textFilter ?? "Want";
+  return parts.length <= 2 ? parts.join(" or ") : `${parts[0]} and ${parts.length - 1} more`;
 }
 
 export function createWant(
@@ -141,49 +172,32 @@ export function createWant(
   at: string,
 ): WantCreated {
   const catalog = loadCatalog(db);
-  let modelId: number | null = input.modelId ?? null;
-  let constraints = input.constraints ?? {};
+  let productIds = input.productIds ?? [];
+  let line = input.line ?? null;
   let textFilter = input.textFilter ?? null;
-  if (input.spec !== undefined && modelId === null) {
+  if (input.spec !== undefined && productIds.length === 0 && line === null) {
     const r = resolveSpec(catalog, input.spec);
-    modelId = r.modelId;
-    constraints = { ...r.constraints, ...constraints };
+    productIds = r.productIds;
+    line = r.line;
     textFilter = textFilter ?? r.textFilter;
   }
-  if (modelId !== null) {
-    const live = resolveModelId(db, modelId);
-    const model = catalog.models.find((m) => m.id === live);
-    if (!model) {
-      throw new WantError(
-        "Unknown model. Use the catalog search or ask for a catalog lookup first.",
-      );
-    }
-    modelId = model.id;
-    constraints = checkConstraints(model, constraints);
-  } else if (!textFilter) {
-    throw new WantError("Say what you want: a catalog model, or words to look for.");
-  }
-  if (textFilter) {
-    try {
-      parseQuery(textFilter.replace(/^\s*-/, "x -"));
-    } catch (err) {
-      throw new WantError(`The text filter doesn't parse: ${(err as Error).message}`);
-    }
-  }
+  productIds = checkProducts(db, catalog, productIds);
+  line = checkLine(catalog, line);
+  if (productIds.length === 0 && line === null && !textFilter)
+    throw new WantError(
+      "Say what you want: catalog products, a product line, or words to look for.",
+    );
+  checkTextFilter(textFilter);
   const params = SearchParamsSchema.parse(input.params ?? {});
-  const model = modelId === null ? null : catalog.models.find((m) => m.id === modelId);
-  const name =
-    input.name?.trim() ||
-    input.spec?.trim() ||
-    (model ? [model.displayName, ...Object.values(constraints)].join(" ") : (textFilter ?? "Want"));
+  const spec: WantSpec = { productIds, line, textFilter };
+  const name = input.name?.trim() || input.spec?.trim() || defaultName(catalog, spec);
 
   return db.transaction((): WantCreated => {
     const wantId = insertWant(db, {
       userId,
       name,
-      modelId,
-      scope: input.scope ?? "model",
-      constraints,
+      productIds,
+      line,
       textFilter,
       targetPrice: input.targetPrice ?? null,
       maxPrice: input.maxPrice ?? null,
@@ -209,42 +223,47 @@ export function createWant(
       }),
     );
     const matches = noteWantMatches(db, { wantIds: [wantId], at, runId: null });
-    const lookup =
-      model?.status === "provisional"
-        ? `${model.brand} ${model.family} ${model.model}`.trim()
-        : null;
-    return { wantId, temporary: modelId === null, queries, searchIds, matches, lookup };
+    const provisional = [...scopeModels(spec, catalog.models)]
+      .map((id) => catalog.models.find((m) => m.id === id))
+      .find((m) => m?.status === "provisional");
+    const lookup = provisional ? provisional.displayName : null;
+    return { wantId, temporary: isTemporary(spec), queries, searchIds, matches, lookup };
   })();
 }
 
-/** "Want this kind": a want pre-filled from a listing's model and the axis values you see. */
+/**
+ * "Want this kind": a want for a listing's product as you see it. When the listing could be one of
+ * several products, the want takes the ones chosen (productIds, from its candidates), or all of
+ * them; wholeLine wants the product's whole line instead.
+ */
 export function wantFromListing(
   db: Database,
   userId: number,
   listingId: number,
-  input: Omit<WantInput, "spec" | "modelId"> & { createdBy: Actor },
+  input: Omit<WantInput, "spec" | "line"> & { wholeLine?: boolean; createdBy: Actor },
   at: string,
 ): WantCreated {
   const catalog = loadCatalog(db);
   const view = viewsFor(db, userId, [listingId], catalog).get(listingId);
   if (!view) throw new WantError("No such listing.");
-  if (view.modelId === null) {
+  const { wholeLine, ...rest } = input;
+  if (wholeLine) {
+    if (!view.line) throw new WantError("The catalog doesn't know this listing's product line.");
+    return createWant(db, userId, { ...rest, productIds: [], line: view.line }, at);
+  }
+  const options = view.modelId !== null ? [view.modelId] : view.candidates;
+  if (options.length === 0) {
     throw new WantError(
-      "The catalog doesn't know this listing's model. Add a model claim, or create a want from words.",
+      "The catalog doesn't know this listing's product. Say which product it is, or create a want from words.",
     );
   }
-  const model = catalog.models.find((m) => m.id === view.modelId) as CatalogModel;
-  const axes = new Set(model.axes.map((a) => a.axis));
-  const constraints = Object.fromEntries(Object.entries(view.axes).filter(([a]) => axes.has(a)));
-  return createWant(
-    db,
-    userId,
-    { ...input, modelId: model.id, constraints: { ...constraints, ...input.constraints } },
-    at,
-  );
+  const chosen = input.productIds?.length ? input.productIds : options;
+  const outside = chosen.filter((id) => !options.includes(resolveModelId(db, id) ?? -1));
+  if (outside.length) throw new WantError("Choose from the products this listing could be.");
+  return createWant(db, userId, { ...rest, productIds: chosen }, at);
 }
 
-/** Change a want; constraints are checked against its model. */
+/** Change a want; its products and line are checked against the catalog. */
 export function editWant(
   db: Database,
   userId: number,
@@ -254,18 +273,18 @@ export function editWant(
 ): WantRow {
   const want = getWant(db, userId, wantId);
   if (!want) throw new WantError("No such want.");
-  const modelId = patch.modelId !== undefined ? patch.modelId : want.modelId;
-  if (patch.constraints !== undefined || patch.modelId !== undefined) {
-    if (modelId !== null) {
-      const catalog = loadCatalog(db);
-      const model = catalog.models.find((m) => m.id === resolveModelId(db, modelId));
-      if (!model) throw new WantError("Unknown model.");
-      patch = {
-        ...patch,
-        constraints: checkConstraints(model, patch.constraints ?? want.constraints),
-      };
-    }
-  }
+  const catalog = loadCatalog(db);
+  if (patch.productIds !== undefined)
+    patch = { ...patch, productIds: checkProducts(db, catalog, patch.productIds) };
+  if (patch.line !== undefined) patch = { ...patch, line: checkLine(catalog, patch.line) };
+  if (patch.textFilter !== undefined) checkTextFilter(patch.textFilter);
+  const after: WantSpec = {
+    productIds: patch.productIds ?? want.productIds,
+    line: patch.line !== undefined ? patch.line : want.line,
+    textFilter: patch.textFilter !== undefined ? patch.textFilter : want.textFilter,
+  };
+  if (isTemporary(after) && !after.textFilter)
+    throw new WantError("A want needs products, a product line, or words to look for.");
   db.transaction(() => {
     updateWant(db, userId, wantId, patch, at);
     noteWantMatches(db, { wantIds: [wantId], at, runId: null });
@@ -326,7 +345,11 @@ function poolFor(
   const models = [...scope];
   for (const id of listingsClassifiedAs(db, models)) ids.add(id);
   for (const id of listingsClaimedAs(db, models)) ids.add(id);
-  if (spec.modelId === null && spec.textFilter) {
+  // Listings that could be one of the want's products, and for a line want, listings in the line
+  // whose product isn't known yet.
+  for (const id of listingsWithCandidates(db, models)) ids.add(id);
+  if (spec.line) for (const id of listingsInLineOnly(db, spec.line)) ids.add(id);
+  if (isTemporary(spec) && spec.textFilter) {
     // A temporary want reads the whole pool's titles.
     for (const r of db.query<{ id: number }, []>("SELECT id FROM listings").all()) ids.add(r.id);
   }
@@ -464,11 +487,22 @@ export function noteWantMatches(
   return written;
 }
 
-/** The model a want points at today, for display. */
-export function wantModel(db: Database, want: WantRow) {
-  return want.modelId === null
-    ? null
-    : getModel(db, resolveModelId(db, want.modelId) ?? want.modelId);
+/** The products a want points at today, and its line, for display. */
+export function wantTargets(
+  db: Database,
+  want: WantRow,
+): { products: { id: number; displayName: string }[]; line: { key: string; name: string } | null } {
+  const products = want.productIds
+    .map((id) => getModel(db, resolveModelId(db, id) ?? id))
+    .filter((m) => m !== null)
+    .map((m) => ({ id: m.id, displayName: m.displayName }));
+  const line = want.line
+    ? (loadCatalog(db).models.find((m) => m.line?.key === want.line)?.line ?? {
+        key: want.line,
+        name: want.line.split("|").join(" "),
+      })
+    : null;
+  return { products, line };
 }
 
 /** How each of your active wants sees one listing (get_listing): matches and likely ones only. */
@@ -522,9 +556,8 @@ export function restoreWantFields(db: Database, userId: number, before: WantRow,
       before.id,
       {
         name: before.name,
-        modelId: before.modelId,
-        scope: before.scope,
-        constraints: before.constraints,
+        productIds: before.productIds,
+        line: before.line,
         textFilter: before.textFilter,
         targetPrice: before.targetPrice,
         maxPrice: before.maxPrice,

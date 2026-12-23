@@ -384,6 +384,16 @@ function defaultMarketplace(ctx: SourceContext): string {
   return keys(ctx).marketplaceIds[0] ?? "EBAY_US";
 }
 
+/** The eBay catalog product in an item's details (fieldgroups=PRODUCT), if it has any data. */
+function productOf(item: Json | null): CatalogItem["product"] {
+  const p = item ? obj(item.product) : null;
+  if (!p) return null;
+  const list = (v: unknown) =>
+    (Array.isArray(v) ? v : []).map((x) => str(x)).filter((x): x is string => !!x);
+  const out = { title: str(p.title) ?? null, mpns: list(p.mpns), gtins: list(p.gtins) };
+  return out.title || out.mpns.length || out.gtins.length ? out : null;
+}
+
 function aspectsOf(item: Json): Record<string, string> {
   const out: Record<string, string> = {};
   for (const a of Array.isArray(item.localizedAspects) ? item.localizedAspects : []) {
@@ -414,6 +424,12 @@ export interface CatalogItem {
   categoryPath: string | null;
   mpn: string | null;
   aspects: Record<string, string>;
+  /** The listing's barcodes (item details only). */
+  gtins: string[];
+  /** The eBay catalog product it's linked to, if any. */
+  epid: string | null;
+  /** That product's title and identifiers, when eBay has them (item details only). */
+  product: { title: string | null; mpns: string[]; gtins: string[] } | null;
 }
 
 const COMPS_SETTINGS: EbaySettings = ebaySettings.parse({ buyingOptions: ["FIXED_PRICE"] });
@@ -597,6 +613,9 @@ export const ebay: EbaySource = {
         categoryPath: str(item?.categoryPath) ?? null,
         mpn: str(item?.mpn) ?? null,
         aspects: item ? aspectsOf(item) : {},
+        gtins: [str(item?.gtin)].filter((g): g is string => !!g),
+        epid: str(s.epid) ?? str(item?.epid) ?? null,
+        product: productOf(item),
       });
     }
     return out;

@@ -11,7 +11,7 @@ import { acceptedRules } from "../db/repo/preferences.ts";
 import { buyingOf, isAuctionOnly } from "../domain/buying.ts";
 import { isOutlier } from "../domain/estimate.ts";
 import { friendWarnings } from "../domain/feedback.ts";
-import { impossibleCombos, pricedToGo, scamWarnings } from "../domain/market.ts";
+import { pricedToGo, scamWarnings } from "../domain/market.ts";
 import type { MatchLevel } from "../domain/matching.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
 import { forTheSearched } from "../domain/text.ts";
@@ -84,14 +84,12 @@ export function scoreListings(
     let notes: ReturnType<typeof visibleModelNotes> = [];
     let obs: ReturnType<typeof visibleObservations> = [];
     if (model) {
-      const axes = new Set(model.axes.map((a) => a.axis));
-      const constraints = Object.fromEntries(Object.entries(v.axes).filter(([a]) => axes.has(a)));
       const cond = conditionGroup(l.condition);
-      const key = JSON.stringify([model.id, constraints, cond]);
+      const key = `${model.id}|${cond}`;
       if (!compsCache.has(key)) {
         compsCache.set(
           key,
-          comparables(db, userId, { modelId: model.id, constraints, condition: cond }, ctx.now),
+          comparables(db, userId, { modelId: model.id, condition: cond }, ctx.now),
         );
       }
       comps = compsCache.get(key) ?? null;
@@ -158,7 +156,6 @@ export function scoreListings(
           scam: scamWarnings({ title: l.title, price, source: l.source }, notes),
           retail: comps?.bounds.retail ?? null,
           pricedToGo: pricedToGo(price, obs, ctx.now),
-          impossible: impossibleCombos(v.axes, notes),
         },
         ctx.weights ?? RANKING_WEIGHTS,
       ),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// A want (design §13): spec chips you can edit, target and max price, matches grouped as match,
-// likely and mismatch (mismatch collapsed), the comparable range with its source labels, the
-// generated queries (editable), schedule, Options, and market info for its model.
+// A want (design §13): chips for its products or line you can edit, target and max price, matches
+// grouped as match, likely and mismatch (mismatch collapsed), the comparable range with its source
+// labels, the generated queries (editable), schedule, Options, and market info for its product.
 import type { OpInput, OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { ask, confirmBox, fill, h, toast } from "../dom.ts";
@@ -19,7 +19,6 @@ import { resultsTable, selectionBar, type TableHost } from "./results-table.ts";
 import { paramsEditor } from "./source-options.ts";
 
 type Want = OpOutput<"list_wants">["items"][number];
-type Model = OpOutput<"get_model">;
 type Comparables = OpOutput<"get_comparables">;
 
 const LEVELS = [
@@ -37,7 +36,11 @@ const RANGE_LABEL: Record<string, string> = {
 export function comparablesBox(c: Comparables | null): HTMLElement {
   const r = c?.comparables?.range;
   if (!c?.comparables)
-    return h("p", { class: "muted" }, c?.note ?? "No comparables: this want has no catalog model.");
+    return h(
+      "p",
+      { class: "muted" },
+      c?.note ?? "No comparables: this want has no catalog product.",
+    );
   return h(
     "div",
     { class: "comparables" },
@@ -47,8 +50,7 @@ export function comparablesBox(c: Comparables | null): HTMLElement {
           null,
           h("b", null, `${money(r.low)}–${money(r.high)}`),
           `, median ${money(r.median)} · ${RANGE_LABEL[r.source] ?? r.source}, ${r.count} points, ${r.confidence} confidence`,
-          r.dropped.length > 0 &&
-            h("span", { class: "muted" }, ` · widened (left out ${r.dropped.join(", ")})`),
+          r.line !== null && h("span", { class: "muted" }, ` · ${r.note}`),
         )
       : h("p", { class: "muted" }, "Not enough data for a range yet."),
     c.comparables.estimate &&
@@ -96,66 +98,89 @@ export function wantView(ctx: Ctx, wantId: number): View {
     return r;
   }
 
-  function chips(w: Want, model: Model | null): HTMLElement {
-    const axes = new Map<string, string[]>();
-    for (const a of model?.axes ?? []) axes.set(a.axis, [...(axes.get(a.axis) ?? []), a.value]);
+  /** Find a catalog product to add to the want. */
+  async function addProduct(w: Want) {
+    const v = await ask({
+      title: "Add a product",
+      message: "Any of the want's products will do.",
+      fields: [
+        {
+          name: "q",
+          label: "Find the product",
+          required: true,
+          placeholder: "e.g. fenix 8 47mm or 48-11-1862",
+        },
+      ],
+      ok: "Find",
+    });
+    if (!v || typeof v.q !== "string" || !v.q.trim()) return;
+    const hits = await ctx.run(ctx.call("search_catalog", { q: v.q.trim(), limit: 20 }));
+    const have = new Set(w.products.map((p) => p.id));
+    const options = (hits?.items ?? []).filter((m) => !have.has(m.id));
+    if (!options.length) return toast("No other product matches.", { kind: "error" });
+    const pick = await ask({
+      title: "Add a product",
+      fields: [
+        {
+          name: "id",
+          label: "Product",
+          type: "select",
+          value: String(options[0]?.id),
+          options: options.map((m) => ({
+            value: String(m.id),
+            label: `${m.displayName}${m.line ? ` · ${m.line.name}` : ""}`,
+          })),
+        },
+      ],
+      ok: "Add",
+    });
+    if (pick && typeof pick.id === "string")
+      void edit({ productIds: [...w.products.map((p) => p.id), Number(pick.id)] });
+  }
+
+  function chips(w: Want): HTMLElement {
+    // A want keeps at least one of: a product, its line, or words.
+    const removable = w.products.length + (w.line ? 1 : 0) > 1;
+    const remove = (label: string, patch: Omit<OpInput<"update_want">, "wantId">) =>
+      removable &&
+      h(
+        "button",
+        {
+          type: "button",
+          class: "icon",
+          "aria-label": `Remove ${label}`,
+          onclick: () => void edit(patch),
+        },
+        "✕",
+      );
     return h(
       "div",
       { class: "chips spec" },
-      w.model
-        ? h("span", { class: "chip chip-model" }, w.model)
-        : h("span", { class: "chip" }, w.textFilter ? `words: ${w.textFilter}` : "no model"),
-      Object.entries(w.constraints).map(([axis, value]) =>
+      w.line &&
         h(
           "span",
-          { class: "chip" },
-          `${axis}: ${value}`,
-          h(
-            "button",
-            {
-              type: "button",
-              class: "icon",
-              "aria-label": `Remove ${axis}`,
-              onclick: () => {
-                const next = { ...w.constraints };
-                delete next[axis];
-                void edit({ constraints: next });
-              },
-            },
-            "✕",
-          ),
+          { class: "chip chip-model" },
+          `Any ${w.line.name}`,
+          remove(w.line.name, { lineId: null }),
+        ),
+      w.products.map((p) =>
+        h(
+          "span",
+          { class: "chip chip-model" },
+          h("a", { href: `#/catalog/${p.id}` }, p.displayName),
+          remove(p.displayName, {
+            productIds: w.products.filter((x) => x.id !== p.id).map((x) => x.id),
+          }),
         ),
       ),
-      model &&
-        axes.size > 0 &&
+      !w.line &&
+        w.products.length === 0 &&
+        h("span", { class: "chip" }, w.textFilter ? `words: ${w.textFilter}` : "no product"),
+      (w.line !== null || w.products.length > 0) &&
         h(
           "button",
-          {
-            type: "button",
-            class: "chip chip-add",
-            onclick: async () => {
-              const options = [...axes].flatMap(([axis, values]) =>
-                values.map((v) => ({ value: `${axis}\u0000${v}`, label: `${axis}: ${v}` })),
-              );
-              const v = await ask({
-                title: "Add a value",
-                fields: [
-                  {
-                    name: "pick",
-                    label: "Value",
-                    type: "select",
-                    options,
-                    value: options[0]?.value ?? "",
-                  },
-                ],
-                ok: "Add",
-              });
-              if (!v || typeof v.pick !== "string" || !v.pick) return;
-              const [axis, value] = v.pick.split("\u0000") as [string, string];
-              void edit({ constraints: { ...w.constraints, [axis]: value } });
-            },
-          },
-          "+ value",
+          { type: "button", class: "chip chip-add", onclick: () => void addProduct(w) },
+          "+ product",
         ),
     );
   }
@@ -171,12 +196,7 @@ export function wantView(ctx: Ctx, wantId: number): View {
       fill(el, h("p", { class: "empty" }, "No such want."));
       return;
     }
-    const [model, comps] = await Promise.all([
-      w.modelId !== null
-        ? ctx.call("get_model", { modelId: w.modelId }).catch(() => null)
-        : Promise.resolve(null),
-      ctx.call("get_comparables", { wantId }).catch(() => null),
-    ]);
+    const comps = await ctx.call("get_comparables", { wantId }).catch(() => null);
     const byLevel = (level: string) => res.items.filter((i) => i.level === level) as ResultItem[];
     const queries = h("textarea", {
       rows: Math.max(2, w.queries.length),
@@ -220,7 +240,7 @@ export function wantView(ctx: Ctx, wantId: number): View {
             ),
           ),
         ),
-        chips(w, model),
+        chips(w),
         h(
           "form",
           {
@@ -424,12 +444,12 @@ export function wantView(ctx: Ctx, wantId: number): View {
           edit({ params }, "Options saved."),
         ),
       ),
-      w.modelId !== null &&
+      w.products.length === 1 &&
         h(
           "details",
           { class: "panel" },
           h("summary", null, "Market info"),
-          marketPanel(ctx, { modelId: w.modelId, constraints: w.constraints }),
+          marketPanel(ctx, { modelId: (w.products[0] as { id: number }).id }),
         ),
     );
   }

@@ -244,7 +244,7 @@ Every source is paced (one request at a time, at least 1.5 s apart; 0.25 s for e
 
 ## eBay setup
 
-eBay is optional, but it's where Dealscope learns its product catalog: models, sizes, editions and part numbers, mined from eBay's structured listings. Without it, the catalog is built from listing titles alone, which works noticeably worse.
+eBay is optional, but it's where Dealscope learns its product catalog: specific products with their part numbers and barcodes, grouped into product lines (a Milwaukee M18 High Output XC6.0 battery, 48-11-1865, in the line Milwaukee M18), mined from eBay's structured listings. Without it, the catalog is built from listing titles alone, which works noticeably worse.
 
 1. **Create a developer account** at [developer.ebay.com](https://developer.ebay.com) and create an application keyset. Use the **Production** keys. Sandbox keys are refused: the sandbox has almost no real listings.
 2. **Apply for the Marketplace Account Deletion exemption.** eBay disables production keys until you either run an endpoint for its account-deletion notices or are exempt. In the developer portal, under your production keyset's Alerts & Notifications, choose the exemption and the reason "I do not persist eBay data". Dealscope never stores eBay member data (no seller names, IDs or feedback), and keeps eBay listing data at most 6 hours. Check that the keyset shows as enabled afterwards.
@@ -257,7 +257,7 @@ eBay is optional, but it's where Dealscope learns its product catalog: models, s
 
 4. Check it on the Sources page with "test now".
 
-**What Dealscope keeps from eBay:** plain product facts (model names, size and edition values, aliases, part numbers). eBay prices and counts are used in memory while mining and never stored; live eBay listings are cached at most 6 hours, then dropped. This follows eBay's API License Agreement as read in December 2026; the details are in [design §7.7](docs/design/design.md#77-ebay-data-rules).
+**What Dealscope keeps from eBay:** plain product facts (product names, product lines, the names sellers use, part numbers and barcodes). eBay counts are used in memory while mining and never stored; live eBay listings are cached at most 6 hours, then dropped. This follows eBay's API License Agreement as read in December 2026; the details are in [design §7.7](docs/design/design.md#77-ebay-data-rules).
 
 **Marketplace Insights** (eBay's sold-price API) is partner-only, and its terms don't allow passing its data to an AI tool. Dealscope doesn't use it. You can apply through the developer portal, but don't count on it.
 

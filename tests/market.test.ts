@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Market observations, model notes and feedback rules (design §7.5, §7.9, §16).
+// Market observations, product notes and feedback rules (design §7.5, §7.9, §16).
 import { describe, expect, test } from "bun:test";
 import {
   feedbackPatterns,
@@ -9,7 +9,6 @@ import {
 } from "../src/domain/feedback.ts";
 import {
   boundsFrom,
-  impossibleCombos,
   isLive,
   type MarketObservation,
   type ModelNote,
@@ -31,8 +30,7 @@ const obs = (
   reportedBy: 1,
   kind,
   modelId: 2,
-  scope: "model",
-  constraints: {},
+  scope: "product",
   listingId: null,
   price: null,
   priceLow: null,
@@ -54,7 +52,7 @@ const note = (kind: ModelNote["kind"], body: string, structured: unknown = null)
   id: 1,
   reportedBy: 2,
   modelId: 2,
-  scope: "model",
+  scope: "product",
   kind,
   body,
   structured,
@@ -123,19 +121,7 @@ describe("observations", () => {
   });
 });
 
-describe("model notes", () => {
-  test("valid_combo notes flag impossible classifications", () => {
-    const n = note("valid_combo", "the 43mm doesn't come in Solar", {
-      axis: "display type",
-      excluded: "solar",
-      when: { size: "43mm" },
-    });
-    expect(impossibleCombos({ size: "43mm", "display type": "solar" }, [n])).toEqual([
-      "impossible combination: the 43mm doesn't come in Solar",
-    ]);
-    expect(impossibleCombos({ size: "47mm", "display type": "solar" }, [n])).toEqual([]);
-  });
-
+describe("product notes", () => {
   test("issue notes become questions to ask the seller", () => {
     expect(
       sellerQuestions([

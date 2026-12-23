@@ -6,14 +6,6 @@ import type { AskingSummary } from "../../domain/estimate.ts";
 
 export const ASKING_TTL_MS = 6 * 3600 * 1000;
 
-/** One key per set of constraints, independent of order: "display type=amoled|size=51mm". */
-export function constraintsKey(constraints: Record<string, string>): string {
-  return Object.entries(constraints)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([a, v]) => `${a}=${v}`)
-    .join("|");
-}
-
 export interface CachedAsking {
   summary: AskingSummary;
   /** The eBay category most of the asking listings were in, for calibration by category. */
@@ -24,18 +16,17 @@ export interface CachedAsking {
 export function putAsking(
   db: Database,
   modelId: number,
-  constraints: Record<string, string>,
   condition: string,
   value: { summary: AskingSummary; category: string | null },
   at: string,
 ): void {
   const expires = new Date(Date.parse(at) + ASKING_TTL_MS).toISOString();
   db.run(
-    `INSERT INTO comps_cache (model_id, constraints_key, condition, source, summary_json, fetched_at, expires_at)
-     VALUES (?, ?, ?, 'ebay_asking', ?, ?, ?)
-     ON CONFLICT (model_id, constraints_key, condition, source) DO UPDATE SET
+    `INSERT INTO comps_cache (model_id, condition, source, summary_json, fetched_at, expires_at)
+     VALUES (?, ?, 'ebay_asking', ?, ?, ?)
+     ON CONFLICT (model_id, condition, source) DO UPDATE SET
        summary_json = excluded.summary_json, fetched_at = excluded.fetched_at, expires_at = excluded.expires_at`,
-    [modelId, constraintsKey(constraints), condition, JSON.stringify(value), at, expires],
+    [modelId, condition, JSON.stringify(value), at, expires],
   );
 }
 
@@ -43,16 +34,15 @@ export function putAsking(
 export function getAsking(
   db: Database,
   modelId: number,
-  constraints: Record<string, string>,
   condition: string,
   now: string,
 ): CachedAsking | null {
   const r = db
-    .query<{ json: string; fetchedAt: string }, [number, string, string, string]>(
+    .query<{ json: string; fetchedAt: string }, [number, string, string]>(
       `SELECT summary_json AS json, fetched_at AS fetchedAt FROM comps_cache
-       WHERE model_id = ? AND constraints_key = ? AND condition = ? AND source = 'ebay_asking' AND expires_at > ?`,
+       WHERE model_id = ? AND condition = ? AND source = 'ebay_asking' AND expires_at > ?`,
     )
-    .get(modelId, constraintsKey(constraints), condition, now);
+    .get(modelId, condition, now);
   if (!r) return null;
   const v = JSON.parse(r.json) as { summary: AskingSummary; category: string | null };
   return { ...v, fetchedAt: r.fetchedAt };

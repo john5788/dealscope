@@ -15,8 +15,17 @@ const UNIT_ALIASES: Record<string, string> = {
   oz: "oz",
   lb: "lb",
   lbs: "lb",
+  // Batteries and power tools: "6.0Ah", "18V", "18 volt", "500W".
+  ah: "ah",
+  v: "v",
+  volt: "v",
+  volts: "v",
+  w: "w",
+  watt: "w",
+  watts: "w",
+  wh: "wh",
 };
-const UNIT_TOKEN = /^(\d+(?:\.\d+)?)(mm|cm|in|gb|tb|mb|mp|mah|oz|lb)$/;
+const UNIT_TOKEN = /^(\d+(?:\.\d+)?)(mm|cm|in|gb|tb|mb|mp|mah|ah|oz|lb|v|w|wh)$/;
 
 /** Generation numerals. "i" (too common) and "x" (Fenix 6X isn't the tenth) are left out. */
 const ROMAN: Record<string, string> = {
@@ -171,6 +180,11 @@ export function normalizeMpns(raw: string | null | undefined): string[] {
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, "");
     if (code.length < 4 || /^\d{12,13}$/.test(code)) continue;
+    // One code repeated or several run together ("ILCE7M4KBILCE7M4KB…"): no real part number is
+    // this long.
+    if (code.length > 20) continue;
+    // A model name, not a part number: "Fenix 8" → FENIX8, "iPhone 15 Pro" → IPHONE15PRO.
+    if (/^[A-Z]{3,}\d{1,2}[A-Z]{0,4}$/.test(code)) continue;
     if (!out.includes(code)) out.push(code);
   }
   return out;

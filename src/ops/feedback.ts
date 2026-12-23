@@ -117,9 +117,9 @@ export const clearFeedbackOp = op({
 const ClaimIn = z
   .object({
     listingId: Id,
-    /** "model", or one of the model's axes (see get_model). */
-    attr: z.string().min(1),
-    /** For model: a model id or key, or "none" for the wrong product. For an axis: a known value. */
+    /** "model": which product the listing is. */
+    attr: z.literal("model"),
+    /** A product id or key, or "none" for no catalog product (the wrong product). */
     value: z.string().min(1),
     evidence: z.string().max(2000).nullable().optional(),
     confidence: z.number().min(0).max(1).optional(),
@@ -140,9 +140,9 @@ function claimOut(ctx: UndoContext, id: number) {
 
 export const addClaimOp = op({
   name: "add_claim",
-  summary: "Say what a listing is: its model, or an axis value, with evidence",
+  summary: "Say which catalog product a listing is, with evidence",
   description:
-    "A fact about the listing everyone's want matching uses (your own claim always wins in your view). An assistant's claims need evidence (\"case back photo shows 51mm\"). Values must be catalog values: see get_model; never invent them. Replaces your earlier claim on the same attribute.",
+    "A fact about the listing everyone's want matching and comparables use (your own claim always wins in your view). Use it to settle a listing that could be one of several products. An assistant's claims need evidence (\"case back photo shows 51mm\"). The product must be in the catalog: see search_catalog; never invent one. Replaces your earlier claim.",
   input: ClaimIn,
   output: ClaimOut,
   rest: { method: "POST", path: "/api/listings/:listingId/claims" },

@@ -109,7 +109,7 @@ function titleCell(i: ResultItem): HTMLElement {
         h("span", { class: ["badge", `badge-${b.kind}`], title: b.title }, b.text),
       ),
       i.level && h("span", { class: ["badge", `level-${i.level}`] }, i.level),
-      i.model && h("span", { class: "badge badge-model", title: "Catalog model" }, i.model),
+      i.model && h("span", { class: "badge badge-model", title: "Catalog product" }, i.model),
       i.warnings
         .slice(0, 2)
         .map((w) => h("span", { class: "badge badge-warn", title: w }, `⚠ ${w}`)),

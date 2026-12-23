@@ -32,7 +32,6 @@ const base = (over: Partial<RankInput> = {}): RankInput => ({
   scam: [],
   retail: null,
   pricedToGo: null,
-  impossible: [],
   ...over,
 });
 
@@ -272,19 +271,14 @@ describe("adjustments", () => {
     expect(delta({ ...unmet, mine: { vote: -1, reasons: ["too_expensive"] } })).toBe(-40);
   });
 
-  test("warnings for scams, friends and impossible combinations", () => {
+  test("warnings for scams and from friends", () => {
     const s = rank(
       base({
         mine: { vote: -1, reasons: ["scam"] },
         friends: { damaged: 2 },
-        impossible: ["impossible combination: the 43mm doesn't come in Solar"],
       }),
     );
-    expect(s.warnings).toEqual([
-      "you flagged it as a scam",
-      "flagged damaged by 2 people",
-      "impossible combination: the 43mm doesn't come in Solar",
-    ]);
+    expect(s.warnings).toEqual(["you flagged it as a scam", "flagged damaged by 2 people"]);
   });
 
   test("the weight set carries a version", () => {

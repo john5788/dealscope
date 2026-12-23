@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Comparables and pricing (design §8): local sales, reported sales, the calibrated estimate from
-// eBay asking prices (cached as summaries for at most 6 hours), bounds and suggested offers.
+// eBay asking prices (cached as summaries for at most 6 hours), bounds and suggested offers. Per
+// product, falling back to the product's whole line when the product alone has too little.
 import type { Database } from "bun:sqlite";
 import { loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
 import { listingsClaimedAs } from "../db/repo/claims.ts";
@@ -36,7 +37,6 @@ import {
 } from "../domain/estimate.ts";
 import {
   boundsFrom,
-  impossibleCombos,
   isLive,
   type MarketBounds,
   observationAge,
@@ -54,7 +54,6 @@ export type CompCondition = "used" | "new";
 
 export interface CompsTarget {
   modelId: number;
-  constraints: Record<string, string>;
   condition: CompCondition;
 }
 
@@ -81,10 +80,18 @@ function lastRunFinished(db: Database, runId: number): string | null {
   );
 }
 
+/** The live products in a product's line, itself included. */
+function lineProducts(db: Database, model: CatalogModel): CatalogModel[] {
+  if (!model.line) return [model];
+  const key = model.line.key;
+  return loadCatalog(db).models.filter((m) => m.line?.key === key);
+}
+
 /**
  * Local sales: listings confirmed gone (their last price), weighted up when the price dropped
  * first or someone said it sold; plus "Bought it" prices (design §8.1). Accessories, damaged,
- * for-parts, scam-flagged and disputed listings are left out (design §8.4).
+ * for-parts, scam-flagged and disputed listings are left out, and so are listings that could be
+ * one of several products (design §8.4).
  */
 function localSold(
   db: Database,
@@ -120,7 +127,6 @@ function localSold(
       price: last.price,
       weight: last.price < first || soldSaid.has(id) ? 1.5 : 1,
       ageDays: days(at, now),
-      axes: v.axes,
     });
   }
   for (const p of comparablePurchases(db, userId, [model.id])) {
@@ -130,7 +136,6 @@ function localSold(
       price: p.price,
       weight: 2,
       ageDays: days(p.boughtAt, now),
-      axes: p.constraints,
     });
   }
   return out;
@@ -161,7 +166,6 @@ function reportedSold(
           weight: o.confidence,
           n: o.count ?? 1,
           ageDays: observationAge(o, now),
-          axes: o.constraints,
         },
       ];
     });
@@ -205,20 +209,22 @@ function gapFor(db: Database, userId: number, model: CatalogModel, now: string):
 export interface Comparables {
   target: CompsTarget;
   model: { id: number; name: string };
+  /** The product's line, when it has one. */
+  line: { key: string; name: string } | null;
   /** The range in use, or null when nothing has enough data. */
   range: ChosenRange | null;
-  /** The estimated sale price for the variant (or the broadest level with asking data). */
+  /** The estimated sale price for the product. */
   estimate: Estimate | null;
-  /** Live eBay asking prices for the variant, when cached (never more than 6 hours old). */
+  /** Live eBay asking prices for the product, when cached (never more than 6 hours old). */
   asking: (CachedAsking & { ageHours: number }) | null;
-  /** Real sales behind each source, for the variant itself. */
+  /** Real sales behind each source, for the product itself. */
   sales: { local: number; reported: number };
   bounds: MarketBounds;
   calibration: Calibration;
   gap: OfferGap;
 }
 
-/** Comparables for a model plus constraints (design §8), as one user sees them. */
+/** Comparables for a product (design §8), as one user sees them; its line when it's thin. */
 export function comparables(
   db: Database,
   userId: number,
@@ -234,25 +240,36 @@ export function comparables(
     ...reportedSold(db, userId, model, cond, now),
   ];
   const bounds = boundsFrom(visibleObservations(db, userId, { modelIds: [model.id] }), now);
-  const modelAsking = getAsking(db, model.id, {}, cond, now);
-  const calibration = calibrationFor(db, modelAsking?.category ?? null, cond);
-  const estimateAt = (c: Record<string, string>) =>
-    estimateFromAsking(getAsking(db, model.id, c, cond, now)?.summary ?? null, calibration, bounds);
-  const asking = getAsking(db, model.id, t.constraints, cond, now);
-  const exact = points.filter((p) =>
-    Object.entries(t.constraints).every(([a, v]) => p.axes[a] === v),
-  );
+  const asking = getAsking(db, model.id, cond, now);
+  const calibration = calibrationFor(db, asking?.category ?? null, cond);
+  const estimate = estimateFromAsking(asking?.summary ?? null, calibration, bounds);
+  const siblings = lineProducts(db, model).filter((m) => m.id !== model.id);
+  const line =
+    model.line && siblings.length
+      ? {
+          name: model.line.name,
+          points: [
+            ...points,
+            ...siblings.flatMap((m) => [
+              ...localSold(db, userId, m, cond, now),
+              ...reportedSold(db, userId, m, cond, now),
+            ]),
+          ],
+          estimate: null,
+        }
+      : null;
   return {
     target: t,
     model: { id: model.id, name: model.displayName },
-    range: chooseRange(points, t.constraints, estimateAt),
-    estimate: estimateAt(t.constraints) ?? estimateAt({}),
+    line: model.line,
+    range: chooseRange({ points, estimate }, line),
+    estimate,
     asking: asking
       ? { ...asking, ageHours: Math.round(days(asking.fetchedAt, now) * 24 * 10) / 10 }
       : null,
     sales: {
-      local: exact.filter((p) => p.source === "local_sold").length,
-      reported: exact
+      local: points.filter((p) => p.source === "local_sold").length,
+      reported: points
         .filter((p) => p.source === "reported_sold")
         .reduce((a, p) => a + (p.n ?? 1), 0),
     },
@@ -268,20 +285,10 @@ export interface AskingDeps {
   now?: () => Date;
 }
 
-/** Every subset of the constraints, so fallback levels find their own summaries. */
-function subsets(c: Record<string, string>): Record<string, string>[] {
-  const entries = Object.entries(c);
-  const out: Record<string, string>[] = [];
-  for (let mask = 0; mask < 1 << entries.length; mask++) {
-    out.push(Object.fromEntries(entries.filter((_, i) => mask & (1 << i))));
-  }
-  return out;
-}
-
 /**
- * Fetch live eBay asking prices for a model and cache summaries for the variant and every broader
- * level (design §7.7: summaries only, at most 6 hours). Listings are classified with the same
- * pipeline as everything else, so a 47mm or a band never lands in a 51mm's range.
+ * Fetch live eBay asking prices for a product and cache their summary (design §7.7: summaries
+ * only, at most 6 hours). Listings are classified with the same pipeline as everything else, so
+ * a sibling product, a "one of these" listing or an accessory never lands in its range.
  */
 export async function refreshAsking(
   deps: AskingDeps,
@@ -296,19 +303,14 @@ export async function refreshAsking(
     deps.ebay.ctx,
   );
   const index = indexCatalog(loadCatalog(deps.db));
-  const kept: {
-    price: number;
-    ageDays: number | null;
-    axes: Record<string, string>;
-    category: string | null;
-  }[] = [];
+  const kept: { price: number; ageDays: number | null; category: string | null }[] = [];
   for (const c of comps) {
     if (conditionGroup(c.condition) !== target.condition) continue;
     const k = classify(
       { title: c.title, description: null, mpn: null, condition: c.condition },
       index,
     );
-    if (k.modelId !== model.id || k.flags.includes("accessory") || k.flags.includes("uncertain"))
+    if (k.modelId !== model.id || k.flags.includes("accessory") || k.flags.includes("ambiguous"))
       continue;
     if (
       extractConditionSignals({ title: c.title, description: null, condition: c.condition }).some(
@@ -319,7 +321,6 @@ export async function refreshAsking(
     kept.push({
       price: c.price,
       ageDays: c.listedAt ? days(c.listedAt, now) : null,
-      axes: k.axes,
       category: c.categoryId,
     });
   }
@@ -329,13 +330,9 @@ export async function refreshAsking(
       (a, b) => categories.filter((x) => x === b).length - categories.filter((x) => x === a).length,
     )[0] ?? null;
   return deps.db.transaction(() => {
-    for (const level of subsets(target.constraints)) {
-      const asks = kept.filter((k) => Object.entries(level).every(([a, v]) => k.axes[a] === v));
-      const summary = askingSummary(asks);
-      if (summary)
-        putAsking(deps.db, model.id, level, target.condition, { summary, category }, now);
-    }
-    return getAsking(deps.db, model.id, target.constraints, target.condition, now);
+    const summary = askingSummary(kept);
+    if (summary) putAsking(deps.db, model.id, target.condition, { summary, category }, now);
+    return getAsking(deps.db, model.id, target.condition, now);
   })();
 }
 
@@ -354,7 +351,7 @@ export function recalibrate(
   for (const cond of ["used", "new"] as const) {
     const condPairs: typeof pairs = [];
     for (const model of loadCatalog(db).models) {
-      const asking = getAsking(db, model.id, {}, cond, at);
+      const asking = getAsking(db, model.id, cond, at);
       if (!asking) continue;
       const pts = [
         ...localSold(db, SHARED_VIEW, model, cond, at),
@@ -394,7 +391,6 @@ export interface ListingPricing {
   timing: string[];
   pricedToGo: string | null;
   scam: string[];
-  impossible: string[];
 }
 
 /** Everything about a listing's price, as one user sees it: for the drawer and get_listing. */
@@ -420,15 +416,12 @@ export function listingPricing(
       timing: [],
       pricedToGo: null,
       scam: [],
-      impossible: [],
     };
   }
-  const axes = new Set(model.axes.map((a) => a.axis));
-  const constraints = Object.fromEntries(Object.entries(view.axes).filter(([a]) => axes.has(a)));
   const comps = comparables(
     db,
     userId,
-    { modelId: model.id, constraints, condition: conditionGroup(listing.condition) },
+    { modelId: model.id, condition: conditionGroup(listing.condition) },
     now,
   );
   const notes = visibleModelNotes(db, userId, { modelIds: [model.id] });
@@ -449,26 +442,25 @@ export function listingPricing(
     timing: timingAdvice(obs, now),
     pricedToGo: pricedToGo(price, obs, now),
     scam: scamWarnings({ title: listing.title, price, source: listing.source }, notes),
-    impossible: impossibleCombos(view.axes, notes),
   };
 }
 
-/** A want's comparables and the offer to open with on a typically priced listing. */
+/**
+ * A want's comparables and the offer to open with on a typically priced listing. Only for a want
+ * with one product: several products, or a whole line, have no single price.
+ */
 export function wantPricing(
   db: Database,
   userId: number,
-  want: { modelId: number | null; constraints: Record<string, string>; condition: string | null },
+  want: { productIds: readonly number[]; condition: string | null },
   now: string,
 ): { comparables: Comparables; offer: { offer: number; reason: string } | null } | null {
-  if (want.modelId === null) return null;
+  const [only, ...more] = want.productIds;
+  if (only === undefined || more.length) return null;
   const comps = comparables(
     db,
     userId,
-    {
-      modelId: want.modelId,
-      constraints: want.constraints,
-      condition: conditionGroup(want.condition ?? "used"),
-    },
+    { modelId: only, condition: conditionGroup(want.condition ?? "used") },
     now,
   );
   if (!comps) return null;

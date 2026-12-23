@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Market knowledge on want and model pages (design §7.9, §13): "Add market info" for each
-// observation kind and note kind, pasting a list of sold prices, and the model's notes and recent
+// Market knowledge on want and product pages (design §7.9, §13): "Add market info" for each
+// observation kind and note kind, pasting a list of sold prices, and the product's notes and recent
 // observations with who reported them. Private items are yours alone; seller notes live on listings.
 import type { OpInput, OpOutput } from "../api.ts";
 import type { Ctx } from "../context.ts";
@@ -40,20 +40,37 @@ function observationText(o: Observation): string {
         : o.count !== null
           ? `${o.count}`
           : "";
-  const axes = Object.entries(o.constraints)
-    .map(([a, v]) => `${a} ${v}`)
-    .join(", ");
-  return [observationLabel(o.kind), price, axes, o.condition].filter(Boolean).join(" · ");
+  const about = o.scope === "line" ? "whole line" : "";
+  return [observationLabel(o.kind), price, about, o.condition].filter(Boolean).join(" · ");
 }
 
 const who = (mine: boolean) => (mine ? "you" : "someone");
 
+/** "This product" or "every <line> product", when the product is in a line. */
+function aboutField(line: string | null | undefined) {
+  return line
+    ? [
+        {
+          name: "scope",
+          label: "About",
+          type: "select" as const,
+          value: "product",
+          options: [
+            { value: "product", label: "This product" },
+            { value: "line", label: `Every ${line} product` },
+          ],
+        },
+      ]
+    : [];
+}
+
+const scopeOf = (v: unknown): "product" | "line" => (v === "line" ? "line" : "product");
+
 export function marketPanel(
   ctx: Ctx,
-  target: { modelId: number; constraints?: Record<string, string> },
+  target: { modelId: number; line?: string | null },
 ): HTMLElement {
   const el = h("div", { class: "market" }, h("p", { class: "muted" }, "Loading market info…"));
-  const constraints = target.constraints ?? {};
 
   async function addObservation() {
     const v = await ask({
@@ -66,6 +83,7 @@ export function marketPanel(
           value: "sold",
           options: OBSERVATION_KINDS.map((k) => ({ value: k.value, label: k.label })),
         },
+        ...aboutField(target.line),
         { name: "price", label: "Price", type: "number" },
         { name: "low", label: "Low", type: "number", showIf: { field: "kind", value: "bound" } },
         { name: "high", label: "High", type: "number", showIf: { field: "kind", value: "bound" } },
@@ -101,7 +119,7 @@ export function marketPanel(
     const item: NewObservation = {
       kind,
       modelId: target.modelId,
-      constraints,
+      scope: scopeOf(v.scope),
       condition: typeof v.condition === "string" ? v.condition : null,
       visibility: v.private === true ? "private" : "shared",
       ...(nums.price !== null && kind !== "bound" ? { price: nums.price } : {}),
@@ -122,7 +140,7 @@ export function marketPanel(
     const v = await ask({
       title: "Paste sold prices",
       message:
-        "One sale per line; the first number on each line is the price. They're recorded as reported sales for this model and these values.",
+        "One sale per line; the first number on each line is the price. They're recorded as reported sales of this product.",
       fields: [
         {
           name: "text",
@@ -147,7 +165,6 @@ export function marketPanel(
     const items: NewObservation[] = prices.map((price) => ({
       kind: "sold",
       modelId: target.modelId,
-      constraints,
       price,
       visibility: v.private === true ? "private" : "shared",
       ...(label ? { sourceLabel: label } : {}),
@@ -162,9 +179,10 @@ export function marketPanel(
 
   async function addNote() {
     const v = await ask({
-      title: "Add a model note",
+      title: "Add a product note",
       fields: [
         { name: "kind", label: "Kind", type: "select", value: "issue", options: NOTE_KINDS },
+        ...aboutField(target.line),
         {
           name: "body",
           label: "Note",
@@ -182,6 +200,7 @@ export function marketPanel(
       ctx.call("add_model_note", {
         modelId: target.modelId,
         kind: v.kind as OpInput<"add_model_note">["kind"],
+        scope: scopeOf(v.scope),
         body: v.body.trim(),
         visibility: v.private === true ? "private" : "shared",
         ...(typeof v.sourceLabel === "string" && v.sourceLabel.trim()

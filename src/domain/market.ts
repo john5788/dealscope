@@ -16,7 +16,7 @@ export type ObservationKind =
   | "event"
   | "regional";
 
-export type NoteKind = "valid_combo" | "identify" | "issue" | "value_factor" | "scam_pattern";
+export type NoteKind = "identify" | "issue" | "value_factor" | "scam_pattern";
 export type Visibility = "shared" | "private";
 
 export interface MarketObservation {
@@ -24,8 +24,8 @@ export interface MarketObservation {
   reportedBy: number;
   kind: ObservationKind;
   modelId: number | null;
+  /** "product", or "line" when it's about the product's whole line. */
   scope: string | null;
-  constraints: Record<string, string>;
   listingId: number | null;
   /** The price: a sale, retail, the accepted price of an offer, a trade-in value. */
   price: number | null;
@@ -139,46 +139,6 @@ export function pricedToGo(
     (o) => o.kind === "velocity" && isLive(o, now) && o.priceHigh !== null && price <= o.priceHigh,
   );
   return v ? `priced to go (${textOf(v)})` : null;
-}
-
-interface ValidCombo {
-  axis: string;
-  excluded: string;
-  when?: Record<string, string>;
-}
-
-function asCombo(s: unknown): ValidCombo | null {
-  if (!s || typeof s !== "object") return null;
-  const o = s as Record<string, unknown>;
-  if (typeof o.axis !== "string" || typeof o.excluded !== "string") return null;
-  const when =
-    o.when && typeof o.when === "object"
-      ? Object.fromEntries(
-          Object.entries(o.when as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
-        )
-      : undefined;
-  return { axis: o.axis, excluded: o.excluded, ...(when ? { when } : {}) };
-}
-
-const same = (a: string, b: string) => titleTokens(a).join(" ") === titleTokens(b).join(" ");
-
-/** Axis values a valid_combo note says can't go together (design §7.9 group 3). */
-export function impossibleCombos(
-  axes: Record<string, string>,
-  notes: readonly ModelNote[],
-): string[] {
-  const out: string[] = [];
-  for (const n of notes) {
-    if (n.kind !== "valid_combo" || n.retiredAt) continue;
-    const c = asCombo(n.structured);
-    const value = c ? axes[c.axis] : undefined;
-    if (!c || value === undefined || !same(value, c.excluded)) continue;
-    const when = Object.entries(c.when ?? {});
-    if (when.every(([a, v]) => axes[a] !== undefined && same(axes[a] as string, v))) {
-      out.push(`impossible combination: ${n.body}`);
-    }
-  }
-  return out;
 }
 
 /** Questions to ask the seller, from issue notes. */

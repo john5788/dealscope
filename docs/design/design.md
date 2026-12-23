@@ -41,17 +41,17 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
 ### Version 1
 - **Sources:** Facebook Marketplace, Craigslist, OfferUp (search only), and eBay through the official Browse API (optional, but needs **production** keys; it powers the catalog and comparables).
 - **Two ways to look for things** (§7):
-  - **Searches**: broad queries like "garmin" that you browse, with results grouped by catalog model.
-  - **Wants**: a catalog model plus constraints, like "Garmin Fenix 8, 51mm, sapphire, under $600". Dealscope generates the queries and classifies every listing in the shared pool as match, likely or mismatch.
+  - **Searches**: broad queries like "garmin" that you browse, with results grouped by catalog product.
+  - **Wants**: specific catalog products or a whole product line, like "Garmin Fenix 8 51mm AMOLED under $600" or "any Fenix 8". Dealscope generates the queries and classifies every listing in the shared pool as match, likely or mismatch.
   - **Scratch searches** let the agent explore without cluttering your list. They expire unless promoted.
-- **Product catalog, mined from eBay** (§7.2): models, axes, aliases and MPN groups learned by voting over eBay's structured listings, with generic normalization, price-cluster axis discovery, automatic new-model discovery and owner merge/split tools. No hand-written lists.
+- **Product catalog, mined from eBay** (§7.2): one entry per specific product, identified by its part numbers and barcodes, grouped into product lines, with the names sellers use; learned from eBay's structured listings with generic normalization, and owner merge, split, rename and move tools. No hand-written lists.
 - **Classification and claims** (§7.3–7.4): every listing classified once for everyone; disagreements stored as claims, with your own claim winning in your view and conflicts marked disputed.
 - **Feedback** (§7.5): 👍/👎 with personal or factual reasons, from you, friends and Claude, feeding ranking, condition signals, disputes and suggested preferences.
 - **Condition signals** (§7.6): for parts, damaged, shutter count and so on, kept separate from product identity.
-- **Market observations and model notes** (§7.9), reported by people, often through Claude from screenshots or plain statements:
+- **Market observations and product notes** (§7.9), reported by people, often through Claude from screenshots or plain statements:
   - price signals: sold, accepted offers, retail and sales, asking elsewhere, trade-in
   - supply, demand and timing
-  - product knowledge: valid combinations, identification tips, known issues, value factors, scam patterns
+  - product knowledge: identification tips, known issues, value factors, scam patterns
   - personal seller notes
 - **Estimated sale price** (§8): calibrated from eBay asking prices until enough real sales exist. Plus **suggested offers**, a **"Bought it" action** with the price paid, and manual sold entries.
 - **Comparables** (§8): local sales (listings confirmed gone, plus "Bought it"), reported sales, the estimated sale price, live eBay asking prices, and retail and trade-in bounds. eBay sold data (Marketplace Insights) sits behind a capability check, but is treated as unavailable.
@@ -370,16 +370,17 @@ listings(id INTEGER PK, source TEXT, source_listing_id TEXT, url TEXT,
 listing_details(listing_id PK FK, description TEXT, photos_json TEXT, seller_json TEXT NULL,  -- seller_json never for eBay
                 posted_at, fetched_at)
 
--- Wants: a product spec you're looking for
+-- Wants: specific products, or a whole product line, you're looking for
 wants(id INTEGER PK, user_id FK, name TEXT,
-      model_id NULL FK, scope TEXT,                    -- model | series | family; NULL model = temporary want
-      constraints_json TEXT,                           -- axis constraints, e.g. {"size":"51","lens":"sapphire"}
-      text_filter TEXT NULL,                           -- e.g. +"pro 2" for a model the catalog doesn't know yet
+      line_key TEXT NULL,                              -- a whole line ("any Fenix 8"), e.g. garmin|fenix 8
+      text_filter TEXT NULL,                           -- e.g. +"pro 2" for a product the catalog doesn't know yet
       target_price REAL NULL, max_price REAL NULL, condition TEXT NULL,
       params_json TEXT,                                -- source-settings overrides for its generated searches (§6.3)
       status TEXT,                                    -- active | paused | found
       schedule_minutes INT NULL, created_by TEXT,     -- user | agent
       created_at, updated_at)
+want_products(want_id FK, model_id FK, PRIMARY KEY(want_id, model_id))  -- any of them will do; none and no
+                                                       -- line = a temporary want on its text filter
 
 -- A query that gets run
 searches(id INTEGER PK, user_id FK, kind TEXT,                   -- saved | scratch | want
@@ -405,24 +406,22 @@ availability_checks(id PK, listing_id FK, checked_at, result TEXT,   -- live | g
                     after_run_id NULL)                -- newest run id when checked: orders checks against observations (§5.2)
 
 -- Product catalog (shared, mined; §7.2)
-catalog_models(id PK, canonical_key TEXT UNIQUE,      -- e.g. garmin|fenix|8
-               brand, family, model, series NULL, display_name,
+catalog_models(id PK, canonical_key TEXT UNIQUE,      -- one specific product: code:48111865 | epid:… | name:brand|words
+               brand, line_key NULL, line_name NULL,   -- its line: milwaukee|m18, "Milwaukee M18"
+               display_name,
                status TEXT,                            -- provisional | established | rejected
                merged_into NULL FK, first_seen_at, updated_at)   -- no eBay-derived counts or prices stored
-catalog_aliases(model_id FK, alias TEXT, PRIMARY KEY(model_id, alias))
-catalog_axes(model_id FK, axis TEXT, value TEXT,
-             origin TEXT,                              -- ebay_field | title | price_cluster
-             PRIMARY KEY(model_id, axis, value))
-catalog_mpns(mpn_norm TEXT PK, model_id FK, axes_json TEXT)
+catalog_aliases(model_id FK, alias TEXT, PRIMARY KEY(model_id, alias))   -- names sellers use
+catalog_codes(code TEXT PK, model_id FK)              -- part numbers (48111865) and barcodes (G + digits); one product each
 catalog_samples(id PK, query TEXT, fetched_at, items INT, details INT)   -- what was mined, and when
 catalog_state(id = 1, version INT, updated_at)        -- bumped on every catalog change; older classifications get re-run
 
 -- Classification and claims (shared, with per-user overrides; §7.3–7.4)
-classifications(listing_id PK FK, model_id NULL FK, family TEXT NULL, axes_json TEXT,
-                confidence REAL, flags_json TEXT,      -- {flags: [uncertain, provisional, ambiguous, accessory, …],
-                                                       --  leftover: model-like words after the alias, matched: the alias}
+classifications(listing_id PK FK, model_id NULL FK, line_key TEXT NULL,
+                confidence REAL, flags_json TEXT,      -- {flags: [provisional, ambiguous, accessory],
+                                                       --  candidates: "one of these" product ids, matched: the code or line}
                 catalog_version INT, classified_at)
-claims(id PK, listing_id FK, attr TEXT,                -- model | an axis name
+claims(id PK, listing_id FK, attr TEXT,                -- model: which product it is
        value TEXT, source TEXT,                        -- rules | agent | user | owner (a resolution)
        user_id NULL FK, evidence TEXT NULL, confidence REAL,
        withdrawn_at NULL, created_at)
@@ -431,7 +430,7 @@ condition_signals(listing_id FK, signal TEXT,          -- for_parts | damaged | 
 
 -- Market knowledge (§7.9); shared unless marked private
 market_observations(id PK, reported_by FK, kind TEXT,  -- sold | offer_accepted | retail | asking_elsewhere | trade_in | bound | velocity | supply | event | regional
-                    model_id NULL FK, scope TEXT, constraints_json TEXT, listing_id NULL FK,
+                    model_id NULL FK, scope TEXT, listing_id NULL FK,   -- scope: product | line
                     price REAL NULL, price_low REAL NULL, price_high REAL NULL, count INT NULL,
                     -- price: a sale, retail, trade-in, or the accepted price of an offer
                     -- price_low / price_high: a bound; price_high is also the asking price behind an
@@ -440,16 +439,16 @@ market_observations(id PK, reported_by FK, kind TEXT,  -- sold | offer_accepted 
                     source_label TEXT, evidence TEXT, confidence REAL,
                     visibility TEXT,                   -- shared | private
                     created_at, retired_at NULL)
-model_notes(id PK, reported_by FK, model_id FK, scope TEXT, kind TEXT,  -- valid_combo | identify | issue | value_factor | scam_pattern
-            body TEXT, structured_json TEXT NULL,      -- e.g. {"axis":"display","excluded":"solar","when":{"size":"43"}}
+model_notes(id PK, reported_by FK, model_id FK, scope TEXT, kind TEXT,  -- identify | issue | value_factor | scam_pattern
+            body TEXT, structured_json TEXT NULL,      -- e.g. {"question":"Any bubbling under the screen?"}
             source_label TEXT, evidence TEXT, confidence REAL, visibility TEXT, created_at, retired_at NULL)
-purchases(id PK, user_id FK, listing_id NULL FK, model_id NULL FK, constraints_json TEXT,  -- "Bought it"
+purchases(id PK, user_id FK, listing_id NULL FK, model_id NULL FK,  -- "Bought it"
           price REAL, condition TEXT, bought_at, share BOOLEAN)
 
 -- Comparable cache (eBay asking: max 6 h, never history) and the calibration factor
-comps_cache(model_id FK, constraints_key TEXT, condition TEXT, source TEXT,
+comps_cache(model_id FK, condition TEXT, source TEXT,
             summary_json TEXT,                         -- median, range, count; no per-listing eBay rows kept
-            fetched_at, expires_at, PRIMARY KEY(model_id, constraints_key, condition, source))
+            fetched_at, expires_at, PRIMARY KEY(model_id, condition, source))
 calibration(category TEXT, condition TEXT, factor REAL, points INT, updated_at, PRIMARY KEY(category, condition))
 
 -- Personal marks (per user)
@@ -495,14 +494,14 @@ changes(id INTEGER PK AUTOINCREMENT,      -- id doubles as the "since" cursor
 - Store marks per user and per listing, except hiding, which is per search.
 - Observations are shared facts. A listing's **current price** uses the newest observation from anyone's search, so friends keep each other's prices fresh. "New in a search" still only looks at that search's own runs.
 - Repositories take the user explicitly. No query on a personal table may run without a `user_id` filter; a repository-layer guard enforces it.
-- A want owns its generated searches (`kind = want`). Its matches come from **the whole shared listing pool**: every listing classified to its model, whoever's search found it. "New for you" is tracked per user.
+- A want owns its generated searches (`kind = want`). Its matches come from **the whole shared listing pool**: every listing that is, or could be, one of its products (or for a line want, is in its line), whoever's search found it. "New for you" is tracked per user.
 - Factual feedback reasons also write `claims` or `condition_signals` rows, so there's one source of truth for each kind of fact.
 - When a search is deleted, delete its runs, observations, hides and changes. Then remove listings that are no longer observed anywhere and carry no marks, notes, feedback, claims, comparisons or want matches for any user.
 - **Who hears about a change.** "New" is per search: it goes to the search's owner only. Price changes, gone and back are facts about the listing, so they go to **everyone following it**: users with an unarchived search that has observed it (the row names their search that saw it most recently), and users with a mark on it other than "passed". A user who wasn't following a listing before this run gets only its "new" row, not a price change they never saw the other side of. Target met goes to each user whose target the price just crossed, once per crossing.
 - `activity` stores enough of the before state to undo each write. Undo writes a new activity row; it never deletes history.
   - One row per write, naming its target (`mark:12`, `search:3`, `feedback:12:agent` …).
   - Undo is refused while a later write to the same target still stands: undo that one first, so nothing newer is silently lost.
-  - A few writes can't be undone and say so: deleting a search or a want, splitting a model, runs, catalog lookups, and undo itself. Deleting is final, which is why Claude may only archive or pause unless you asked (§10.4).
+  - A few writes can't be undone and say so: deleting a search or a want, splitting or deleting a product, runs, catalog lookups, and undo itself. Deleting is final, which is why Claude may only archive or pause unless you asked (§10.4).
 
 ### 5.2 Derived states
 
@@ -523,8 +522,8 @@ Each state should be one SQL query, view or pure function, with tests.
 | **target met** | a `target_price` (on the listing, or on a want it matches) is set, and the current price is at or below it |
 | **your value** of an attribute | your own claim if you made one, else the shared value |
 | **shared value** of an attribute | people's claims, else evidence-backed agent claims, else the rules. If claims at the top level disagree: **disputed**, treated as unknown. |
-| **want match level** | **match**: in scope, every constrained axis known and equal, no accessory or for-parts signal, nothing disputed. **likely**: nothing conflicts, but something is unknown, disputed, provisional or uncertain. **mismatch**: different model, conflicting axis, or accessory. |
-| **comparable range** | from the strongest source with at least 5 eligible points (§8.1), for the variant itself, or a clearly labeled broader set if it's thin: median, range, count, age, source, level used, confidence |
+| **want match level** | **match**: one of the want's products (or in its line), no accessory or for-parts signal, nothing in doubt. **likely**: one of the products it could be is wanted, or the product is unknown, disputed or provisional. **mismatch**: another product, or an accessory. (§7.3) |
+| **comparable range** | from the strongest source with at least 5 eligible points (§8.1), for the product itself, or its whole line, clearly labeled, if it's thin: median, range, count, age, source, line used, confidence |
 | **estimated sale price** | §8.2, with range and confidence |
 | **suggested offer** | §8.3 |
 | **friend warnings** | count of other users' factual feedback reasons on a listing, by reason |
@@ -628,128 +627,133 @@ The effective settings are the merge, clamped to the owner's limits. Each run re
 
 | | Search (broad) | Want (product) |
 |---|---|---|
-| Example | "garmin", "garmin watch" | Fenix 8, 51mm, sapphire, under $600 |
+| Example | "garmin", "garmin watch" | a Fenix 8 51mm AMOLED under $600; any Fenix 8; the 48-11-1865 or its 2-pack |
 | You give | a query | a spec, in the UI or in plain words to the agent |
-| Points at | nothing in the catalog | a **catalog model** plus **constraints** on its axes (§7.3) |
-| Queries run | the one you typed | several, generated from the model's learned aliases and the constraints: "fenix 8", "fenix 8 51mm", "fenix 8 sapphire", "fenix8" |
-| Results | ranked, optionally **grouped by catalog model** (Fenix 7: 5 listings, $250–400; Instinct 2: 8; unidentified: 12) | classified as **match**, **likely** or **mismatch** |
-| Draws from | its own runs | **the whole shared listing pool**: every listing classified to its model, whoever's search found it |
+| Points at | nothing in the catalog | one or more **specific products** (any of them will do), or a whole **product line** (§7.2) |
+| Queries run | the one you typed | several, generated from each product's line and the names sellers use for it: "fenix 8 51mm amoled", "fenix8 51mm amoled" |
+| Results | ranked, optionally **grouped by catalog product** (Fenix 7 47mm: 5 listings, $250–400; unidentified: 12) | classified as **match**, **likely** or **mismatch** |
+| Draws from | its own runs | **the whole shared listing pool**: every listing that is one of its products, could be one, or (for a line want) is in its line, whoever's search found it |
 | Target price | per listing ("too much") | on the want, applying to every matching listing |
 
 - **"New for you" is per user.** A listing is new in your want the first time it matches *for you*, even if a friend's search found it last week. A friend's search query is never shown to you; only the public listing enters the pool.
 - **Scratch searches** are searches with `kind = scratch` and an expiry date (default 7 days). The agent uses them to explore wording without cluttering your sidebar. You or the agent can promote one to a saved search, or turn it into a want (from its words; the scratch search is archived). A saved search can be turned into a want the same way, and stays.
-- **Temporary wants** (no catalog model) match on their text filter alone: every plain word must be in the title, and the search operators apply. They're **likely** at best, never a match.
-- **"Want this kind":** from any listing, create a want pre-filled from that listing's model and known axis values, then adjust it.
+- **Wants from words:** "Fenix 8 51mm AMOLED" is that product; words that fit several products equally ("Fenix 8 47mm": the AMOLED and the Solar) want any of them; a line's name alone ("Garmin Fenix 8") wants the line.
+- **Temporary wants** (no catalog product or line) match on their text filter alone: every plain word must be in the title, and the search operators apply. They're **likely** at best, never a match.
+- **"Want this kind":** from any listing, a want for its product. When the listing could be one of several products, you tick the ones you'd take, or its whole line.
 
 ### 7.2 The product catalog: mined from eBay, never hand-written
 
-There are **no hand-curated product lists**. The catalog is learned from eBay's structured listing data and is shared by every user of an instance. The one exception is a model **added by hand** when a lookup can't learn it (below). Two spikes in December 2026 (Garmin Fenix: 326 listings; Sony a7 and Canon R6: 580 listings) shaped this design. Their findings are summarized in §7.8.
+There are **no hand-curated product lists**. The catalog is learned from eBay's structured listing data and is shared by every user of an instance. The one exception is a product **added by hand** when a lookup can't learn it (below). Two spikes in December 2026 shaped the first design (§7.8); one catalog entry per specific product replaced models with variants in milestone 13, after a lookup for "Milwaukee M18 6.0 High Output battery" produced "Milwaukee M18", Milwaukee's whole 18-volt range ([specific-products.md](specific-products.md) has the reasoning and the live checks).
 
 **What the catalog holds:**
-- **Models.** A canonical key built from normalized brand, family and model, for example `garmin|fenix|8` or `sony|a7r|v`. `UNIQUE(canonical_key)`.
-- **Axes per model** with allowed values: size 43 / 47 / 51; display AMOLED / Solar; lens sapphire / standard; configuration body / kit / bundle.
-- **Aliases** learned from titles ("fenix 8", "fēnix 8", "fenix8", "f8"). A learned name loses filler words at its edges ("for zap 4" is "zap 4"). A name that's only filler ("for", which eBay sellers put in an item's Model field as "For Milwaukee M18") or a number too short to be a part number ("48 11") is never kept. Classifying ignores such names in an existing catalog too.
-- **Known MPNs** for each model and axis combination, where they exist.
-- **Status:** `provisional` or `established`. Also `merged_into` for merges, and `rejected`.
+- **Products.** A product is **one specific item you could buy new by its part number**: "Milwaukee M18 HIGH OUTPUT XC6.0 battery (48-11-1865)", "Sony a7 IV body", "Garmin Fenix 8 51mm AMOLED". Multipacks, kits and bundles with their own part number are their own products (the 2-pack 48-11-1862, the starter kit 48-59-1862S, the a7 IV with a 28-70mm lens). Each has a key, `UNIQUE`: `code:<first part number>`, `epid:<eBay product id>` or `name:<brand>|<words>`.
+- **Part numbers and barcodes** (`catalog_codes`, each belonging to one product): normalized part numbers (punctuation and colour suffixes like `/B` stripped: `48111865`, `ILCE7M4`) and barcodes (UPC, EAN, GTIN-14, compared without leading zeros). They are the product's identity.
+- **A line** groups a product with its siblings: "Milwaukee M18", "Garmin Fenix 8", "Sony Alpha a7". It comes from the eBay Model field most of the product's listings share, cut after its model number and generation ("M18 REDLITHIUM HIGH OUTPUT XC6.0" → M18). Lines are for browsing and for wants like "any Fenix 8"; titles are never matched against a line alone. Lines are sometimes broad ("M18" holds drills too); the owner can move a product to another line.
+- **Names sellers use** (aliases): the phrases common in this product's listings and rare in its siblings' ("high output xc6.0", "51mm amoled"), at most 3. A learned name loses filler words at its edges ("for zap 4" is "zap 4"). A name that's only filler, or a number too short to be a part number ("48 11"), is never kept, and classifying ignores such names in an existing catalog too.
+- **Its name** is eBay's product title when there is one, else the most common listing title, without listing words ("NEW", "Good"), colour words, or a repeated brand. The owner can rename it.
+- **Status:** `provisional` or `established`; also `merged_into` for merges, and `rejected`.
+- **Colour isn't a product.** Brands give each colour its own part number, but people shop "Fenix 8 51mm AMOLED", not "in Slate Gray". Groups that differ only in eBay's colour fields are one product, keeping all their part numbers.
 
-**How it's built.** It runs on demand. When a search or want touches an area the catalog doesn't cover, or covers only provisionally, Dealscope samples about 200 eBay listings through the Browse API, with full item details for about 100 of them. It then:
-1. **Normalizes text:** case, accents, units ("51 mm", "51MM" and "(51mm)" all become `51mm`; `3.0in` is `3in`), and **generation markers** ("II" = "2" = "M2" = "Mark II" = "Mark Ⅱ"; a roman numeral counts only after a model token, and "X" never does: the Fenix 6X isn't the tenth generation). Generation markers were the main source of errors in the camera spike. These are generic rules, not product lists, and they apply to every category.
-2. **Votes on the model.** Each listing votes with its eBay Model field and its title, after normalization. **When the title is more specific than the Model field, the title wins**: sellers often drop the generation, writing "a7" for an a7 II. A model code with a digit beats a plain word in the same title ("Sony Alpha a7 II" is the a7 II, not "Alpha"). A Model-field spelling whose listings nearly all vote for one other model becomes that model's alias ("ILCE-7M2" → a7 II); a plain word that longer names start with ("Fenix", "Alpha") is a family name, not a model or an alias.
-   - **A word after a model is part of its name** ("Fenix 8 **Pro**") only if titles put it right after the model at least 90% of the time and the price moves with it. A word that wanders around titles ("Fenix 7 Solar **Sapphire**", "Fenix 8 47mm **AMOLED**") is a variant, even when sellers put it in the Model field.
-3. **Uses the MPN as a confirming anchor.** The manufacturer part number is normalized (punctuation and color suffixes like `/B` stripped, fields holding two MPNs split) and treated as an opaque code. An MPN is accepted for a model only when its listings' titles agree. That filters out junk like `ALPHAA7II` or stray UPCs. Accepted MPNs strongly tie listings to a model and axis combination. Coverage is about 37–53%, so the MPN confirms; it isn't required.
-4. **Learns axes and values.** An axis is kept when its values recur and the price moves with it (checked in memory, not stored; §7.7). Values seen in fewer than 3 listings are noise. Live samples (December 2026) showed item specifics are sparse: only the first ~100 items have them, size is split across "Size" and "Case Size", and display and lens appear only in titles. So, in order:
-   - **Item specifics.** Values are reduced to the words titles use ("Sapphire Crystal" → `sapphire`) and counted from titles too, for items without specifics. Fields holding one unit merge into one axis (`Size` + `Case Size`). Never axes: color fields, package dimensions ("51 x 51 x 15 mm"), list-valued fields ("Features"), and eBay's generic fields (Type, Department, Charger Included, Country and so on).
-   - **Sizes in titles** (`47mm`, `51mm`) for units no field covered, named by what the unit measures (size, storage, resolution).
-   - **Words in titles** that recur (at least 4 listings and 10% of the model's) and move the price **consistently** (in 75% of price pairs, not just a different median, so small samples can't pass by luck). A word is named by the item-specific field it appears in elsewhere in the sample, so words from the same field share an axis ("Display Type": amoled, solar); a word no field names is its own one-value axis (`sapphire`). Never variants: model-name words, brand, category names ("Smart Watches") and "Type" values ("Mirrorless"), colors, condition and packaging words (box, charger, extra), and words that only travel with a value already found ("mirrorless" with "body").
-5. **Discovers hidden axes from prices.** When listings of one model split into two price clusters, and certain title words predict which cluster ("body", "kit", "28-70mm"), that becomes an axis, named `configuration`. This runs before the title-word step, so "body" and "kit" become one axis instead of two. This is how **configuration** (body only vs kit) is found for cameras, even though eBay's own lens field is filled on about 1% of listings.
-6. **Separates condition from identity.** Shutter count, "for parts", battery health and bundled extras affect price but don't change which product it is. They become **condition signals** on the listing (§7.6), not catalog axes.
-7. **Excludes accessories** using eBay's category (bands, batteries and cases sit in their own categories) and accessory words learned from those categories' titles.
-8. **Sets maturity.** A model is `provisional` until it has enough supporting listings over time (default: 15 listings across at least 2 samples), then `established`. Provisional models work, but they're labeled, and wants on them treat matches more cautiously (likely, never match). Since no per-model counts are stored (§7.7), "across 2 samples" is checked as: the model already existed before this sample, and this sample's support plus the local listings classified to it reach 15. A want on a provisional model asks for another sample.
+**How it's built.** It runs on demand. When a search or want touches an area the catalog doesn't cover, or covers only provisionally, Dealscope samples about 200 eBay listings through the Browse API, with full item details (item specifics, the listing's barcode and eBay's product data) for about 100 of them. It then:
+1. **Normalizes text:** case, accents, units ("51 mm", "51MM" and "(51mm)" all become `51mm`; `6.0Ah` is `6ah`; `18V` is `18v`), and **generation markers** ("II" = "2" = "M2" = "Mark II" = "Mark Ⅱ"; a roman numeral counts only after a model token, and "X" never does: the Fenix 6X isn't the tenth generation). These are generic rules, not product lists.
+2. **Leaves out accessories:** eBay categories that hold accessories and parts (bands, cases, chargers), unless they're most of the sample, and titles phrased as accessories (§7.3).
+3. **Collects identities.** Each listing gives its part numbers (the MPN field, eBay's product data), barcodes and eBay product id (ePID). A "part number" that just spells the model ("Fenix 8" → `FENIX8`), or is longer than 20 characters, isn't one. A code or ePID shared by listings with three or more different part numbers is a family, not a product (eBay products like "Fenix 8 … 43mm 47mm 51mm"), and joins nothing.
+4. **Groups listings into products.** Listings sharing a part number, barcode or ePID are one product: the Sony a7 IV body under two ePIDs and two spellings of its part number, with one barcode, is one product. A listing without item details joins the product whose part number its title carries ("Milwaukee 48-11-1865 battery"). A group needs at least one listing with a part number, barcode or ePID.
+5. **Merges colours:** groups with the same brand, Model field (without brand words or sizes), other identity fields, sizes in titles, and eBay product title less its colour words.
+6. **Keeps a product** when at least 3 listings in the sample support it, or 1 listing with eBay product data and a part number.
+7. **Learns its line, name and seller names** as above. A product without a Model field takes a known line of its brand that most of its titles name.
+8. **Sets maturity.** A product is `provisional` until it has enough supporting listings over time (default: 15 listings across at least 2 samples), then `established`. Provisional products work, but they're labeled, and wants treat their matches as likely, never match. Since no per-product counts are stored (§7.7), "across 2 samples" is checked as: the product already existed before this sample, and this sample's support plus the local listings classified to it reach 15. A want on a provisional product asks for another sample.
 
-**New models are found automatically.** Both spikes surfaced models nobody had added: Fenix 9 Pro, a7 V, a7R VI, R6 Mark III. When eBay barely knows a model yet, recurring unmatched phrases in FB, Craigslist and OfferUp titles ("fenix 8 pro 2" in 14 listings) create a **low-confidence provisional model**: the same model-like words after the same known model in at least 5 marketplace listings. eBay sampling for that phrase is retried later, and the model firms up as evidence arrives.
+Nothing about prices is stored, and price no longer shapes the catalog: body vs kit is two products with their own part numbers, not a price cluster.
 
-**Lookups in the background.** A run asks for a lookup of its query when most of what came back matched no model, and of each model it just found in titles; a new want on a provisional model asks for one, and the daily maintenance asks again for provisional models that active wants point at. These go to a background queue: one lookup at a time, 10 s apart, at most 20 waiting. A phrase sampled in the last 7 days isn't sampled again, and one whose lookup failed waits an hour. `request_catalog_lookup` (someone asking) runs at once, without these limits.
+**Storing a sample.** A mined product with a part number or barcode the catalog already has **is** that product, whatever this sample calls it: its new codes and names are added, a product without a line gets the mined one, and an owner's name stays. A rejected product stays rejected. A part number belongs to one product only.
 
-**What never creates a model:** a user's search text, a want spec, or an agent's guess. Those can only point at existing models or **request mining** for a phrase (`request_catalog_lookup`), which runs the pipeline above. If the evidence isn't there, nothing is created, and the user gets a temporary family-level want with a text filter (`+"pro 2"`) so the hunt can start anyway.
+**Lookups in the background.** A run asks for a lookup of its query when most of what came back is unrecognised: no product, and not "one of" several. A new want on a provisional product asks for one, and the daily maintenance asks again for provisional products that active wants name. These go to a background queue: one lookup at a time, 10 s apart, at most 20 waiting. A phrase sampled in the last 7 days isn't sampled again, and one whose lookup failed waits an hour. `request_catalog_lookup` (someone asking) runs at once, without these limits.
 
-**Adding a model by hand.** When a lookup learns nothing, a person can still add the product (`add_model`, from a listing's **Add this product to the catalog**):
-- **When:** this happens without eBay keys and with fewer than 5 marketplace titles using the name, or when eBay's listings don't settle on a model.
-- **What it needs:** a brand and the model's name as sellers write it. A family word alone ("Fenix") is refused, since it would match every model in the family.
-- **Its key** is built the way mining builds one (`brand|family|model`, from normalized words), so a later lookup with eBay fills in this same model's axes, aliases and MPNs instead of adding a second.
-- **What it starts as:** provisional, with its name as its only alias and no axes.
+**What never creates a product:** a user's search text, a want spec, or an agent's guess. Those can only point at existing products or **request mining** for a phrase (`request_catalog_lookup`), which runs the pipeline above. If the evidence isn't there, nothing is created, and the user gets a temporary want with a text filter so the hunt can start anyway.
+
+**Without eBay keys,** mining falls back to title phrases alone: a looked-up phrase becomes a provisional product (no line, no part numbers, the phrase as its only name) when at least 5 marketplace titles use it. That's noticeably weaker, and the README says so up front.
+
+**Adding a product by hand.** When a lookup learns nothing, a person can still add the product (`add_product`, from a listing's **Add this product to the catalog**):
+- **When:** this happens without eBay keys and with fewer than 5 marketplace titles using the name, or when eBay's listings don't settle on a product.
+- **What it needs:** a brand and the product's name as sellers write it, with what sets it apart ("M18 High Output XC6.0 battery"); optionally its line and part number. A single word without a number, or a line's name alone ("M18"), is refused: either would claim every product in the line.
+- **Its key** is its part number when given (`code:48111865`), so a later lookup with eBay fills in this same product, else `name:<brand>|<words>`.
+- **What it starts as:** provisional, with its name as its only seller name.
 - **No sample is recorded,** so background lookups for it aren't held off.
-- **Corrections:** like a lookup, it's logged as activity and not undoable. The owner rejects or merges a wrong one, and a rejected model can't be added again.
-- **Rejected products stay visible to the owner:** a "Rejected" list on the Catalog page with **Restore**. A lookup that finds a rejected product doesn't learn it again; it reports it (`rejected` in `request_catalog_lookup`'s result), and the listing button's dialog says so, offering the owner to restore it.
-- **Delete** (owner) forgets a product for good, unlike Reject: nothing remembers it, so a later lookup may learn it again.
-  - **What goes with it:** its names, variants, part numbers and cached prices, and products merged into it.
+- **Corrections:** like a lookup, it's logged as activity and not undoable. The owner rejects or merges a wrong one, and a rejected product can't be added again.
+- **The listing button** ("Add this product to the catalog", on a listing Dealscope doesn't recognise):
+  1. It looks the product up straight away, from the listing's title: its part number when the title has one ("Milwaukee 48-11-1865"), else its brand and the next few words. It asks nothing first.
+  2. The lookup re-checks every listing. If Dealscope now recognises this one, it says so and that's all.
+  3. Only if it still doesn't, it asks "Which product is this?", offering the products the listing could be, then the products the lookup found (`request_catalog_lookup` returns every product its sample named, new or already known), and "A new product…" with the brand, name and part number filled in from the title.
+  4. The answer is a claim on the listing; a new product is added by hand first. `find_product` (exact, by part number or by the name it was added under) is for assistants.
+
+**Owner tools,** for the rare ambiguous case:
+- **New products list:** recent provisional products, with example listings and Reject, Merge or Delete buttons.
+- **Rejected list** on the Catalog page with **Restore**. A lookup that finds a rejected product doesn't learn it again; it reports it (`rejected` in `request_catalog_lookup`'s result), and the listing button's dialog says so, offering the owner to restore it.
+- **Merge** B into A, in one transaction: B gets `merged_into = A`; its names, part numbers and barcodes move to A; wants, classifications, market knowledge and purchases are re-pointed; it's logged and can be undone. Old references to B keep resolving.
+- **Split** by part number: some of a product's part numbers or barcodes move to a new product in the same line (a body and a kit eBay had joined); listings are reclassified. A merge reverses it.
+- **Rename**, and **move to another line** (or out of any): undoable. Wants for a whole line follow the line.
+- **Delete** forgets a product for good, unlike Reject: nothing remembers it, so a later lookup may learn it again.
+  - **What goes with it:** its names, part numbers, barcodes and cached prices, and products merged into it.
   - **Claims:** claims that listings are it are withdrawn.
   - **Kept:** reported sales and purchases, no longer tied to a product.
   - **Listings** filed under it are re-checked.
   - **Refused** while wants or price notes use it: those are people's own and would break.
   - **No undo,** so it asks for confirmation first.
-- **"Re-check all listings"** (owner) re-sorts every listing against the catalog as it is now. Normally only listings classified against an older catalog are re-checked, as the catalog changes.
-- **The listing button** ("Add this product to the catalog", on a listing Dealscope doesn't recognise):
-  1. It looks the product up straight away, from the listing's own title. It asks nothing first.
-  2. The lookup re-checks every listing. If Dealscope now recognises this one, it says so and that's all.
-  3. Only if it still doesn't, it asks "Which product is this?", offering the products the lookup found (`request_catalog_lookup` returns every product its sample named, new or already known) and "A new product…" with the brand and name filled in from the title.
-  4. The answer is a claim on the listing; a new product is added by hand first. `find_model` (exact, by brand and name) is for assistants.
+- **"Re-check all listings"** re-sorts every listing against the catalog as it is now. Normally only listings classified against an older catalog are re-checked, as the catalog changes.
+- **Catalog check report:** seller names on two products, and listings that could be several products.
 
-**Without eBay keys,** mining falls back to title phrases alone: a looked-up phrase becomes a provisional model (no axes, no MPNs) when at least 5 marketplace titles use it. That's noticeably weaker, and the README says so up front.
-
-**Owner tools,** for the rare ambiguous case:
-- **New models list:** recent provisional models, with example listings and Reject or Merge buttons.
-- **Merge** B into A, in one transaction: B gets `merged_into = A`; wants, classifications and cached comparables are re-pointed; it's logged and can be undone. Old references to B keep resolving.
-- **Split** a model whose listings turn out to be two products; affected listings are reclassified.
-- **Catalog check report:** models whose aliases overlap, or titles that match two models equally well.
-
-**Reclassification.** Classification is deterministic over stored titles and descriptions, so catalog changes (merges, splits, a model becoming established, new aliases) bump the catalog version, and every listing classified against an older version is re-run. Claims made by people and agents are kept. (It runs in-process for now; it moves to a Bun Worker if it ever gets slow.)
+**Reclassification.** Classification is deterministic over stored titles, part numbers and descriptions, so catalog changes (merges, splits, moves, a product becoming established, new names or codes) bump the catalog version, and every listing classified against an older version is re-run. Claims made by people and agents are kept. (It runs in-process for now; it moves to a Bun Worker if it ever gets slow.)
 
 ### 7.3 Classifying listings, and matching wants
 
 Every listing, whichever search found it, is classified **once, for everyone**:
-- a **model**, or `unknown` (with the family if that's clear)
-- known **axis values**
-- a confidence
-- **leftover-word flags**
+- a **product**; or "**one of these**", a short list of candidate products (at most 4) when the title fits several equally; or none
+- its **line**, when known: the product's, one every candidate shares, or one the title names
+- a confidence, and flags: `provisional`, `ambiguous` ("one of these"), `accessory`
 
-Two extraction rules keep near-identical models apart:
-- **Longest alias match wins.** "fenix 8 pro" is tried before "fenix 8".
-- **Leftover model-like words lower confidence.** If "fenix 8 pro" matches but "2" follows it, the listing is marked uncertain, not confidently a Fenix 8 Pro. Model-like means a one- or two-digit number, a short letter-and-digit code, or a generic variant word (pro, plus, max, ultra, mini…); sizes, years and part numbers aren't.
+**How:**
+- **A part number or barcode** in the listing's MPN field, title or description identifies the product exactly. In free text a code counts when it has three or more digits, or a hyphen or slash ("48-11-1865", "010-02904-00", "ILCE-7M4/B"), and isn't a size ("47MM", "28-70mm").
+- **Otherwise by name**, among the products whose line the title names (sellers often drop a line's leading word: "a7" for "Alpha a7"):
+  - **Another generation is never this one:** "a7 III" isn't the a7 IV.
+  - **A size or capacity the title contradicts rules a product out:** "47mm" for a 51mm product, "5.0" for a 6.0 battery.
+  - **A product's own words** are its name and seller names, less its brand, its line, listing words and part number pieces. Words every product in the line shares ("gps watch") don't count.
+  - **Words that only a sibling has count against a product:** "2 pack" in the title counts against the single battery, "body" against the kit, "solar" against the AMOLED. The products the title says least against are kept, then those whose own words the title has most of (at least a quarter).
+  - **One clearly ahead** is the product; several within reach of the best are "**one of these**". "Milwaukee M18 6.0 battery" is one of the XC6.0, the High Output XC6.0 and its 2-pack: the title doesn't say which, and that's honest. A claim, or the assistant reading the description and photos, settles it.
+  - **Only the line's name** ("Garmin Fenix 8"): the line's products its numbers agree with are the candidates.
+  - **A product without a line** (title-only or added by hand) counts when every word of one of its names is in the title.
 - **Accessories** are judged by how listings are phrased, never by a list of product words. A word list can't know every kind of product people search for, and it misreads a product described with its parts ("… GPS Smartwatch - Black/Pebble Gray Silicone Band"). What counts:
   - **An item for a product:** something, then "for", "compatible" or "fits", then the product: "Silicone Band for Garmin Fenix 8", "Rear rack fits Trek FX 3".
   - **A title starting with "For":** a product's own listing never does ("For Garmin Fenix 8 screen protector").
   - **A list of the models it fits:** three or more short model numbers in a row ("Fenix 8/7/6/5", "7X 6X 5X", "R5/R6/R7", "iPhone 15/14/13"). A product is one model, not a list of them.
   - **Not "for parts", "for repair", "for sale" or "for trade".**
-  - **Without a catalog model,** the product is the first word with a digit after "for", or a brand or family the catalog knows within three words after it ("band for fenix, epix").
+  - **Without a known product,** the product is the first word with a digit after "for", or a brand or line word the catalog knows within three words after it ("band for fenix, epix").
   - **For what was searched:** in a search's results, something "for" one of the search's own words is an accessory too, even when the catalog doesn't know the product yet ("Garmin quickfit 26mm band for fenix" in a search for "garmin fenix 8"). "Fenix 8, perfect for hiking" isn't: "hiking" wasn't searched.
-- **What gets through:** accessories titled without that phrasing, like "Garmin Fenix 8 silicone band" or "Garmin Fenix 8 Pro 26mm Quickfit Watch Bands". The search's model-number rules (§11), "Wrong product for this search" (§7.5) and -words handle those. Checked against 600 real eBay results for "garmin fenix 8" in December 2026: no watch was wrongly flagged, and 5 cheap accessories in the price-sorted results got through (13 without the "fits" list rule).
-- **Possible later:** accessory words learned for each product family from eBay's own accessory categories. Mining works them out today but doesn't keep them, and keeping them is a §7.7 decision.
-- An MPN alone identifies the model and fills its axes; an MPN that disagrees with the title is flagged.
-
-**Partial specs are not products.** "Fenix 8 51mm" is the Fenix 8 model with `size = 51` and the other axes open. "Fenix 8 51mm AMOLED" is the same model with a narrower constraint, so everything it matches also matches the broader want. "Fenix 8 Pro 51mm" is a different model. A want can widen to a **series** (all Fenix 8 models) or a whole family.
+- **What gets through:** accessories titled without that phrasing, like "Garmin Fenix 8 silicone band". The search's model-number rules (§11), "Wrong product for this search" (§7.5) and -words handle those. Checked against 600 real eBay results for "garmin fenix 8" in December 2026: no watch was wrongly flagged, and 5 cheap accessories in the price-sorted results got through (13 without the "fits" list rule).
+- **Checked on live eBay data** (December 2026): the Milwaukee single, 2-pack, Forge and XC6.0 are told apart, "5.0" matches no 6.0 battery, the Fenix 8 sizes and displays are told apart, the a7 IV body and kit separate, and "a7 III" never matches the IV.
 
 **Match levels**, recalculated after each run and whenever claims or the catalog change:
-- **match:** the listing's model is in the want's scope, every constrained axis is known and equal, there's no accessory or "for parts" signal, and nothing is disputed
-- **likely:** nothing conflicts, but a constrained axis is unknown or **disputed**, or the model is provisional or uncertain. The agent can resolve these from details and photos.
-- **mismatch:** a different model, a constrained axis that differs, or an accessory. Kept for transparency, never shown as a match.
+- **match:** the listing is one of the want's products, or for a line want any product in the line (or "one of" products all in the line); not an accessory, nothing in doubt
+- **likely:** one of the listing's candidates is wanted; the product isn't known; it's provisional; it's for parts; or which product it is is **disputed**. The agent can resolve these from details and photos.
+- **mismatch:** another product, candidates none of which is wanted, an accessory, or said to be the wrong product. Kept for transparency, never shown as a match.
 
-A new match or likely writes a `want_match` row to that user's change log, once per want and listing. Match levels themselves are derived, never stored: that row is the record that the user has been told. Mismatches are listed only when the want's own searches found them.
+A want's pool is its own searches' listings, listings sorted into its products or claimed as them, listings that could be one of them, and for a line want, listings in the line whose product isn't known yet. A new match or likely writes a `want_match` row to that user's change log, once per want and listing. Match levels themselves are derived, never stored: that row is the record that the user has been told. Mismatches are listed only when the want's own searches found them.
 
-**Query generation for wants:** the model's name as sellers write it ("a7 ii", from the display name, not the normalized alias), the name with each constrained value, and the name without spaces ("fenix8"). At most 5 per want, to stay polite. You or the agent can edit the list; replaced queries' searches are archived.
+**Query generation for wants:** for each product, its line's name without the brand and what sets it apart ("fenix 8 51mm amoled", "m18 high output xc6.0"); for a line want, the line's name ("fenix 8"); plus the first one with its line written without spaces ("fenix8 51mm amoled"). Marketplaces search on words, so part numbers (stored normalized, without the hyphens sellers type) aren't queries. At most 5 per want, to stay polite. You or the agent can edit the list; replaced queries' searches are archived.
 
 ### 7.4 Claims and disputes: when people disagree about a listing
 
-Classification facts are stored as **claims**, never overwritten. Each claim has the listing, the attribute (model or an axis), the value, the source (rules, agent or user), who made it, its evidence ("case back photo shows 51mm"), its confidence and when.
+Classification facts are stored as **claims**, never overwritten. A claim says **which product a listing is** (attribute `model`, a product id or key, or `none` for no catalog product): it settles a listing that could be one of several, or corrects the rules. Each claim has the listing, the value, the source (rules, agent or user), who made it, its evidence ("the label in photo 2 says 48-11-1865"), its confidence and when.
 
 - **Your own claim always wins in your view.** You never have to argue with a friend to get your matching right.
-- **The shared value**, for everyone who hasn't weighed in: people's claims beat evidence-backed agent claims, which beat the rules. If claims at the same level disagree, the attribute is **disputed**.
+- **The shared value**, for everyone who hasn't weighed in: people's claims beat evidence-backed agent claims, which beat the rules. If claims at the same level disagree, the product is **disputed**.
 - **What disputed changes:**
   - Want matching for others: at most **likely**, never match, with a note.
   - Comparables: disputed listings are left out of shared comparables.
   - Drawer: shows every claim with who made it and its evidence, plus a "disputed" badge.
 - **How a dispute ends:** the claims come to agree, someone adds stronger evidence and the other withdraws (`withdraw_claim`), or the owner resolves it (`resolve_attribute`, logged and undoable). A resolution is a claim with source `owner`: it settles the shared value for everyone without their own claim.
-- **One claim per author per attribute:** a new claim withdraws the author's earlier one. Claims are checked: an axis claim needs the listing's model to be known and a value the catalog knows for that axis, and Claude's claims need evidence.
-- When asked about a disputed listing, Claude can fetch the photos and add an evidence-backed claim.
+- **One claim per author:** a new claim withdraws the author's earlier one. Claims are checked: the product must be a live catalog product, and the assistant's claims need evidence.
+- When asked about a disputed listing, the assistant can fetch the photos and add an evidence-backed claim.
 
 ### 7.5 Feedback: thumbs up or down, with reasons
 
@@ -808,13 +812,13 @@ They come from titles and descriptions (rules), from Claude's reading of details
 - **What this means in Dealscope:**
   - **eBay listings and asking prices** are cached at most 6 hours, purged when the listing ends, and never kept as long-term price history.
   - **Mixed into the results.** The owner read §8.1(b) and decided in December 2026 that an invite-only, signed-in instance isn't a "Public Display", so eBay rows sit in the same table as other sources. Each is labelled with its source and how it's sold.
-    - **Auction:** its bid count and time left, and "usually ~$X" when the model's comparable price is known.
+    - **Auction:** its bid count and time left, and "usually ~$X" when the product's comparable price is known.
     - **Buy It Now** and **Best Offer** as badges.
     - **An auction-only listing's price** is its current bid. It's labelled "current bid", and its bid counts toward the score only over its last 24 hours (§11). It's left out of the other results' price baseline.
     - **"Auctions ending soon (N)"** among a search's filters shows only auctions, soonest-ending first.
 - **Sources filter:** with results from more than one site, a search's filter bar has a checkbox per source with its count ("Facebook (12)", "eBay (40)"), all on. Unticked sources are left out of the view; it filters the loaded rows, and is remembered per search while you browse.
     - **Revisit** this if an instance is ever opened to the public.
-  - **The catalog stores plain product facts only:** model names, axis values, aliases and MPNs. eBay prices and support counts are used **in memory** during mining (for example, to check whether a title word moves price and so belongs to a product's identity) and never persisted. This is the "facts-only" reading, **decided December 2026**.
+  - **The catalog stores plain product facts only:** product names (eBay's product title, shortened, when there is one: a plain product fact, like a part number), lines, part numbers, barcodes and the names sellers use. Support counts are used **in memory** during mining and never persisted; prices aren't used at all. This is the "facts-only" reading, **decided December 2026**.
   - Mining is statistical voting over facts, not model training. Keep it simple and explainable so it stays clearly on the right side of license §9.10.
   - **Optional:** email eBay to ask about Insights access, AI use, the derived catalog, and the §9.5 price question, all at once.
 - Item details are fetched sparingly, about 100 per sample, well within the Browse API's daily call limit, and through the shared request budget (§12).
@@ -829,14 +833,14 @@ They come from titles and descriptions (rules), from Claude's reading of details
 | Model field agrees with the title, normalized | — | 94% | 88% |
 | MPN present | 53% | 49% | 37% |
 | MPN groups agree on the model | yes | yes (14/14, 14/14) | yes (11/12) |
-| Extra price-defining axis | size, display, lens (in titles) | body vs kit (titles only) | body vs kit |
+| What set products apart | size, display, lens (in titles) | body vs kit (titles only) | body vs kit |
 | In the right eBay category | 92% | 97% | 100% |
 
-Prices clustered tightly by model and axes, for example: Fenix 8 51mm Solar Sapphire used ~$558; a7 II used body ~$385 vs kit ~$500; R6 body ~$1,149 vs R6 Mark II body ~$1,695. The sample scripts and raw data are throwaway; keep only these findings, and don't commit eBay data.
+Prices clustered tightly by product, for example: Fenix 8 51mm Solar Sapphire used ~$558; a7 II used body ~$385 vs kit ~$500; R6 body ~$1,149 vs R6 Mark II body ~$1,695. The sample scripts and raw data are throwaway; keep only these findings, and don't commit eBay data.
 
-### 7.9 Market observations and model notes
+### 7.9 Market observations and product notes
 
-People know things about the market that no API provides. Dealscope records them as structured, attributed facts. Most arrive through Claude: you paste a screenshot (eBay sold results, Terapeak, Mercari, a forum post, a text from a friend) or just say something like "I'm seeing these sell as low as $120". Claude extracts the facts, maps them to catalog models and axes, **shows you what it understood, and saves only after you confirm**. The UI has the same forms for typing them in yourself. Dealscope stores the extracted facts, not the screenshots.
+People know things about the market that no API provides. Dealscope records them as structured, attributed facts. Most arrive through Claude: you paste a screenshot (eBay sold results, Terapeak, Mercari, a forum post, a text from a friend) or just say something like "I'm seeing these sell as low as $120". Claude extracts the facts, maps them to catalog products (or a product's whole line), **shows you what it understood, and saves only after you confirm**. The UI has the same forms for typing them in yourself. Dealscope stores the extracted facts, not the screenshots.
 
 **Group 1: price signals** (`market_observations`)
 
@@ -858,11 +862,10 @@ People know things about the market that no API provides. Dealscope records them
 | `event` | "Fenix 9 announced", "prices dip after Christmas" | timing advice ("prices likely to drop, consider waiting"); expires after the event window |
 | `regional` | "cheaper in the Inland Empire than LA" | a hint to widen the radius or move a search's location |
 
-**Group 3: product knowledge** (`model_notes`, shared per catalog model)
+**Group 3: product knowledge** (`model_notes`, shared per catalog product)
 
 | Kind | Example | Used for |
 |---|---|---|
-| `valid_combo` | "the 43mm doesn't come in Solar" | catalog constraints; impossible combinations get flagged during classification |
 | `identify` | "the Pro has a flashlight and an LTE icon" | hints Claude uses on photos and descriptions to resolve "likely" and disputed listings |
 | `issue` | "a7 III over 100k shutter clicks is worth less", "early Fenix 6 screens delaminate" | condition signals, plus **questions to ask the seller**, shown in the drawer and by Claude |
 | `value_factor` | "box and charger add ~$30", "carrier-locked phones go for less" | value adjustments for bundles and missing pieces |
@@ -873,22 +876,21 @@ People know things about the market that no API provides. Dealscope records them
 "Relists the same item weekly", "looks like a dealer", "no-showed me". These are about private individuals, so they stay **personal notes attached to the listing**. They're never shared with friends and never built into a profile of a person.
 
 **Structured parts that rules act on** (everything else is text for people and Claude):
-- `valid_combo`: `{"axis": "display type", "excluded": "solar", "when": {"size": "43mm"}}` flags a listing whose axes match.
 - `scam_pattern`: any of `{"price_below": 250, "sources": ["facebook"], "words": ["stock photo"]}`; every criterion given must match, and a note with none matches nothing.
 - `issue`: an optional `{"question": "Any bubbling under the screen?"}`; otherwise the note itself becomes "Ask about: …".
 
 **Rules for every observation and note:**
 - **Provenance:** who reported it, the source label ("eBay sold, screenshot", "Mercari", "Sam's purchase"), the evidence text, and when.
 - **Confidence:** lower for an offhand statement than for 14 sales read from a screenshot.
-- **Scope:** a catalog model plus constraints, a series or family, or a single listing.
+- **Scope:** a catalog product, the product's whole line (`scope: line`, "Fenix 8s go for about $600"), or a single listing.
 - **Ageing:** price and market observations lose weight over time (half weight after 60 days by default) and drop out of calculations once stale (after 240 days, four half-lives). A sale's age counts from the end of its period, if it has one. Events expire after their window. Model notes don't expire but can be retired.
 - **Sharing:** groups 1–3 are shared by default and labeled "reported by Sam"; any single item can be marked private. Group 4 is always private.
 - **Editing:** whoever reported it, or the owner, can edit or delete it. Everything goes through the activity log with undo.
-- **Claude never invents figures or facts,** and asks when a model, size or condition is ambiguous.
+- **Claude never invents figures or facts,** and asks when a product, size or condition is ambiguous.
 
 ## 8. Comparables and the estimated sale price
 
-Comparables are computed for **a model plus a set of constraints**, the same filter a want uses, and split by condition (used vs new). Every number Dealscope shows says which kind it is, how many data points it rests on, and how old they are.
+Comparables are computed **per product**, and split by condition (used vs new). Every number Dealscope shows says which kind it is, how many data points it rests on, and how old they are.
 
 ### 8.1 Sources, strongest first
 
@@ -896,24 +898,26 @@ Comparables are computed for **a model plus a set of constraints**, the same fil
 |---|---|---|
 | `local_sold` | Last price of local listings **confirmed gone**, weighted up when price drops came first or someone gave "already sold" feedback; plus **"Bought it"** entries with the price actually paid | Dealscope's own data; kept permanently; sparse at first |
 | `reported_sold` | `sold` and `offer_accepted` observations people reported (§7.9) | As people add them; ages out |
-| `estimated` | **Estimated sale price**, calibrated from asking prices (§8.2) | From day one, for any model with eBay listings |
+| `estimated` | **Estimated sale price**, calibrated from asking prices (§8.2) | From day one, for any product with eBay listings |
 | `ebay_asking` | Live active eBay listings through the Browse API | Production keys; **cached at most 6 hours**; never stored as history (§7.7) |
 | `bounds` | `retail` (ceiling), `trade_in` (floor), reported low and high bounds | As reported |
 | `ebay_sold` | Marketplace Insights | **Treated as unavailable.** It's limited release and partner-only, and as a Restricted API it couldn't be passed to Claude anyway. The slot stays behind a capability check. |
 
-Ranking uses the strongest source with enough data for that model and constraints (5 points by default) and says which one it used. At each level (the variant first, then broader), local sales, reported sales and the estimate are tried in that order. A local sale counts 1.5 when its price dropped first or someone said it sold, and a "Bought it" price counts 2. Private purchases and observations count only for whoever recorded them.
+Ranking uses the strongest source with enough data for that product (5 points by default) and says which one it used. At each level (the product, then its line), local sales, reported sales and the estimate are tried in that order. A local sale counts 1.5 when its price dropped first or someone said it sold, and a "Bought it" price counts 2. Private purchases and observations count only for whoever recorded them.
 
-**Each full set of axis values is a distinct product variant.** Fenix 8 · 51mm · AMOLED · sapphire is its own product, with its own comparables; it isn't the 51mm plus a sapphire add-on. Dealscope doesn't store or apply "price effects" between variants.
+**Each product is priced on its own:** the Fenix 8 51mm AMOLED has its own comparables, and the 47mm its own. Dealscope doesn't store or apply "price effects" between products.
 
-**When a variant has too little data**, Dealscope falls back to a broader set by dropping constraints one at a time, each time dropping the one whose removal adds the most data, until there's enough. For example: Fenix 8 51mm sapphire → Fenix 8 51mm, all editions → Fenix 8, any size. It **says so and lowers the confidence**: "range based on Fenix 8 51mm, all editions; only 3 sapphire listings". A broader range is never presented as the variant's own.
+**When a product has too little data**, Dealscope falls back to its whole line's real sales, and **says so and lowers the confidence**: "based on all Garmin Fenix 8 products (6 reported sales); only 1 sale of this one". A line's range is never presented as the product's own. The product's own estimate (from its asking prices) comes before its line's sales.
+
+**A want for one product** has that product's comparables; a want for several products or a whole line has no single price, and says so.
 
 ### 8.2 The estimated sale price
 
 Real sales are too sparse at first, but asking prices are plentiful. The estimate:
-1. **Uses the lower part of the asking range,** roughly the 25th–40th percentile of current eBay asking prices after clean-up (right model and axes, no accessories, no "for parts"). Well-priced items sell, so active listings lean toward the overpriced ones. The estimate is the 32nd percentile, with a range from the 25th percentile to the median.
+1. **Uses the lower part of the asking range,** roughly the 25th–40th percentile of current eBay asking prices after clean-up (that product exactly, never a sibling or a "one of these" listing; no accessories, no "for parts"). Well-priced items sell, so active listings lean toward the overpriced ones. The estimate is the 32nd percentile, with a range from the 25th percentile to the median.
 2. **Weights fresh listings more heavily,** using each listing's creation date: full weight up to 30 days, then half weight every further 30 days. Listings up for months are likely overpriced.
-3. **Applies one calibration factor for the whole instance,** learned from every model with real sales (`local_sold` and `reported_sold`) compared against live asking prices for the same model, for example "used sales land at about 87% of the asking median". A few dozen points across all categories is enough. It's split by category once a category has 20 sales (the eBay category most of the model's asking listings are in). Reported eBay sales from screenshots are especially useful for calibration.
-   - It's re-learned whenever a sale, an accepted offer or a purchase is recorded, from the models that have both shared sales and fresh asking prices: the sales-weighted median of sold ÷ asking. With no such model at the moment, the old factor stands. Private data never calibrates the instance.
+3. **Applies one calibration factor for the whole instance,** learned from every product with real sales (`local_sold` and `reported_sold`) compared against live asking prices for the same product, for example "used sales land at about 87% of the asking median". A few dozen points across all categories is enough. It's split by category once a category has 20 sales (the eBay category most of the product's asking listings are in). Reported eBay sales from screenshots are especially useful for calibration.
+   - It's re-learned whenever a sale, an accepted offer or a purchase is recorded, from the products that have both shared sales and fresh asking prices: the sales-weighted median of sold ÷ asking. With no such product at the moment, the old factor stands. Private data never calibrates the instance.
    - **Before any sales,** the factor is 1 and the estimate says "uncalibrated", at low confidence. No discount is invented.
 4. **Respects bounds:** never above the retail ceiling, and widened to include reported lows.
 5. **Shows a range with a confidence level,** for example "est. sale price ~$520 (range $490–560; 18 eBay asking prices, calibration from 34 sales)". Never a single unqualified number.
@@ -926,8 +930,8 @@ From the typical gap between asking and accepted prices (`offer_accepted` observ
 
 ### 8.4 Rules
 
-- Comps are classified with the same pipeline as listings. A 47mm doesn't pollute 51mm comps, and a kit doesn't pollute body-only comps.
-- **Excluded:** accessories; for parts, damaged or scam-flagged listings; disputed listings; listings whose constrained axes are unknown; and stale observations.
+- Comps are classified with the same pipeline as listings. A 47mm doesn't pollute 51mm comps, and a kit doesn't pollute body-only comps: they're other products.
+- **Excluded:** accessories; for parts, damaged or scam-flagged listings; disputed listings; listings that could be one of several products; and stale observations.
 - **Outliers stand out.** Far below the range (under 70% of its low end) is flagged as a possible scam or broken unit, unless a reported low bound covers it.
 
 ## 9. Operations and MCP parity
@@ -988,23 +992,23 @@ About 60 operations as 60 tools would be unwieldy for an agent: long tool lists 
 | `wants` | list, create, update, delete, run, matches, from_listing, from_search |
 | `listings` | details, mark, hide, unhide, add_note, delete_note, clear_feedback |
 | `claims` | add, withdraw, resolve (owner) |
-| `catalog` | search, get_model, lookup, list_new |
+| `catalog` | search, get_product, lookup, find, add_product, list_new |
 | `market` | add_observations, list, update, delete, add_note, list_notes, update_note, retire_note, record_purchase, list_purchases |
-| `comparables` | get (for a listing, want, or model plus constraints) |
+| `comparables` | get (for a listing, a want for one product, or a product) |
 | `comparisons` | list, create, update, delete |
 | `preferences` | get, update, suggest, list_suggestions, resolve_suggestion |
 | `activity` | list, undo |
 | `settings` | list_sources, test_source, get, update, account, list_tokens, revoke_token, list_connected_apps, revoke_connected_app |
-| `admin` (owner sessions only) | users, invites, status, password reset, usage, instance settings, catalog merge, split, reject, report |
+| `admin` (owner sessions only) | users, invites, status, password reset, usage, instance settings, catalog merge, split, rename, move line, reject, restore, delete, recheck, report |
 
 That's 17 tools for members (18 for the owner), covering every operation. `get_listing` takes `includePhotos` (with `maxPhotos` and `photoOffset`), which also runs `get_listing_photos` and returns the photos as image content.
 
 **Design rules for the MCP surface:**
 - **Descriptions are written for the model:** when to use the tool, what it returns, and one example. The server instructions (§10.3) name the workflow tools first.
 - **Compact output by default.** Lists return a short summary row per item with `fields`, `limit` and `cursor`; the details come from `get_listing`. Large pages are the main cost driver for an agent.
-- **Errors explain how to fix the call** ("unknown model; use `catalog` with action `lookup`"), so the agent can recover by itself.
+- **Errors explain how to fix the call** ("unknown product; use `catalog` with action `lookup`"), so the agent can recover by itself.
 - **Tool annotations** mark read-only vs destructive tools (`readOnlyHint`, `destructiveHint`), so clients can auto-approve reads and ask before deletes. They're derived from the tool's operations: read-only when none writes; destructive when one deletes, retires, rejects, merges, splits, revokes, clears, withdraws or undoes, and always for `admin`; `openWorldHint` when one waits on the marketplaces.
-- **Operation names in descriptions** are shown the way Claude sees them ("`catalog` → `get_model`"), translated by the adapter.
+- **Operation names in descriptions** are shown the way Claude sees them ("`catalog` → `get_product`"), translated by the adapter.
 - **The tool list depends on who's signed in.** `admin` appears only for the owner.
 - **Measure, then adjust.** A small eval set of realistic requests ("anything good?", "I want a Fenix 8 51mm under $600", "here's a screenshot of sold prices", "hide the bands in my garmin search") checks that Claude picks the right tools. Promote a resource action to its own workflow tool if Claude often misses it.
 
@@ -1019,11 +1023,11 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 | Context | `get_context`: preferences, wants with best matches, saved and passed listings with notes, targets, recent searches with counts, source health, pending suggestions |
 | Searches | `list_searches`, `create_search` (saved or scratch), `update_search` (rename, query, params, schedule, archive, promote scratch), `delete_search`, `run_search`, `run_all`, `list_runs` |
 | Results | `get_results` (a search, a want, or neither: the listings you marked, for the Saved view), with filters (`new_only`, `dropped_only`, `hide_passed`, `hide_too_much`, `saved_only`, `include_hidden`, `include_gone`; hidden and gone listings are left out unless asked for), sort (score, price ↑↓, biggest drop), `group_by_product`, `limit`, `cursor`, `fields` |
-| Wants | `list_wants` (each with its match counts by level), `create_want` (model or series plus constraints, or a temporary want with a text filter), `update_want` (constraints, scope, target, status, generated queries, schedule), `delete_want`, `run_want`, `get_want_matches` (by level), `want_from_listing`, `want_from_search` (a scratch search's words become a want; §7.1) |
+| Wants | `list_wants` (each with its match counts by level), `create_want` (`productIds`, any of which will do, or `lineId` for a whole line, or `spec` in plain words, or a temporary want with a text filter), `update_want` (products, line, target, status, generated queries, schedule), `delete_want`, `run_want`, `get_want_matches` (by level), `want_from_listing` (its product, some of its candidates, or `wholeLine`), `want_from_search` (a scratch search's words become a want; §7.1) |
 | Listings | `get_listing` (history, checks, notes, marks, classification with claims and disputes, condition signals, feedback including friend warnings, want matches, comparable range), `get_listing_details` (fetches if stale), `mark_listing`, `hide_listing` / `unhide_listing`, `mark_wrong_product` / `unmark_wrong_product` (per search, §7.5), `add_note`, `delete_note` |
-| Feedback and claims | `give_feedback` (👍/👎 plus reasons), `clear_feedback`, `add_claim` (model or axis value, with evidence), `withdraw_claim`, `resolve_attribute` (owner) |
+| Feedback and claims | `give_feedback` (👍/👎 plus reasons), `clear_feedback`, `add_claim` (which product a listing is, with evidence), `withdraw_claim`, `resolve_attribute` (owner) |
 | Market knowledge | `add_market_observations` (one or many), `list_market_observations`, `update_market_observation`, `delete_market_observation`, `add_model_note`, `list_model_notes`, `update_model_note`, `retire_model_note`, `record_purchase` ("Bought it"), `list_purchases` |
-| Catalog and comps | `search_catalog`, `get_model` (axes, values, aliases, MPNs, status), `request_catalog_lookup` (mine a phrase now), `find_model` (exact, by brand and name), `add_model` (by hand, when a lookup learned nothing), `list_new_models`, `reject_model` (owner), `list_rejected_models` / `restore_model` (owner: rejected products stay listed on the Catalog page, with Restore), `delete_model` (owner: forget a product for good; refused while wants or price notes use it), `recheck_listings` (owner: re-check every listing against the catalog now), `merge_models` (owner), `split_model` (owner), `catalog_report` (owner), `get_comparables` (for a listing, want, or model plus constraints: sources, estimated sale price, bounds, suggested offer) |
+| Catalog and comps | `search_catalog` (products with their line, by name, line, seller name or part number), `get_product` (line, part numbers, barcodes, seller names, status, listings), `request_catalog_lookup` (mine a phrase now), `find_product` (exact, by part number or by the name it was added under), `add_product` (by hand, when a lookup learned nothing: brand, name, line, part number), `list_new_models`, `reject_model` (owner), `list_rejected_models` / `restore_model` (owner: rejected products stay listed on the Catalog page, with Restore), `delete_model` (owner: forget a product for good; refused while wants or price notes use it), `recheck_listings` (owner: re-check every listing against the catalog now), `merge_models` (owner), `split_model` (owner, by part number), `rename_product` (owner), `move_product_line` (owner), `catalog_report` (owner), `get_comparables` (for a listing, a want for one product, or a product: sources, estimated sale price, bounds, suggested offer) |
 | Agent | `find_deals` (MCP), `get_listing_photos` (MCP, through `get_listing` with `includePhotos`; returns image content). Claude's judgments use `give_feedback` and `add_claim`. |
 | Comparisons | `list_comparisons`, `create_comparison`, `update_comparison` (add or remove items, notes, rename), `delete_comparison` |
 | Changes | `whats_changed` (since a cursor; returns the new cursor) |
@@ -1049,7 +1053,7 @@ Claude then fetches details and photos only for promising candidates, resolves "
 
 ### 10.2 Starting a product search from chat
 
-"I want a Fenix 8 51mm sapphire under $600" → Claude finds the model with `search_catalog`. If it's missing, it calls `request_catalog_lookup`, which mines eBay for it. Then Claude calls `create_want` with the model and constraints → Dealscope generates the queries, runs them, and matches the whole shared listing pool → Claude reports the matches and the comparable range. If the model still can't be found, Claude creates a temporary want with a text filter and says so. The want shows up in the UI sidebar, marked "created by Claude".
+"I want a Fenix 8 51mm AMOLED under $600" → Claude finds the product with `search_catalog` (by name or part number). If it's missing, it calls `request_catalog_lookup`, which mines eBay for it. Then Claude calls `create_want` with its `productIds` (several when any of them will do; `lineId` for "any Fenix 8") → Dealscope generates the queries, runs them, and matches the whole shared listing pool → Claude reports the matches and the comparable range. If the product still can't be found, Claude creates a temporary want with a text filter and says so. The want shows up in the UI sidebar, marked "created by Claude".
 
 ### 10.3 Instructions text
 
@@ -1061,8 +1065,8 @@ The MCP server's instructions text should tell the agent to:
 - Turn a specific product request into a want, not a broad search.
 - Explain scores using `reasons`, and say which kind of comparable a price is judged against: sold, asking or local gone.
 - Record judgments with `give_feedback` (reasons, not just a vote), product facts with `add_claim` plus the evidence you saw, listing-specific thoughts with `add_note`, and "too much" verdicts with `mark_listing`.
-- When a model isn't in the catalog, use `request_catalog_lookup`. Use `add_model` only when that learned nothing and the user named the product. Never invent model names or axis values.
-- When the user shares a screenshot or a statement about the market (sold prices, offers, retail sales, how fast things sell, known issues, scams), extract the facts, map them to catalog models and axes, **show what you understood and save only after the user confirms**, using `add_market_observations` or `add_model_note`. Never invent figures.
+- When a product isn't in the catalog, use `request_catalog_lookup`. Use `add_product` only when that learned nothing and the user named the product. Never invent products or part numbers.
+- When the user shares a screenshot or a statement about the market (sold prices, offers, retail sales, how fast things sell, known issues, scams), extract the facts, map them to catalog products (or a product's whole line), **show what you understood and save only after the user confirms**, using `add_market_observations` or `add_model_note`. Never invent figures.
 - When presenting a listing, include the suggested offer, the questions to ask the seller (from `issue` notes), timing advice from active `event` observations, and any scam-pattern warnings.
 - Seller-specific remarks go in personal notes with topic `seller`, never in shared observations.
 - Resolve "likely" and disputed listings by reading details and photos, then add evidence-backed claims.
@@ -1075,7 +1079,7 @@ The MCP server's instructions text should tell the agent to:
 - The agent can hide, mark, give feedback, add claims and archive, all through the activity log with undo.
 - It can delete only its own scratch searches. Deleting saved searches or wants requires you, in the UI or by asking explicitly.
 - Claude's feedback and claims affect ranking only through visible reasons ("Your assistant: likely 47mm, not 51mm"). They never act silently.
-- A member's agent can't merge, split or reject catalog models; those are owner operations. The owner's own Claude sees them in the `admin` tool, which is marked destructive so clients ask first, and the instructions say to use it only when the owner asks.
+- A member's agent can't merge, split, rename, move or reject catalog products; those are owner operations. The owner's own Claude sees them in the `admin` tool, which is marked destructive so clients ask first, and the instructions say to use it only when the owner asks.
 
 ### 10.5 Photos
 
@@ -1087,7 +1091,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 
 **Base deal score, 0–100:**
 - relevance to the query (title similarity, model-token match)
-- **price against comparables** (§8): the strongest available source for the listing's model, known axes and condition, from local sales down to the estimated sale price. Without any, compare against the other results in the search, and say so.
+- **price against comparables** (§8): the strongest available source for the listing's product (or its line) and condition, from local sales down to the estimated sale price. Without any, compare against the other results in the search, and say so.
 - condition and shipping
 - accessory or model mismatch penalties. A **model mismatch** is a title that's a different model than the query names. The word right before a model number is its product line ("fenix" in "fenix 8"; only words of three or more letters), and a title without it is a different product ("Instinct 2s", "eTrex 20", "Garmin watch" for "fenix 8"). A title also mismatches when it lacks one of the query's model tokens of two or more characters ("4P", "1000XM5"), or gives a lone digit's name another number ("Fenix 5" or "Fenix 7s" for "fenix 8"). A title with the name but no number ("Garmin Fenix") isn't a mismatch, since it may be the right one. Queries without a model number ("garmin watch") never mismatch. The reason says which: "a different product" or "a different model number". "fenix8" reads as "fenix 8"; years and long numbers after the name aren't model numbers. The penalty is −65, and the base is capped at 35, so a cheap older generation sinks below the model searched for. Marketplaces pad results with similar items (Facebook does this a lot), and this is what keeps those down.
 - **outliers:** far below the comparable range is flagged as a possible scam or broken unit, not rewarded as a great deal
@@ -1095,7 +1099,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
   - **The ramp:** the price part of the score is neutral until the last `auctionRampHours` (24 by default, an owner-adjustable weight), then counts more and more, linearly: half at 12 hours left, in full at the end. The reason says how much it counts ("an auction ending in 6h: its bid counts for 75%"). With no known end, it stays neutral.
   - **What doesn't apply:** price drops, targets, the near-retail adjustment and the outlier warning (a low bid isn't a sign of a scam).
   - **The baseline:** its bid is left out of the other results' price baseline.
-  - **The usual price:** when the listing's model has a comparable price, the score carries it, and the auction's badge says "usually ~$X".
+  - **The usual price:** when the listing's product has a comparable price, the score carries it, and the auction's badge says "usually ~$X".
 
 **Adjustments** (starting values, to be tuned with use):
 
@@ -1141,7 +1145,7 @@ Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since firs
   3. Fetch from each enabled source, with paging, in isolation from the others.
   4. Normalize and dedupe within the run, by (source, listing id) only. Filter titles with the operators, and prices with the search's range (also sent to sources that take it; a listing with no price is kept). Count what each filter dropped.
   5. Upsert listings and insert observations.
-  6. Classify the run's listings against the catalog and extract condition signals; create provisional models from recurring leftovers (§7.2); suggest a catalog lookup for the query's words when at least 10 listings came back and half match no model. Want matches are recalculated for every active want that could include those listings, and new ones are written last in step 8.
+  6. Classify the run's listings against the catalog and extract condition signals; suggest a catalog lookup for the query's words when at least 10 listings came back and half are unrecognised (no product, and not "one of" several; §7.2). Want matches are recalculated for every active want that could include those listings, and new ones are written last in step 8.
   7. **Availability pass:** take up to 10 of this search's *missing* listings, oldest-seen first (skipping hidden and already-gone ones), and check them with sources that can, are on and are set up. Listings confirmed gone feed `local_sold` comparables and the calibration factor (which is re-learned). It runs right after the run's transaction, because checks go to the network, so its `gone` rows follow the run's other changes. "Already sold" feedback checks that listing at once.
   8. Write `changes` rows: new, price drop or rise, target met, want match, gone, back.
   9. Finish the run with its status and per-source results. Steps 5, 6, 8 and 9 are one transaction, so a run's observations appear only with its final status.
@@ -1199,10 +1203,10 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
   - matches grouped as match, likely and mismatch (mismatch collapsed)
   - the comparable range with its source labels
   - the generated queries, editable
-- [x] **"Group by model"** toggle on searches, with a count and price range per catalog model.
+- [x] **"Group by product"** toggle on searches, with a count and price range per catalog product.
 - [x] **"Want this kind"** action on any listing.
 - [x] **Drawer additions:**
-  - classification: model and axis values, each with its source (rules, Claude, you, a friend), a "disputed" badge with every claim and its evidence, and controls to add or withdraw your claim
+  - what it is: the product and its line, or "could be one of these" with the candidates; claims with their source (rules, Claude, you, a friend), a "disputed" badge with every claim and its evidence, and "Say which product it is…" to add or withdraw your claim
   - condition signals
   - feedback: your 👍/👎 with reason tags, Claude's take, and friend warnings
   - want matches
@@ -1222,9 +1226,9 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
 - [x] **eBay results mixed in** with the other sources (the owner's §8.1(b) decision, §7.7), labelled eBay, with Auction (bids, time left), Buy It Now and Best Offer badges in the row and in the details panel.
 - [x] **Drawer pricing panel:** comparable range with its source labels, the estimated sale price with range and confidence, the suggested offer, retail ceiling and trade-in floor, timing advice, and questions to ask the seller.
 - [x] **"Bought it"** action with the price paid, sharing optional.
-- [x] **"Add market info"** forms on want and model pages, for each observation kind and note kind; the model page lists notes and recent observations with who reported them.
+- [x] **"Add market info"** forms on want and product pages, for each observation kind and note kind (about this product, or every product in its line); the product page lists notes and recent observations with who reported them.
 - [x] **Seller notes** in the drawer: personal, with a "private" label.
-- [x] **Catalog page:** browse models with their axes, values, aliases and status; "look up a model" (mines eBay now). Owner extras: the new-models list with Reject and Merge, Split, and the catalog check report.
+- [x] **Catalog page:** products grouped by line, each with its listing count; find one by name or part number; "look it up on eBay" (mines now). A **product page** with its line, part numbers, barcodes, the names sellers use, its newest listings and its market info. Owner extras: the new-products list with Reject, Merge and Delete; Rename, Move to another line, Split by part number; the rejected list with Restore; the catalog check report.
 - [x] Schedule control on each search and want: manual, or every N hours. The search page shows the next run ("Every 6 h, next in 3 h"); the want page too.
 - [x] Sources page: health status, last error, and a "test now" button.
 - [x] "What changed" view built from the change log.
@@ -1300,7 +1304,7 @@ dealscope/
       query-syntax.ts       # search operators
       derive.ts             # derived-state queries (§5.2)
       normalize.ts          # generic text, unit and generation-marker normalization
-      classify.ts           # listing → model, axes, confidence, leftover flags
+      classify.ts           # listing → product or "one of these", line, confidence, flags
       claims.ts  conditions.ts  feedback.ts  market.ts
       matching.ts           # want match levels, query generation
       ranking.ts            # pure rank() (§11)
@@ -1311,8 +1315,7 @@ dealscope/
       instance-config.ts    # config.toml's schema, exposure, quotas, budgets
       schedule.ts  images.ts
     catalog/
-      mining.ts             # voting, MPN anchoring, axis and alias learning (§7.2)
-      clusters.ts           # price-cluster axis discovery
+      mining.ts             # products from part numbers, barcodes and ePIDs; lines and names (§7.2)
     sources/
       types.ts  errors.ts   # Source interface, SourceQuery, SourcePage, errors
       registry.ts
@@ -1359,31 +1362,28 @@ dealscope/
 - **Sources:** parse recorded fixtures for every source and every page shape: Facebook paging and cursor, the Craigslist JSON-LD images, the OfferUp feed, item pages for details, the gone and live pages. Tests never touch the network.
 - **Derived states:** build runs and observations by hand and assert new, missing, gone, dropped and target met, including same-second cases. These are the easiest states to get wrong.
 - **Normalization:** generation markers ("a7 II" = "A7M2" = "ILCE-7M2" = "Mark Ⅱ"), units ("51 mm", "51MM"), accents ("fēnix"), MPN cleanup (`ILCE-7RM2/B` → `ILCE7RM2`, split double values).
-- **Mining**, on **synthetic fixtures** shaped like the spike data: invented listings that reproduce the patterns found, such as messy Model fields, missing MPNs, generation-marker variants and body/kit price clusters. **Real eBay responses are never committed to the repo**, because the license limits storing and redistributing eBay content (§7.7). Real-data checks run only as opt-in `live` tests.
-  - Model voting gives Fenix 8, Fenix 8 Pro and Fenix 9 Pro as separate models
-  - a7 II vs a7 vs a7R II are kept apart
-  - mislabeled Model fields are outvoted
-  - junk MPNs are rejected
-  - body vs kit is discovered as an axis from price clusters
-  - accessories are excluded by category
-- **Classification:** the four cases from design review ("Fenix 8 51mm", "Fenix 8 51mm AMOLED", "Fenix 8 Pro 51mm", "Fenix 8 Pro 2 51mm MicroLED"), longest-alias wins, leftover words lower confidence, unknown models create nothing.
-- **Catalog integrity:** UNIQUE canonical key under concurrent creates, merge and undo, split, reclassification after a catalog change.
+- **Mining**, on **synthetic fixtures** for batteries, cameras and watches, shaped like live eBay data: invented listings that reproduce the patterns found, such as duplicate ePIDs, two spellings of one part number, colours with their own part numbers, messy Model fields, missing part numbers and listings without details. **Real eBay responses are never committed to the repo**, because the license limits storing and redistributing eBay content (§7.7). Real-data checks run only as opt-in `live` tests.
+  - one product per part number: the single battery, its 2-pack and the starter kit apart, all in the line Milwaukee M18
+  - two ePIDs with one barcode are one product; colours merge
+  - a code shared by three or more part numbers joins nothing; a Model field typed as a part number isn't one
+  - accessories are excluded by category and phrasing
+- **Classification:** a part number or barcode is exact; "one of these" when the title fits several; words only a sibling has count against a product; a contradicted size or capacity, or another generation, rules a product out; unknown products create nothing.
+- **Catalog integrity:** UNIQUE key under concurrent creates, a known part number is the same product whatever a sample calls it, merge and undo, split by part number, rename and move, reclassification after a catalog change.
 - **Claims:** your claim wins in your view, the shared-value order, disputed becomes unknown, disputed listings are left out of comps, withdraw and owner resolve.
 - **Feedback:** personal reasons stay private; factual reasons write claims and condition signals; friend warnings are capped; Claude's feedback is attributed; pattern detection produces a suggestion, never a silent rule.
 - **Matching:** each level, including unknown, disputed and provisional becoming "likely", and wants matching listings found by other users' searches.
 - **Comps and estimates:**
   - source order and the 5-point threshold
-  - the variant's own comparables first, then fallback to broader sets, with the level used named and the confidence lowered
-  - exclusions: accessories, for parts, disputed, stale
+  - the product's own comparables first, then its line's, named, with the confidence lowered
+  - exclusions: accessories, for parts, disputed, "one of these", stale
   - eBay cache expiring at 6 hours, with nothing per-listing kept
   - lower-percentile estimate with freshness weighting
-  - calibration factor learned across models, split by category when there's enough data
+  - calibration factor learned across products, split by category when there's enough data
   - retail ceiling and low bounds
   - suggested offer
 - **Market knowledge:**
   - observations age and expire
   - private items never reach other users; seller notes are always private
-  - `valid_combo` notes flag impossible classifications
   - `issue` notes produce seller questions
   - `scam_pattern` notes produce warnings
   - only the reporter or the owner can edit

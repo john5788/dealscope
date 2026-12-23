@@ -8,12 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { createApp } from "../src/app.ts";
-import {
-  addAliases,
-  addAxisValues,
-  bumpCatalogVersion,
-  insertModel,
-} from "../src/db/repo/catalog.ts";
+import { addAliases, addCodes, bumpCatalogVersion, insertModel } from "../src/db/repo/catalog.ts";
 import { buildTools, INSTRUCTIONS } from "../src/mcp/adapter.ts";
 import { TOOL_INFO } from "../src/mcp/tools.ts";
 import type { Caller } from "../src/ops/op.ts";
@@ -71,23 +66,16 @@ function fenix8(w: OpsWorld): number {
   const { id } = insertModel(
     w.db,
     {
-      key: "garmin|fenix|8",
+      key: "code:0100290500",
       brand: "garmin",
-      family: "fenix",
-      model: "8",
-      series: null,
-      displayName: "Fenix 8",
+      line: { key: "garmin|fenix 8", name: "Garmin Fenix 8" },
+      displayName: "Garmin Fenix 8 51mm AMOLED",
       status: "established",
     },
     T0,
   );
-  addAliases(w.db, id, ["fenix 8"]);
-  addAxisValues(w.db, id, [
-    { axis: "size", value: "47mm", origin: "title" },
-    { axis: "size", value: "51mm", origin: "title" },
-    { axis: "lens", value: "sapphire", origin: "title" },
-    { axis: "lens", value: "glass", origin: "title" },
-  ]);
+  addAliases(w.db, id, ["51mm amoled"]);
+  addCodes(w.db, id, ["0100290500"]);
   bumpCatalogVersion(w.db, T0);
   return id;
 }
@@ -235,7 +223,7 @@ describe("parity (design §9)", () => {
   test("descriptions name operations the way the assistant sees them (tool → action)", () => {
     const named = new Set(OPS.filter((o) => o.mcp.action || o.mcp.flag).map((o) => o.name));
     for (const t of tools) {
-      // "catalog → get_model" is the MCP form; an action may share its operation's name.
+      // "catalog → get_product" is the MCP form; an action may share its operation's name.
       const text = (t.tool.description ?? "").replace(/\b[a-z_]+ → [a-z_]+\b/g, "");
       const words = [...text.matchAll(/\b[a-z]+(?:_[a-z]+)+\b/g)]
         .map((m) => m[0])
@@ -356,10 +344,10 @@ describe("calling tools", () => {
     });
   });
 
-  test('"I want a Fenix 8 51mm sapphire under $600" becomes a want the UI shows as the assistant\'s', async () => {
+  test('"I want a Fenix 8 51mm AMOLED under $600" becomes a want the UI shows as the assistant\'s', async () => {
     const w = opsWorld({ sources: [] });
     w.env.sources = [w.facebook];
-    w.facebook.script = [page(item("a", 560, "Garmin Fenix 8 51mm sapphire"))];
+    w.facebook.script = [page(item("a", 560, "Garmin Fenix 8 51mm AMOLED"))];
     const id = fenix8(w);
     const { app, json } = await connect(w, w.owner);
     const found = await json<{ items: { id: number; displayName: string }[] }>("catalog", {
@@ -369,8 +357,7 @@ describe("calling tools", () => {
     expect(found.items.map((m) => m.id)).toContain(id);
     const made = await json<{ want: { id: number; createdBy: string } }>("wants", {
       action: "create",
-      modelId: id,
-      constraints: { size: "51mm", lens: "sapphire" },
+      productIds: [id],
       maxPrice: 600,
     });
     expect(made.want.createdBy).toBe("agent");

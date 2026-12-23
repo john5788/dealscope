@@ -1,252 +1,173 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Catalog mining over synthetic eBay samples (design §7.2, §16).
+// Catalog mining over synthetic eBay samples: one product per part number (design §7.2, §16;
+// docs/design/specific-products.md §3.2).
 import { describe, expect, test } from "bun:test";
-import { bestSplit } from "../src/catalog/clusters.ts";
-import { type MinedModel, mineSample, type SampleItem } from "../src/catalog/mining.ts";
-import { canonSample, garminSample, sonySample } from "./fixtures/catalog/samples.ts";
+import { type MinedProduct, mineSample, type SampleItem } from "../src/catalog/mining.ts";
+import { batterySample, garminSample, sonySample } from "./fixtures/catalog/samples.ts";
 
-const byKey = (models: MinedModel[]) => Object.fromEntries(models.map((m) => [m.key, m]));
-const axesOf = (m: MinedModel | undefined) => {
-  const out: Record<string, string[]> = {};
-  for (const a of m?.axes ?? []) out[a.axis] = [...(out[a.axis] ?? []), a.value];
-  for (const v of Object.values(out)) v.sort();
-  return out;
-};
+const byCode = (products: MinedProduct[], code: string) =>
+  products.find((p) => p.codes.includes(code));
 
-describe("Garmin Fenix sample", () => {
-  const r = mineSample(garminSample().items);
-  const m = byKey(r.models);
+describe("Milwaukee batteries", () => {
+  const r = mineSample(batterySample().items);
+  const ho = byCode(r.products, "48111865");
+  const xc = byCode(r.products, "48111860");
+  const twoPack = byCode(r.products, "48111862");
+  const kit = byCode(r.products, "48591862S");
 
-  test("Fenix 7, 8, 8 Pro and 9 Pro are separate models; nothing else", () => {
-    expect(Object.keys(m).sort()).toEqual([
-      "garmin|fenix|7",
-      "garmin|fenix|8",
-      "garmin|fenix|8 pro",
-      "garmin|fenix|9 pro",
-    ]);
-    expect(m["garmin|fenix|8 pro"]).toMatchObject({
-      brand: "garmin",
-      family: "fenix",
-      model: "8 pro",
-      series: "8",
-      displayName: "Garmin Fenix 8 Pro",
-    });
-    expect(m["garmin|fenix|8"]?.displayName).toBe("Garmin Fenix 8");
+  test("each part number is its own product: single, plain XC6.0, 2-pack, starter kit", () => {
+    expect(r.products.length).toBe(4);
+    for (const p of [ho, xc, twoPack, kit]) expect(p).toBeDefined();
+    expect(new Set([ho, xc, twoPack, kit]).size).toBe(4);
   });
 
-  test("mislabeled and family-only Model fields are outvoted by their titles", () => {
-    // 50 Fenix 8s, 3 labeled "Fenix 7", 3 labeled just "Fenix"; the 2 bands are not watches.
-    expect(m["garmin|fenix|8"]?.support).toBe(56);
-    expect(m["garmin|fenix|7"]?.support).toBe(12);
+  test("two ePIDs with one part number are one product, with its barcode", () => {
+    expect(ho?.codes).toEqual(["48111865", "G45242999865"]);
+    // The ePIDs are only how listings were joined; the key is the part number.
+    expect(ho?.key).toBe("code:48111865");
   });
 
-  test("axes come from item specifics and titles, when the price moves with them", () => {
-    // Size is split across "Size" and "Case Size" (one axis, in one unit); the display is named
-    // by the few "Display Type" fields but counted from titles; sapphire is only in titles.
-    expect(axesOf(m["garmin|fenix|8"])).toEqual({
-      "display type": ["amoled", "solar"],
-      sapphire: ["sapphire"],
-      size: ["47mm", "51mm"],
-    });
-    expect(
-      Object.fromEntries(m["garmin|fenix|8"]?.axes.map((a) => [a.axis, a.origin]) ?? []),
-    ).toEqual({ "display type": "ebay_field", sapphire: "title", size: "ebay_field" });
-    expect(axesOf(m["garmin|fenix|8 pro"])).toEqual({
-      "display type": ["amoled", "microled"],
-      size: ["47mm", "51mm"],
-    });
-    // One size and one display: nothing to choose between. Color never counts, and package
-    // dimensions ("51 x 51 x 15 mm") aren't sizes.
-    expect(axesOf(m["garmin|fenix|7"])).toEqual({});
-  });
-
-  test("edition words in Model fields don't make models, and a family name isn't an alias", () => {
-    // "Garmin Fenix 8 AMOLED Sapphire Edition": "amoled" wanders around the titles.
-    expect(r.models.some((x) => x.key.includes("amoled") || x.key.includes("sapphire"))).toBe(
-      false,
-    );
-    expect(m["garmin|fenix|8"]?.aliases).toEqual(["fenix 8"]);
-  });
-
-  test("MPNs anchor a model and its axes; placeholders never do", () => {
-    expect(m["garmin|fenix|8"]?.mpns).toContainEqual({
-      mpn: "0100290510",
-      axes: { "display type": "amoled", sapphire: "sapphire", size: "51mm" },
-    });
-    const all = r.models.flatMap((x) => x.mpns.map((p) => p.mpn));
-    expect(all).not.toContain("DOESNOTAPPLY");
-    expect(all.some((x) => x.startsWith("VARIES"))).toBe(false);
-  });
-
-  test("accessories are left out by category, and by words learned from that category", () => {
-    expect(r.excluded).toEqual({ offCategory: 10, accessory: 2 });
-    expect(r.accessoryWords).toContain("band");
-    expect(r.accessoryWords).not.toContain("fenix");
-    expect(r.accessoryWords).not.toContain("for");
-  });
-});
-
-describe("Sony a7 sample", () => {
-  const r = mineSample(sonySample().items);
-  const m = byKey(r.models);
-
-  test("a7, a7 II, a7 III, a7R II and the new a7 V are kept apart", () => {
-    expect(Object.keys(m).sort()).toEqual([
-      "sony|a7r|2",
-      "sony|a7|",
-      "sony|a7|2",
-      "sony|a7|3",
-      "sony|a7|5",
-    ]);
-    expect(m["sony|a7|2"]?.displayName).toBe("Sony a7 II");
-    expect(m["sony|a7|5"]?.displayName).toBe("Sony a7 V");
-  });
-
-  test("the title wins when it's more specific than the Model field", () => {
-    // Every a7 II was voted for its title, including the ones whose Model field says "a7".
-    expect(m["sony|a7|2"]?.support).toBe(22);
-    expect(m["sony|a7|"]?.support).toBe(14);
-  });
-
-  test("Model-field spellings that always mean one model become its aliases", () => {
-    expect(m["sony|a7|2"]?.aliases).toEqual(expect.arrayContaining(["a7 2", "ilce 7 2"]));
-    expect(m["sony|a7|3"]?.aliases).toContain("ilce 7 3");
-  });
-
-  test("body vs kit is discovered from price clusters", () => {
-    for (const key of ["sony|a7|", "sony|a7|2", "sony|a7|3"]) {
-      expect(axesOf(m[key])).toEqual({ configuration: ["body", "kit"] });
-      expect(m[key]?.axes.every((a) => a.origin === "price_cluster")).toBe(true);
+  test("all four are in the line Milwaukee M18, and none is called M18 alone", () => {
+    for (const p of [ho, xc, twoPack, kit]) {
+      expect(p?.line).toEqual({ key: "milwaukee|m18", name: "Milwaukee M18" });
+      expect(p?.displayName).not.toBe("Milwaukee M18");
     }
-    expect(axesOf(m["sony|a7r|2"])).toEqual({});
   });
 
-  test("a junk MPN shared by several models is rejected; real ones carry the configuration", () => {
-    const all = r.models.flatMap((x) => x.mpns.map((p) => p.mpn));
-    expect(all).not.toContain("ALPHAA7II");
-    expect(m["sony|a7|2"]?.mpns).toEqual(
-      expect.arrayContaining([
-        { mpn: "ILCE7M2", axes: { configuration: "body" } },
-        { mpn: "ILCE7M2K", axes: { configuration: "kit" } },
-      ]),
+  test("names come from eBay's product titles, else the listings", () => {
+    expect(ho?.displayName).toBe(
+      "Milwaukee M18 REDLITHIUM HIGH OUTPUT XC6.0 Battery Pack 48-11-1865",
     );
+    expect(kit?.displayName).toContain("Starter Kit");
   });
 
-  test("lenses and batteries are other categories", () => {
-    expect(r.excluded.offCategory).toBe(14);
+  test("accessories are left out by category and by phrasing", () => {
+    // Chargers are filed in their own category; the adapters say "for Milwaukee M18".
+    expect(r.excluded).toEqual({ offCategory: 10, accessory: 8 });
+  });
+
+  test("listings without details join by the part number in their title", () => {
+    // 30 listed; 22 with details, and of the 8 without, the two titles with "48-11-1865".
+    expect(ho?.support).toBeGreaterThan(22);
   });
 });
 
-describe("Canon R6 sample", () => {
-  const r = mineSample(canonSample().items);
-  const m = byKey(r.models);
-  test("R6, R6 Mark II and the new R6 Mark III", () => {
-    expect(Object.keys(m).sort()).toEqual(["canon|r6|", "canon|r6|2", "canon|r6|3"]);
-    expect(m["canon|r6|2"]?.displayName).toBe("Canon R6 Mark II");
-    expect(axesOf(m["canon|r6|"])).toEqual({ configuration: ["body", "kit"] });
-    expect(axesOf(m["canon|r6|2"])).toEqual({ configuration: ["body", "kit"] });
+describe("Sony a7 IV", () => {
+  const r = mineSample(sonySample().items);
+  const body = byCode(r.products, "ILCE7M4B");
+  const kit = byCode(r.products, "ILCE7M4K");
+
+  test("the body is one product: two ePIDs, two part number spellings, one barcode", () => {
+    expect(body?.codes).toEqual(["G27242900004", "ILCE7M4", "ILCE7M4B"]);
+    expect(body?.displayName).toBe("Sony Alpha a7 IV 33MP Mirrorless Camera Black (Body Only)");
+  });
+
+  test("the kit is a separate product with its own part number", () => {
+    expect(kit).toBeDefined();
+    expect(kit).not.toBe(body);
+    expect(kit?.displayName).toContain("28-70mm");
+  });
+
+  test("the a7 III that comes up is its own product, in the same line", () => {
+    const iii = byCode(r.products, "ILCE7M3");
+    expect(iii).toBeDefined();
+    expect(iii?.line?.key).toBe(body?.line?.key as string);
+  });
+
+  test("batteries phrased for the camera aren't products", () => {
+    expect(byCode(r.products, "NPFZ100")).toBeUndefined();
+  });
+});
+
+describe("Garmin Fenix 8", () => {
+  const r = mineSample(garminSample().items);
+
+  test("sizes and displays are separate products; colours merge, keeping both part numbers", () => {
+    const f8 = r.products.filter((p) => p.line?.key === "garmin|fenix 8");
+    expect(f8.map((p) => p.codes.filter((c) => !c.startsWith("G"))).sort()).toEqual([
+      ["0100290300", "0100290301"],
+      ["0100290400", "0100290401"],
+      ["0100290500", "0100290501"],
+      ["0100290600", "0100290601"],
+    ]);
+  });
+
+  test("names lose the colour", () => {
+    const p = byCode(r.products, "0100290501");
+    expect(p?.displayName).toBe("Garmin fenix 8 51mm AMOLED GPS Watch");
+  });
+
+  test("the names sellers use set a product apart from its line", () => {
+    const p = byCode(r.products, "0100290600");
+    expect(p?.aliases.some((a) => a.includes("solar"))).toBe(true);
+  });
+
+  test("the Fenix 7 is its own line; bands are another category", () => {
+    expect(byCode(r.products, "0100254000")?.line?.key).toBe("garmin|fenix 7");
+    expect(byCode(r.products, "0101328000")).toBeUndefined();
   });
 });
 
 describe("small cases", () => {
-  const item = (title: string, model: string | null, price: number, extra = {}): SampleItem => ({
+  const item = (title: string, extra: Partial<SampleItem> = {}): SampleItem => ({
     title,
-    price,
+    price: 100,
     condition: "used",
     categoryId: "1",
     categoryPath: "Things",
     mpn: null,
-    aspects: model ? { Brand: "Acme", Model: model, ...extra } : {},
+    ...extra,
+    aspects: { Brand: "Acme", ...(extra.aspects ?? {}) },
   });
 
-  test("filler words and short number prefixes never become a model's names", () => {
-    const r = mineSample([
-      ...[1, 2, 3, 4].map(() => item("Acme Zap 4 battery", "Zap 4", 100)),
-      ...[1, 2, 3, 4].map(() => item("Acme battery for Zap 4", "For Zap 4", 100)),
-      ...[1, 2, 3].map(() => item("Acme 48 11 battery Zap 4", "48 11", 100)),
+  test("a product needs three listings, or one with eBay product data and a part number", () => {
+    const few = mineSample([
+      item("Acme Zap 4", { mpn: "ZP-4000" }),
+      item("Acme Zap 4", { mpn: "ZP-4000" }),
     ]);
-    const aliases = r.models.flatMap((m) => m.aliases);
+    expect(few.products).toEqual([]);
+    const known = mineSample([
+      item("Acme Zap 4", {
+        mpn: "ZP-4000",
+        epid: "1",
+        product: { title: "Acme Zap 4 Drill", mpns: ["ZP-4000"], gtins: [] },
+      }),
+    ]);
+    expect(known.products.map((p) => p.key)).toEqual(["code:ZP4000"]);
+  });
+
+  test("listings with no part number, barcode or ePID make no product", () => {
+    const r = mineSample(
+      [1, 2, 3, 4].map(() => item("Acme Zap 4", { aspects: { Model: "Zap 4" } })),
+    );
+    expect(r.products).toEqual([]);
+  });
+
+  test("a Model field typed as a part number isn't one", () => {
+    // "Zap 4" in the MPN field normalizes to ZAP4: a model name, not a part number.
+    const r = mineSample(
+      [1, 2, 3].map(() => item("Acme Zap 4", { mpn: "Zap 4", aspects: { Model: "Zap 4" } })),
+    );
+    expect(r.products).toEqual([]);
+  });
+
+  test("a code shared by three or more part numbers is a family, not one product", () => {
+    const r = mineSample([
+      ...[1, 2, 3].map(() => item("Acme Zap 4 small", { mpn: "ZP-4001", epid: "9" })),
+      ...[1, 2, 3].map(() => item("Acme Zap 4 medium", { mpn: "ZP-4002", epid: "9" })),
+      ...[1, 2, 3].map(() => item("Acme Zap 4 large", { mpn: "ZP-4003", epid: "9" })),
+    ]);
+    expect(r.products.map((p) => p.codes).sort()).toEqual([["ZP4001"], ["ZP4002"], ["ZP4003"]]);
+  });
+
+  test("filler words and part number pieces never become names", () => {
+    const r = mineSample([
+      ...[1, 2, 3, 4].map(() =>
+        item("Acme Zap 4 battery 48-11-1000", { mpn: "48-11-1000", aspects: { Model: "Zap 4" } }),
+      ),
+    ]);
+    const aliases = r.products.flatMap((p) => p.aliases);
     expect(aliases).not.toContain("for");
-    expect(aliases).not.toContain("48 11");
-    expect(aliases).not.toContain("for zap 4");
-  });
-
-  test("a model needs at least three listings", () => {
-    const r = mineSample([
-      item("Acme Zap 3", "Zap 3", 100),
-      item("Acme Zap 3", "Zap 3", 100),
-      item("Acme Zap 4", "Zap 4", 150),
-      item("Acme Zap 4", "Zap 4", 150),
-      item("Acme Zap 4", "Zap 4", 150),
-    ]);
-    expect(r.models.map((x) => x.key)).toEqual(["acme|zap|4"]);
-  });
-
-  test("items without item specifics vote with their titles", () => {
-    const r = mineSample([
-      item("Acme Zap 4", "Zap 4", 150),
-      item("Acme Zap 4", "Zap 4", 150),
-      item("Acme Zap 4", "Zap 4", 150),
-      item("Acme zap4 used", null, 150),
-      item("Something else", null, 150),
-    ]);
-    expect(r.models[0]?.support).toBe(4);
-  });
-
-  test("a word after the model is identity only when the price moves with it", () => {
-    const zaps = (model: string, price: number) =>
-      [1, 2, 3].map(() => item(`Acme ${model}`, model, price));
-    const pro = mineSample([...zaps("Zap 4", 150), ...zaps("Zap 4 Pro", 300)]);
-    expect(pro.models.map((x) => x.key).sort()).toEqual(["acme|zap|4", "acme|zap|4 pro"]);
-    const watch = mineSample([...zaps("Zap 4", 150), ...zaps("Zap 4 Watch", 155)]);
-    expect(watch.models.map((x) => x.key)).toEqual(["acme|zap|4"]);
-  });
-
-  test("...and only when titles put it right after the model, not anywhere", () => {
-    const plain = [1, 2, 3, 4].map(() => item("Acme Zap 4 64gb", "Zap 4", 150));
-    const gold = [
-      item("Acme Zap 4 Gold", "Zap 4 Gold", 300),
-      item("Acme Gold Zap 4", "Zap 4 Gold", 300),
-      item("Acme Zap 4 64gb gold", "Zap 4 Gold", 310),
-      item("Acme Zap 4 in gold", "Zap 4 Gold", 305),
-    ];
-    const r = mineSample([...plain, ...gold]);
-    expect(r.models.map((x) => x.key)).toEqual(["acme|zap|4"]);
-    // It still predicts the price, so it becomes a variant of the Zap 4 (here, through the
-    // price clusters).
-    expect(axesOf(r.models[0])).toEqual({ configuration: ["gold"] });
-  });
-
-  test("colors never make axes", () => {
-    const zaps = [
-      ...[1, 2, 3].map(() => item("Acme Zap 4", "Zap 4", 100, { Color: "Black" })),
-      ...[1, 2, 3].map(() => item("Acme Zap 4", "Zap 4", 140, { Color: "Red" })),
-    ];
-    expect(axesOf(mineSample(zaps).models[0])).toEqual({});
-  });
-
-  test("for-parts listings don't shape prices", () => {
-    const r = mineSample([
-      ...[1, 2, 3].map(() => item("Acme Zap 4 body", "Zap 4", 100)),
-      ...[1, 2, 3].map(() => item("Acme Zap 4 kit", "Zap 4", 140)),
-      ...[1, 2, 3].map(() => ({
-        ...item("Acme Zap 4 parts", "Zap 4", 10),
-        condition: "for_parts",
-      })),
-    ]);
-    expect(axesOf(r.models[0])).toEqual({ configuration: ["body", "kit"] });
-  });
-});
-
-describe("price clusters", () => {
-  test("two clear groups split between them", () => {
-    const s = bestSplit([100, 105, 98, 102, 150, 148, 155, 152]);
-    expect(s?.threshold).toBeGreaterThanOrEqual(105);
-    expect(s?.threshold).toBeLessThan(148);
-    expect(s?.ratio).toBeGreaterThan(1.4);
-  });
-  test("one group: no split worth having", () => {
-    const s = bestSplit([100, 102, 104, 106, 108, 110]);
-    expect(s === null || s.betweenShare < 0.75 || s.ratio < 1.2).toBe(true);
+    expect(aliases.some((a) => /\b(48|11|1000)\b/.test(a))).toBe(false);
   });
 });

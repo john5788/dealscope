@@ -13,7 +13,7 @@
 import { removeOrphanListings } from "../db/repo/listings.ts";
 import {
   expiredScratchSearches,
-  provisionalWantModels,
+  provisionalWantedProducts,
   scheduledSearches,
   scheduledWants,
 } from "../db/repo/schedule.ts";
@@ -203,8 +203,8 @@ export function createScheduler(
     }
     let lookupsRequested = 0;
     if (env.lookups) {
-      for (const m of provisionalWantModels(env.db)) {
-        if (env.lookups.request(`${m.brand} ${m.family} ${m.model}`)) lookupsRequested++;
+      for (const name of provisionalWantedProducts(env.db)) {
+        if (env.lookups.request(name)) lookupsRequested++;
       }
     }
     return { scratchDeleted: expired.length, lookupsRequested };

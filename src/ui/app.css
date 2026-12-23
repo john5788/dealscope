@@ -1049,19 +1049,15 @@ ul.model-list li {
   margin: 0.2rem 0 0 1rem;
   padding-left: 0.8rem;
 }
-dl.axes {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.3rem 1rem;
+details.line-group {
+  margin: 0.3rem 0;
 }
-dl.axes dt {
-  color: var(--muted);
+details.line-group > summary {
+  cursor: pointer;
+  font-weight: 600;
 }
-dl.axes dd {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
+ul.candidates {
+  margin: 0.2rem 0 0.5rem;
 }
 .compare-grid {
   display: grid;

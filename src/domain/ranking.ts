@@ -102,7 +102,6 @@ export interface RankInput {
   scam: readonly string[];
   retail: number | null;
   pricedToGo: string | null;
-  impossible: readonly string[];
 }
 
 /** One contribution to a score, with its points: what the score tooltip lists. */
@@ -398,7 +397,6 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     add(w.nearRetail, `near the retail price (new is ${money(input.retail)})`);
   }
   if (input.pricedToGo) add(w.pricedToGo, input.pricedToGo);
-  warnings.push(...input.impossible);
 
   return {
     value: Math.round(base + adj),

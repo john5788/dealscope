@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Wants (design §7.1, §7.3): a listing's facts seen by one user, the match level for a want, and
-// the queries a want runs.
+// the queries a want runs. A want targets specific products, or a whole product line.
 
 import { type AttributeValue, type ClaimFact, resolveAttribute } from "./claims.ts";
 import type { CatalogModel } from "./classify.ts";
@@ -9,17 +9,18 @@ import { matchesTitle, parseQuery } from "./query-syntax.ts";
 import { normalizeText } from "./text.ts";
 
 export type MatchLevel = "match" | "likely" | "mismatch";
-export type WantScope = "model" | "series" | "family";
 
 export interface WantSpec {
-  /** Null for a temporary want, which matches on its text filter alone. */
-  modelId: number | null;
-  scope: WantScope;
-  /** Axis → value, e.g. {"case size": "51mm", "lens": "sapphire"}. */
-  constraints: Record<string, string>;
+  /** The products it wants. Empty for a line want, or a temporary want. */
+  productIds: readonly number[];
+  /** A whole product line ("any Fenix 8"), by key; or null. */
+  line: string | null;
   /** Search-operator text; on a temporary want every plain word is required too. */
   textFilter: string | null;
 }
+
+/** A temporary want: no products and no line, so it matches on its text filter alone. */
+export const isTemporary = (w: WantSpec) => w.productIds.length === 0 && w.line === null;
 
 /** Everything shared about one listing that matching needs. */
 export interface ListingFacts {
@@ -28,8 +29,8 @@ export interface ListingFacts {
   /** The rules' classification; null if it hasn't been classified. */
   classification: {
     modelId: number | null;
-    family: string | null;
-    axes: Record<string, string>;
+    candidates: readonly number[];
+    line: string | null;
     flags: readonly string[];
   } | null;
   /** Every claim on the listing, from everyone. */
@@ -42,10 +43,12 @@ export interface ListingFacts {
 export interface ListingView {
   listingId: number;
   title: string;
+  /** The product, when it's clear in this view. */
   modelId: number | null;
-  family: string | null;
-  axes: Record<string, string>;
-  /** "model" or axis names that are disputed in this view. */
+  /** "One of these", when the product isn't clear. */
+  candidates: number[];
+  line: string | null;
+  /** "model" when the product is disputed in this view. */
   disputed: string[];
   flags: string[];
   signals: string[];
@@ -53,55 +56,46 @@ export interface ListingView {
 }
 
 /**
- * @param modelStatus a live model's status, or null when it isn't in the catalog. Pass a resolver
- *   that follows merges, so a claim naming a merged-away model lands on the model it became.
+ * @param modelStatus a live product's status, or null when it isn't in the catalog.
+ * @param resolveModel follows merges, so a claim naming a merged-away product lands on the one it
+ *   became.
+ * @param lineOf a live product's line key.
  */
 export function viewFor(
   f: ListingFacts,
   userId: number,
   modelStatus: (id: number) => "provisional" | "established" | null,
   resolveModel: (id: number) => number | null = (id) => id,
+  lineOf: (id: number) => string | null = () => null,
 ): ListingView {
   const c = f.classification;
-  const byAttr = new Map<string, ClaimFact[]>();
-  for (const cl of f.claims) byAttr.set(cl.attr, [...(byAttr.get(cl.attr) ?? []), cl]);
-
-  const attributes: Record<string, AttributeValue> = {};
+  const claims = f.claims.filter((cl) => cl.attr === "model");
   const rulesModel = c?.modelId ?? null;
   const modelAttr = resolveAttribute({
-    claims: byAttr.get("model") ?? [],
+    claims,
     rules: rulesModel === null ? null : String(rulesModel),
     userId,
   });
-  attributes.model = modelAttr;
-  // "none": someone said it's the wrong product, so no catalog model at all.
+  // "none": someone said it's the wrong product, so no catalog product at all.
   const wrongProduct = modelAttr.value === "none";
   const claimed = modelAttr.value === null || wrongProduct ? null : Number(modelAttr.value);
   const modelId = claimed !== null && Number.isInteger(claimed) ? resolveModel(claimed) : null;
+  // The rules' candidates count only while nothing decided the product.
+  const undecided = modelId === null && !wrongProduct;
+  const candidates = undecided
+    ? [
+        ...new Set(
+          (c?.candidates ?? [])
+            .map((id) => resolveModel(id))
+            .filter((id): id is number => id !== null),
+        ),
+      ]
+    : [];
 
-  const axes: Record<string, string> = {};
-  const disputed: string[] = modelAttr.disputed ? ["model"] : [];
-  const axisNames = new Set([...Object.keys(c?.axes ?? {}), ...byAttr.keys()]);
-  axisNames.delete("model");
-  for (const axis of [...axisNames].sort()) {
-    const a = resolveAttribute({
-      claims: byAttr.get(axis) ?? [],
-      rules: c?.axes[axis] ?? null,
-      userId,
-    });
-    attributes[axis] = a;
-    if (a.value !== null) axes[axis] = a.value;
-    if (a.disputed) disputed.push(axis);
-  }
-
-  // The rules' doubts about their own model don't apply once a claim has decided it.
   const flags = new Set<string>(
-    (c?.flags ?? []).filter(
-      (fl) =>
-        modelAttr.from === "rules" ||
-        !(fl === "uncertain" || fl === "ambiguous" || fl === "mpn_conflict"),
-    ),
+    (c?.flags ?? []).filter((fl) => modelAttr.from === "rules" || fl !== "ambiguous"),
   );
+  if (candidates.length === 0) flags.delete("ambiguous");
   flags.delete("provisional");
   if (wrongProduct) flags.add("wrong_product");
   if (modelId !== null && modelStatus(modelId) === "provisional") flags.add("provisional");
@@ -110,28 +104,22 @@ export function viewFor(
     listingId: f.listingId,
     title: f.title,
     modelId,
-    family: c?.family ?? null,
-    axes,
-    disputed,
+    candidates,
+    line: (modelId !== null ? lineOf(modelId) : null) ?? c?.line ?? null,
+    disputed: modelAttr.disputed ? ["model"] : [],
     flags: [...flags].sort(),
     signals: [...new Set(f.signals)].sort(),
-    attributes,
+    attributes: { model: modelAttr },
   };
 }
 
-/** The live models a want covers. Empty for a temporary want. */
+/** The live products a want covers: its products, plus every product in its line. */
 export function scopeModels(want: WantSpec, models: readonly CatalogModel[]): Set<number> {
-  const base = models.find((m) => m.id === want.modelId);
-  if (!base) return new Set();
-  const inScope = (m: CatalogModel) => {
-    if (want.scope === "model") return m.id === base.id;
-    if (m.brand !== base.brand || m.family !== base.family) return false;
-    return want.scope === "family" || m.series === base.series;
-  };
-  return new Set(models.filter(inScope).map((m) => m.id));
+  const live = new Set(models.map((m) => m.id));
+  const out = new Set(want.productIds.filter((id) => live.has(id)));
+  if (want.line) for (const m of models) if (m.line?.key === want.line) out.add(m.id);
+  return out;
 }
-
-const norm = (v: string) => titleTokens(v).join(" ");
 
 function textFilterPasses(filter: string, title: string, everyWord: boolean): boolean {
   let q: ReturnType<typeof parseQuery>;
@@ -159,7 +147,7 @@ export function matchLevel(
   view: ListingView,
   scope: ReadonlySet<number>,
 ): { level: MatchLevel; reasons: string[] } {
-  if (want.modelId === null) {
+  if (isTemporary(want)) {
     return want.textFilter && textFilterPasses(want.textFilter, view.title, true)
       ? { level: "likely", reasons: ["matched on text only"] }
       : { level: "mismatch", reasons: ["the text doesn't match"] };
@@ -168,66 +156,85 @@ export function matchLevel(
   if (view.flags.includes("wrong_product"))
     return { level: "mismatch", reasons: ["said to be the wrong product"] };
   if (view.modelId !== null && !scope.has(view.modelId))
-    return { level: "mismatch", reasons: ["a different model"] };
+    return { level: "mismatch", reasons: ["a different product"] };
+  const wanted = view.candidates.filter((id) => scope.has(id));
+  if (view.modelId === null && view.candidates.length > 0 && wanted.length === 0)
+    return { level: "mismatch", reasons: ["a different product"] };
   if (want.textFilter && !textFilterPasses(want.textFilter, view.title, false))
     return { level: "mismatch", reasons: ["the text filter excludes it"] };
 
-  const conflicts: string[] = [];
   const doubts: string[] = [];
-  for (const [axis, wanted] of Object.entries(want.constraints)) {
-    const have = view.axes[axis];
-    if (view.disputed.includes(axis)) doubts.push(`${axis} disputed`);
-    else if (have === undefined) doubts.push(`${axis} unknown`);
-    else if (norm(have) !== norm(wanted)) conflicts.push(`${axis} is ${have}, not ${wanted}`);
+  if (view.modelId === null) {
+    if (view.disputed.includes("model")) doubts.push("which product it is is disputed");
+    else if (view.candidates.length === 0) doubts.push("the product isn't known");
+    // A line want takes any product in the line, so "one of these" in it is still a match.
+    else if (wanted.length < view.candidates.length || want.line === null)
+      doubts.push(`could be one of ${view.candidates.length} products`);
   }
-  if (conflicts.length) return { level: "mismatch", reasons: conflicts };
-
-  if (view.modelId === null)
-    doubts.unshift(view.disputed.includes("model") ? "model disputed" : "model unknown");
-  if (view.flags.includes("uncertain")) doubts.push("the model is uncertain");
-  if (view.flags.includes("ambiguous")) doubts.push("the title names two models");
-  if (view.flags.includes("provisional")) doubts.push("the model is provisional");
+  if (view.flags.includes("provisional")) doubts.push("the product is still being learned");
   if (view.signals.includes("for_parts")) doubts.push("for parts");
   return doubts.length ? { level: "likely", reasons: doubts } : { level: "match", reasons: [] };
 }
 
 const MAX_QUERIES = 5;
 
-/** The name as sellers write it: the display name without the brand, lowercased. */
-export function sellerName(m: CatalogModel): string {
-  const shown = m.displayName.trim();
-  const words = shown.split(/\s+/);
-  const brandWords = m.brand.split(" ").length;
-  const brandPart = norm(words.slice(0, brandWords).join(" "));
-  const rest = brandPart === m.brand ? words.slice(brandWords) : words;
-  return rest.join(" ").toLowerCase() || `${m.family} ${m.model}`.trim();
+/** A line's name without its brand ("m18", "fenix 8"): what sellers search for. */
+export function lineQuery(name: string, brand: string): string {
+  const b = new Set(brand.split(" "));
+  const words = name.trim().split(/\s+/);
+  const rest = words.filter((w, i) => i > 0 || !titleTokens(w).every((t) => b.has(t)));
+  return rest.join(" ").toLowerCase();
 }
 
 /**
- * The queries a want runs (design §7.3): the model's name, the name with each constraint value,
- * and the name without spaces. At most five, to stay polite.
+ * A product's search: its line and what sets it apart ("m18 high output xc6.0"), or its name
+ * without the brand, kept short. Marketplaces search on words, not part numbers.
+ */
+export function sellerName(m: CatalogModel): string {
+  const line = m.line ? lineQuery(m.line.name, m.brand) : "";
+  const extra = m.aliases[0] ?? "";
+  if (line && extra) {
+    const lineWords = new Set(line.split(" "));
+    const add = extra.split(" ").filter((w) => !lineWords.has(w));
+    return [line, ...add].join(" ");
+  }
+  if (line) return line;
+  const b = new Set(m.brand.split(" "));
+  return m.displayName
+    .split(/\s+/)
+    .filter((w) => !titleTokens(w).every((t) => b.has(t)))
+    .slice(0, 5)
+    .join(" ")
+    .toLowerCase();
+}
+
+/**
+ * The queries a want runs (design §7.3): each wanted product's search, or the line's name, plus
+ * the first one with its line written without spaces ("fenix8 47mm amoled"), as many sellers do.
+ * At most five, to stay polite.
  */
 export function generateQueries(want: WantSpec, models: readonly CatalogModel[]): string[] {
-  if (want.modelId === null) return want.textFilter ? [want.textFilter.trim()] : [];
-  const m = models.find((x) => x.id === want.modelId);
-  if (!m) return [];
-  const base =
-    want.scope === "model"
-      ? sellerName(m)
-      : want.scope === "series"
-        ? `${m.family} ${m.series ?? ""}`.trim()
-        : m.family;
-  const out = [base];
-  if (want.scope !== "family") {
-    for (const value of Object.values(want.constraints)) out.push(`${base} ${value}`);
+  if (isTemporary(want)) return want.textFilter ? [want.textFilter.trim()] : [];
+  const out: { q: string; line: string | null }[] = [];
+  if (want.line) {
+    const m = models.find((x) => x.line?.key === want.line);
+    if (m?.line) {
+      const q = lineQuery(m.line.name, m.brand);
+      out.push({ q, line: q });
+    }
   }
-  if (base.includes(" ")) out.push(base.replaceAll(" ", ""));
-  const unique = [...new Set(out)];
-  if (unique.length <= MAX_QUERIES) return unique;
-  // Keep the spacing variant; drop the later constraint queries.
-  const compact = base.includes(" ") ? [base.replaceAll(" ", "")] : [];
-  return [
-    ...unique.filter((q) => !compact.includes(q)).slice(0, MAX_QUERIES - compact.length),
-    ...compact,
-  ];
+  for (const id of want.productIds) {
+    const m = models.find((x) => x.id === id);
+    if (m) out.push({ q: sellerName(m), line: m.line ? lineQuery(m.line.name, m.brand) : null });
+  }
+  const first = out[0];
+  let compact: string | null = null;
+  if (first?.line?.includes(" ") && first.q.startsWith(first.line))
+    compact = first.line.replaceAll(" ", "") + first.q.slice(first.line.length);
+  else if (first && !first.line && first.q.includes(" ")) compact = first.q.replaceAll(" ", "");
+  const unique = [...new Set(out.map((x) => x.q).filter(Boolean))].slice(
+    0,
+    compact ? MAX_QUERIES - 1 : MAX_QUERIES,
+  );
+  return compact && !unique.includes(compact) ? [...unique, compact] : unique;
 }

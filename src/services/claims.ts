@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Claims about a listing's model and axes (design §7.4), from people, their assistants and the owner.
+// Claims about which product a listing is (design §7.4), from people, their assistants and the owner.
 import type { Database } from "bun:sqlite";
-import { getModelByKey, loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
+import { getModelByKey, resolveModelId } from "../db/repo/catalog.ts";
 import {
   activeClaimOf,
   type ClaimRow,
@@ -12,7 +12,6 @@ import {
 } from "../db/repo/claims.ts";
 import { getUser } from "../db/repo/users.ts";
 import { titleTokens } from "../domain/normalize.ts";
-import { viewsFor } from "./listing-facts.ts";
 import { noteWantMatches } from "./wants.ts";
 
 /** A claim the caller can fix; the message says how. */
@@ -20,50 +19,33 @@ export class ClaimError extends Error {}
 
 export interface ClaimInput {
   listingId: number;
-  /** "model", or an axis of the listing's model. */
+  /** "model": which product it is. */
   attr: string;
-  /** For "model": a model id or canonical key. For an axis: one of its known values. */
+  /** A product id or canonical key, or "none" for no catalog product at all. */
   value: string;
   evidence?: string | null;
   confidence?: number;
   by: "user" | "agent";
 }
 
-/** Check and normalize a claim's value against the catalog and the listing's model (as you see it). */
-function checkValue(db: Database, userId: number, c: ClaimInput): { attr: string; value: string } {
-  const catalog = loadCatalog(db);
-  if (c.attr === "model") {
-    // "none": not any catalog model ("wrong product" feedback, design §7.5).
-    if (c.value.trim().toLowerCase() === "none") return { attr: "model", value: "none" };
-    const byId = /^\d+$/.test(c.value) ? resolveModelId(db, Number(c.value)) : null;
-    const byKey = byId === null ? getModelByKey(db, c.value.trim().toLowerCase()) : null;
-    const id = byId ?? (byKey ? resolveModelId(db, byKey.id) : null);
-    if (id === null) {
-      throw new ClaimError(
-        "Unknown model. Find it with the catalog search, or ask for a catalog lookup.",
-      );
-    }
-    return { attr: "model", value: String(id) };
-  }
-  const view = viewsFor(db, userId, [c.listingId], catalog).get(c.listingId);
-  if (!view) throw new ClaimError("No such listing.");
-  if (view.modelId === null) {
-    throw new ClaimError("The listing's model is unknown. Claim the model first, then its axes.");
-  }
-  const model = catalog.models.find((m) => m.id === view.modelId);
-  const attr = titleTokens(c.attr).join(" ");
-  const known = (model?.axes ?? []).filter((a) => a.axis === attr).map((a) => a.value);
-  if (known.length === 0) {
-    const axes = [...new Set((model?.axes ?? []).map((a) => a.axis))];
+/**
+ * Check and normalize a claim's value against the catalog. Claims say which product a listing is
+ * (attr "model"); variants are gone with specific products, so nothing else can be claimed.
+ */
+function checkValue(c: ClaimInput, db: Database): { attr: string; value: string } {
+  if (c.attr !== "model")
+    throw new ClaimError('Only which product a listing is can be claimed: use attr "model".');
+  // "none": not any catalog product ("wrong product" feedback, design §7.5).
+  if (c.value.trim().toLowerCase() === "none") return { attr: "model", value: "none" };
+  const byId = /^\d+$/.test(c.value) ? resolveModelId(db, Number(c.value)) : null;
+  const byKey = byId === null ? getModelByKey(db, c.value.trim()) : null;
+  const id = byId ?? (byKey ? resolveModelId(db, byKey.id) : null);
+  if (id === null) {
     throw new ClaimError(
-      `${model?.displayName ?? "This model"} has no "${c.attr}" axis. Known: ${axes.join(", ") || "none"}.`,
+      "Unknown product. Find it with the catalog search, or ask for a catalog lookup.",
     );
   }
-  const value = titleTokens(c.value).join(" ");
-  if (!known.includes(value)) {
-    throw new ClaimError(`"${c.value}" isn't a known ${attr}. Known: ${known.join(", ")}.`);
-  }
-  return { attr, value };
+  return { attr: "model", value: String(id) };
 }
 
 /** Add your claim (or your assistant's, for you). Your earlier claim on the same attribute is withdrawn. */
@@ -73,7 +55,7 @@ export function addClaim(db: Database, userId: number, c: ClaimInput, at: string
       'An assistant\'s claims need evidence, e.g. "case back photo shows 51mm".',
     );
   }
-  const { attr, value } = checkValue(db, userId, c);
+  const { attr, value } = checkValue(c, db);
   return db.transaction(() => {
     const id = insertClaim(
       db,
@@ -112,7 +94,7 @@ export function resolveAttribute(
 ): number {
   if (getUser(db, userId)?.role !== "owner")
     throw new ClaimError("Only the owner can resolve a dispute.");
-  const { attr, value } = checkValue(db, userId, { ...c, by: "user" });
+  const { attr, value } = checkValue({ ...c, by: "user" }, db);
   return db.transaction(() => {
     const id = insertClaim(
       db,
