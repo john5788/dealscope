@@ -395,29 +395,60 @@ describe("wrong product for a search", () => {
 });
 
 describe("adding a listing's product to the catalog", () => {
-  test("a lookup first; when it learns nothing, add it by hand, and the listing is claimed as it", async () => {
+  const openRow = async (title: string) => {
+    must(rowFor(title)?.querySelector<HTMLElement>("td.muted")).click();
+    const drawer = must(document.querySelector<HTMLElement>(".drawer"));
+    await until(() => !drawer.hidden && text(drawer.querySelector("h2")) === title);
+    return drawer;
+  };
+
+  test("looked up straight away; recognised afterwards, nothing more to ask", async () => {
+    const { w } = await boot((w) => {
+      w.facebook.script = [
+        page(
+          item("x", 500, "Garmin Fenix 8 47mm AMOLED, like new"),
+          item("y1", 520, "Garmin Fenix 8 51mm"),
+          item("y2", 530, "Garmin Fenix 8 sapphire"),
+          item("y3", 540, "Garmin Fenix 8 solar"),
+          item("y4", 550, "Garmin Fenix 8 47mm"),
+        ),
+      ];
+    });
+    await searchFor("garmin fenix 8");
+    const drawer = await openRow("Garmin Fenix 8 47mm AMOLED, like new");
+    must(await until(() => button(drawer, "Add this product to the catalog…"))).click();
+    // No questions first; five titles name it, so the lookup learns it and recognises this one.
+    await until(() =>
+      text(document.querySelector(".toasts")).includes("Dealscope now recognises this as"),
+    );
+    expect(document.querySelector(".modal")).toBeNull();
+    const listingId = must(
+      w.db
+        .query<{ id: number }, [string]>("SELECT id FROM listings WHERE title = ?")
+        .get("Garmin Fenix 8 47mm AMOLED, like new"),
+    ).id;
+    const view = await w.call<{ classification: { modelName: string | null } }>(
+      "get_listing",
+      w.owner,
+      { listingId },
+    );
+    expect(view.classification.modelName).toBe("Garmin Fenix 8");
+  });
+
+  test("when it can't learn the product, it asks; a new product is added and claimed", async () => {
     const { w } = await boot((w) => {
       w.facebook.script = [page(item("x", 500, "Garmin Fenix 8 47mm AMOLED, like new"))];
     });
     await searchFor("garmin fenix 8");
-    must(
-      rowFor("Garmin Fenix 8 47mm AMOLED, like new")?.querySelector<HTMLElement>("td.muted"),
-    ).click();
-    const drawer = must(document.querySelector<HTMLElement>(".drawer"));
-    const add = await until(() => button(drawer, "Add this product to the catalog…"));
-    add.click();
+    const drawer = await openRow("Garmin Fenix 8 47mm AMOLED, like new");
+    must(await until(() => button(drawer, "Add this product to the catalog…"))).click();
     const form = await until(() => document.querySelector<HTMLFormElement>(".modal"));
+    expect(text(form)).toContain("Which product is this?");
+    expect(text(form)).toContain("needs at least 5 that use the name");
+    expect(must(form.querySelector<HTMLSelectElement>("select[name=choice]")).value).toBe("new");
     expect(must(form.querySelector<HTMLInputElement>("input[name=brand]")).value).toBe("Garmin");
     expect(must(form.querySelector<HTMLInputElement>("input[name=name]")).value).toBe("Fenix 8");
     form.requestSubmit();
-    // No eBay here, and one listing uses the name: the lookup learns nothing, so it's offered by hand.
-    const byHand = await until(() =>
-      [...document.querySelectorAll<HTMLButtonElement>(".modal button")].find(
-        (b) => text(b) === "Add by hand",
-      ),
-    );
-    expect(text(document.querySelector(".modal"))).toContain("1 do");
-    byHand.click();
     await until(
       () =>
         text(drawer).includes("Garmin Fenix 8") &&

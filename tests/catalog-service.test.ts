@@ -197,6 +197,11 @@ describe("lookups", () => {
       displayName: "Garmin Fenix 9 Pro 2",
     });
     expect(modelKey(db, ids[0] as number)).toBe("garmin|fenix|9 pro 2");
+    expect(r.models.map((m) => m.displayName)).toEqual(["Garmin Fenix 9 Pro 2"]);
+    // Looking it up again creates nothing, but still says which products the sample named.
+    const again = await lookupCatalog({ db, ebay: null, now: () => new Date(T2) }, "fenix 9 pro 2");
+    expect(again.created).toEqual([]);
+    expect(again.models.map((m) => m.displayName)).toEqual(["Garmin Fenix 9 Pro 2"]);
   });
 
   test("nothing is created from a phrase the evidence doesn't support", async () => {

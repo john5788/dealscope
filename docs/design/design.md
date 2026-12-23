@@ -679,11 +679,11 @@ There are **no hand-curated product lists**. The catalog is learned from eBay's 
 - **What it starts as:** provisional, with its name as its only alias and no axes.
 - **No sample is recorded,** so background lookups for it aren't held off.
 - **Corrections:** like a lookup, it's logged as activity and not undoable. The owner rejects or merges a wrong one, and a rejected model can't be added again.
-- **The listing button:**
-  1. It runs a lookup first.
-  2. It checks with `find_model`, an exact brand-and-name match unlike `search_catalog`'s fuzzy one, whether the lookup learned the product.
-  3. Only then does it offer adding by hand.
-  4. Either way, it claims the listing as the model.
+- **The listing button** ("Add this product to the catalog", on a listing Dealscope doesn't recognise):
+  1. It looks the product up straight away, from the listing's own title. It asks nothing first.
+  2. The lookup re-checks every listing. If Dealscope now recognises this one, it says so and that's all.
+  3. Only if it still doesn't, it asks "Which product is this?", offering the products the lookup found (`request_catalog_lookup` returns every product its sample named, new or already known) and "A new product…" with the brand and name filled in from the title.
+  4. The answer is a claim on the listing; a new product is added by hand first. `find_model` (exact, by brand and name) is for assistants.
 
 **Without eBay keys,** mining falls back to title phrases alone: a looked-up phrase becomes a provisional model (no axes, no MPNs) when at least 5 marketplace titles use it. That's noticeably weaker, and the README says so up front.
 

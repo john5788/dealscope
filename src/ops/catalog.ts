@@ -77,6 +77,8 @@ export const requestLookup = op({
     created: z.array(z.string()),
     established: z.array(z.string()),
     reclassified: z.number(),
+    /** Every product the sample named, new or already known, most listings first. */
+    models: z.array(z.object({ id: z.number(), displayName: z.string() })),
   }),
   rest: { method: "POST", path: "/api/catalog/lookup" },
   mcp: { tool: "catalog", action: "lookup" },
@@ -101,6 +103,7 @@ export const requestLookup = op({
       created: r.created.map(String),
       established: r.established.map(String),
       reclassified: r.reclassified,
+      models: r.models,
     };
   },
 });

@@ -185,9 +185,12 @@ export function productGuess(title: string): { brand: string; name: string } {
 }
 
 /**
- * "Add this product to the catalog": a lookup first (eBay when it's set up, else marketplace
- * titles), so the model comes with its variants and the names sellers use. Only when that learns
- * nothing is it offered by hand. Then this listing is claimed as the model.
+ * "Add this product to the catalog", for a listing Dealscope doesn't recognise:
+ *   1. Look the product up right away, from the listing's own title (eBay when it's set up,
+ *      else marketplace titles). No questions first.
+ *   2. The lookup re-checks every listing. If Dealscope now recognises this one, that's it.
+ *   3. Only if it still doesn't, ask which product it is, offering what the lookup found, or a
+ *      new product added by hand. The answer is recorded as a claim on this listing.
  */
 function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
   return h(
@@ -198,69 +201,86 @@ function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
       onclick: async (e: Event) => {
         const btn = e.currentTarget as HTMLButtonElement;
         const guess = productGuess(v.listing.title);
+        const phrase = `${guess.brand} ${guess.name}`.trim() || v.listing.title;
+        const label = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "Looking it up…";
+        const working = toast(`Looking up “${phrase}”. This can take up to a minute.`, {
+          ms: 600_000,
+        });
+        const looked = await ctx.run(ctx.call("request_catalog_lookup", { phrase }));
+        const now = looked && (await ctx.run(ctx.call("get_listing", { listingId: v.listing.id })));
+        working.remove();
+        btn.disabled = false;
+        btn.textContent = label;
+        if (!looked || !now) return;
+
+        if (now.classification.modelId !== null) {
+          toast(`Dealscope now recognises this as ${now.classification.modelName}.`);
+          ctx.changed();
+          return;
+        }
+
+        const where = looked.method === "ebay" ? "on eBay" : "in the listings it has seen";
+        const found = looked.models.slice(0, 6);
         const f = await ask({
-          title: "Add this product to the catalog",
-          message:
-            "Dealscope looks it up to learn its variants (size, edition) and the names sellers use. If it can't, you can add it by hand.",
+          title: "Which product is this?",
+          message: found.length
+            ? `Dealscope looked up “${phrase}” ${where} and learned ${found.length === 1 ? "a product" : "these products"}, but this listing's title doesn't name ${found.length === 1 ? "it" : "any of them"} the way sellers usually do. Pick the one it is, or add it as a new product.`
+            : `Dealscope looked up “${phrase}” ${where} but couldn't learn a product from it${looked.method === "titles" ? " (it learns from listing titles until eBay is set up, and needs at least 5 that use the name)" : ""}. You can add it as a new product.`,
           fields: [
-            { name: "brand", label: "Brand", value: guess.brand, required: true },
+            {
+              name: "choice",
+              label: "This listing is",
+              type: "select",
+              value: found[0] ? String(found[0].id) : "new",
+              options: [
+                ...found.map((m) => ({ value: String(m.id), label: m.displayName })),
+                { value: "new", label: "A new product…" },
+              ],
+            },
+            {
+              name: "brand",
+              label: "Brand",
+              value: guess.brand,
+              showIf: { field: "choice", value: "new" },
+            },
             {
               name: "name",
               label: "Product",
               value: guess.name,
-              required: true,
               placeholder: "e.g. Fenix 8",
               hint: "The model as sellers write it, without size, color or condition.",
+              showIf: { field: "choice", value: "new" },
             },
           ],
-          ok: "Look it up",
+          ok: "Save",
         });
-        if (!f || typeof f.brand !== "string" || typeof f.name !== "string") return;
-        const input = { brand: f.brand.trim(), name: f.name.trim() };
-        if (!input.brand || !input.name) return;
-        // A lookup samples eBay (a search plus item details): it takes a while, so say so.
-        const label = btn.textContent;
-        btn.disabled = true;
-        btn.textContent = "Looking it up…";
-        const working = toast(
-          `Looking up “${input.brand} ${input.name}”. This can take up to a minute.`,
-          { ms: 600_000 },
-        );
-        const looked = await ctx.run(
-          ctx.call("request_catalog_lookup", {
-            phrase: `${input.brand} ${input.name}`,
-          }),
-        );
-        working.remove();
-        btn.disabled = false;
-        btn.textContent = label;
-        if (!looked) return;
-        let model: { modelId: number; displayName: string } | null | undefined = await ctx.run(
-          ctx.call("find_model", input),
-        );
-        if (model === undefined) return;
-        if (model === null) {
-          const why =
-            looked.method === "titles"
-              ? `Without eBay, Dealscope learns a product once 5 listings use its name, and ${looked.sampled} do.`
-              : "eBay's listings didn't settle on a model by that name.";
-          if (
-            !(await confirmBox(
-              `${why} Add “${input.brand} ${input.name}” to the catalog by hand? It starts without variants; a lookup with eBay fills them in later.`,
-              "Add by hand",
-            ))
-          )
+        if (!f || typeof f.choice !== "string") return;
+
+        let model: { id: number; displayName: string } | undefined;
+        if (f.choice === "new") {
+          const input = {
+            brand: typeof f.brand === "string" ? f.brand.trim() : "",
+            name: typeof f.name === "string" ? f.name.trim() : "",
+          };
+          if (!input.brand || !input.name) {
+            toast("Give the brand and the product to add it.", { kind: "error" });
             return;
+          }
           const added = await ctx.run(ctx.call("add_model", input));
           if (!added) return;
-          model = added;
+          model = { id: added.modelId, displayName: added.displayName };
+        } else {
+          model = found.find((m) => String(m.id) === f.choice);
         }
+        if (!model) return;
         if (
           await ctx.run(
             ctx.call("add_claim", {
               listingId: v.listing.id,
               attr: "model",
-              value: String(model.modelId),
+              value: String(model.id),
               evidence: null,
             }),
             `This listing is now ${model.displayName}.`,

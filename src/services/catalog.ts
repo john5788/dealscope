@@ -112,6 +112,8 @@ export interface LookupResult extends ApplyResult {
   method: "ebay" | "titles";
   sampled: number;
   reclassified: number;
+  /** Every live product the sample named, new or already known, most listings first. */
+  models: { id: number; displayName: string }[];
 }
 
 /** Mine a phrase now (request_catalog_lookup), then reclassify what the change affects. */
@@ -142,7 +144,15 @@ export async function lookupCatalog(deps: CatalogDeps, phrase: string): Promise<
   const reclassified = applied.changed
     ? deps.db.transaction(() => reclassifyStale(deps.db, at()))()
     : [];
-  return { ...applied, query, method, sampled, reclassified: reclassified.length };
+  const models: LookupResult["models"] = [];
+  for (const m of [...result.models].sort((a, b) => b.support - a.support)) {
+    const row = getModelByKey(deps.db, m.key);
+    const id = row ? resolveModelId(deps.db, row.id) : null;
+    const live = id === null ? null : getModel(deps.db, id);
+    if (live && !models.some((x) => x.id === live.id))
+      models.push({ id: live.id, displayName: live.displayName });
+  }
+  return { ...applied, query, method, sampled, reclassified: reclassified.length, models };
 }
 
 function localTitlesContaining(db: Database, query: string): string[] {
