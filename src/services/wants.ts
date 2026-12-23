@@ -34,7 +34,7 @@ import {
 } from "../domain/matching.ts";
 import { titleTokens } from "../domain/normalize.ts";
 import { parseQuery } from "../domain/query-syntax.ts";
-import type { RankingWeights } from "../domain/ranking.ts";
+import type { RankingWeights, ScorePart } from "../domain/ranking.ts";
 import { wantDue } from "../domain/schedule.ts";
 import { type SearchParams, SearchParamsSchema } from "../domain/source-settings.ts";
 import { viewsFor } from "./listing-facts.ts";
@@ -362,6 +362,8 @@ export interface WantResult extends WantMatch {
   warnings: string[];
   /** The comparable price it was judged against, when there was one. */
   typical: { price: number; label: string } | null;
+  /** How the score was reached, part by part. */
+  parts: ScorePart[];
 }
 
 /** How many listings still up match the want at each level (the sidebar shows these). */
@@ -406,6 +408,7 @@ export function wantResults(
         reasons: s?.reasons ?? m.reasons,
         warnings: s?.warnings ?? [],
         typical: s?.typical ?? null,
+        parts: s?.parts ?? [],
       };
     })
     .sort(

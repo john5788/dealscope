@@ -105,11 +105,21 @@ export interface RankInput {
   impossible: readonly string[];
 }
 
+/** One contribution to a score, with its points: what the score tooltip lists. */
+export interface ScorePart {
+  label: string;
+  points: number;
+  /** Base deal score (0–100) or an adjustment on top of it. */
+  kind: "base" | "adjustment";
+}
+
 export interface Score {
   value: number;
   base: number;
   reasons: string[];
   warnings: string[];
+  /** How the score was reached: every contribution with its points, in order. */
+  parts: ScorePart[];
   /** The comparable price it was judged against, when there was one (shown for auctions). */
   typical?: { price: number; label: string };
 }
@@ -130,21 +140,26 @@ const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n
 export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Score {
   const reasons: string[] = [];
   const warnings: string[] = [];
+  const parts: ScorePart[] = [];
 
   // --- Base deal score.
   let base = 0;
+  const addBase = (n: number, label: string) => {
+    base += n;
+    parts.push({ label, points: n, kind: "base" });
+  };
   if (input.query) {
     const sim = titleSimilarity(input.query, input.title);
-    base += sim * w.relevance;
-    reasons.push(
+    const match =
       sim >= 0.75
         ? "strong title match"
         : sim >= 0.45
           ? "reasonable title match"
-          : "weak title match",
-    );
+          : "weak title match";
+    addBase(sim * w.relevance, `${match} (${Math.round(sim * 100)}% of ${w.relevance})`);
+    reasons.push(match);
   } else {
-    base += w.relevanceWithoutQuery;
+    addBase(w.relevanceWithoutQuery, "no search words to match");
   }
 
   // The price part: computed as for any listing, then for an auction blended with neutral by how
@@ -194,10 +209,16 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       priceReasons.push("no comparables yet");
     }
   }
+  const priceLabel = priceWarnings[0] ?? priceReasons[0] ?? "price";
   if (input.auction) {
     const share = auctionPriceWeight(input.auction.hoursLeft, w.auctionRampHours);
     const left = input.auction.hoursLeft;
-    base += w.priceNeutral + share * (pricePoints - w.priceNeutral);
+    addBase(
+      w.priceNeutral + share * (pricePoints - w.priceNeutral),
+      share === 0
+        ? "price: neutral, an auction's bid doesn't count yet"
+        : `price: ${priceLabel}, counting ${Math.round(share * 100)}% (auction)`,
+    );
     if (share === 0) {
       reasons.push(
         left === null
@@ -214,38 +235,53 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       warnings.push(...priceWarnings);
     }
   } else {
-    base += pricePoints;
+    addBase(pricePoints, `price: ${priceLabel}`);
     reasons.push(...priceReasons);
     warnings.push(...priceWarnings);
   }
 
   const cond = input.condition ?? "";
-  if (cond === "new" || cond === "open_box" || cond === "refurbished") base += w.conditionNew;
-  else if (cond === "used") base += w.conditionUsed;
+  if (cond === "new" || cond === "open_box" || cond === "refurbished")
+    addBase(w.conditionNew, `condition: ${cond.replace("_", " ")}`);
+  else if (cond === "used") addBase(w.conditionUsed, "condition: used");
   if (input.shipping === 0) {
-    base += w.freeShipping;
+    addBase(w.freeShipping, "free shipping");
     reasons.push("free shipping");
   }
+  // A penalty that also caps the base: the part is what it actually took away.
+  const capBy = (penalty: number, cap: number, label: string) => {
+    const before = base;
+    base = Math.min(base + penalty, cap);
+    parts.push({
+      label: `${label} (${penalty}, base at most ${cap})`,
+      points: base - before,
+      kind: "base",
+    });
+  };
   if (input.flags.includes("accessory")) {
-    base = Math.min(base + w.accessoryPenalty, w.accessoryCap);
+    capBy(w.accessoryPenalty, w.accessoryCap, "an accessory");
     reasons.push("an accessory");
   }
   const mismatch = input.query ? modelMismatch(input.query, input.title) : null;
   if (mismatch) {
-    base = Math.min(base + w.modelMismatchPenalty, w.modelMismatchCap);
-    reasons.push(
+    const why =
       mismatch.kind === "name"
         ? `a different product: the title doesn't say “${mismatch.name}”`
-        : "a different model number",
-    );
+        : "a different model number";
+    capBy(w.modelMismatchPenalty, w.modelMismatchCap, why);
+    reasons.push(why);
   }
+  const unclamped = base;
   base = clamp(base, 0, 100);
+  if (base !== unclamped)
+    parts.push({ label: "base kept within 0–100", points: base - unclamped, kind: "base" });
 
   // --- Adjustments.
   let adj = 0;
   const add = (n: number, reason: string) => {
     adj += n;
     reasons.push(reason);
+    parts.push({ label: reason, points: n, kind: "adjustment" });
   };
 
   if (
@@ -302,10 +338,12 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
 
   const friendCount = Object.values(input.friends).reduce((a, n) => a + (n ?? 0), 0);
   if (friendCount > 0) {
-    adj += Math.max(w.friendCap, w.friendEach * friendCount);
+    const n = Math.max(w.friendCap, w.friendEach * friendCount);
+    adj += n;
     const texts = warningTexts(input.friends);
     reasons.push(...texts);
     warnings.push(...texts);
+    parts.push({ label: texts.join("; "), points: n, kind: "adjustment" });
   }
 
   // The assistant's feedback: like yours, at half weight, attributed.
@@ -360,6 +398,7 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     base: Math.round(base),
     reasons,
     warnings,
+    parts,
     ...(typical ? { typical } : {}),
   };
 }

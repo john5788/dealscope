@@ -1109,7 +1109,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 | Saved | +0. Shown first through a filter, not by inflating the score. |
 | Preferences note | No automatic effect. The agent applies it. |
 
-Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since first seen", "$90 under eBay sold median (12 sales)", "below your $600 target", "flagged damaged by 2 people", or "Claude: likely 47mm, not 51mm". The UI shows them on hover; MCP returns them as `reasons`.
+Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since first seen", "$90 under eBay sold median (12 sales)", "below your $600 target", "flagged damaged by 2 people", or "Claude: likely 47mm, not 51mm". The score also lists how it was reached, part by part with its points: the base deal score's parts (title match, price, condition, shipping, penalties with their caps), then the adjustments. The parts always add up to the score. The UI shows that breakdown on hover over the score, and MCP returns the reasons as `reasons` and the breakdown as `scoreParts`.
 
 ## 12. Runs, the scheduler and availability
 

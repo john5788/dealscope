@@ -15,7 +15,7 @@ import { hiddenListings, wrongInSearch } from "../db/repo/searches.ts";
 import { getWant } from "../db/repo/wants.ts";
 import { type Buying, buyingOf } from "../domain/buying.ts";
 import { isGone, priceState, targetMet } from "../domain/derive.ts";
-import type { RankingWeights } from "../domain/ranking.ts";
+import type { RankingWeights, ScorePart } from "../domain/ranking.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { scoreListings } from "./ranking.ts";
 import { searchResults } from "./search-results.ts";
@@ -69,6 +69,8 @@ export interface ResultItem {
   buying: Buying | null;
   /** The comparable price it was judged against: an auction's row says "usually ~$X". */
   typical: { price: number; label: string } | null;
+  /** How the score was reached, part by part: the score's tooltip. */
+  scoreParts: ScorePart[];
   /** In a want's results: match, likely or mismatch. */
   level: string | null;
   modelId: number | null;
@@ -130,6 +132,7 @@ function base(
           reasons: s?.reasons ?? [],
           warnings: s?.warnings ?? [],
           typical: s?.typical ?? null,
+          scoreParts: s?.parts ?? [],
         };
       }),
     };
@@ -161,6 +164,7 @@ function base(
         reasons: l.reasons,
         warnings: l.warnings,
         typical: l.typical,
+        scoreParts: l.parts,
       })),
     };
   }
@@ -184,6 +188,7 @@ function base(
       reasons: w.reasons,
       warnings: w.warnings,
       typical: w.typical,
+      scoreParts: w.parts,
     })),
   };
 }

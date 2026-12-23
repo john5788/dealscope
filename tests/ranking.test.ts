@@ -186,6 +186,44 @@ describe("adjustments", () => {
     );
   });
 
+  test("the parts add up to the score, for every kind of listing", () => {
+    const inputs: Partial<RankInput>[] = [
+      {},
+      { price: 300 },
+      { price: 900, shipping: 0 },
+      { flags: ["accessory"] },
+      { title: "Garmin Instinct 2s", price: 150 },
+      { title: "Garmin Fenix 5", price: 110 },
+      { auction: { hoursLeft: 6 }, price: 200 },
+      { auction: { hoursLeft: 96 }, price: 200 },
+      { mine: { vote: -1, reasons: ["too_expensive", "damaged"] } },
+      { mine: { vote: 1, reasons: [] }, agent: { vote: -1, reasons: ["scam"], note: "x" } },
+      { friends: { damaged: 2 }, wrongHere: true, firstPrice: 700 },
+      { outlier: true, price: 90, query: null },
+      { price: null },
+    ];
+    for (const over of inputs) {
+      const s = rank(base(over));
+      const sum = s.parts.reduce((a, p) => a + p.points, 0);
+      const baseSum = s.parts.filter((p) => p.kind === "base").reduce((a, p) => a + p.points, 0);
+      expect({ over, total: Math.round(sum) }).toEqual({ over, total: s.value });
+      expect({ over, base: Math.round(baseSum) }).toEqual({ over, base: s.base });
+    }
+  });
+
+  test("a part says what it was and what it cost", () => {
+    const s = rank(
+      base({ title: "Garmin Instinct 2s", price: 150, mine: { vote: 1, reasons: [] } }),
+    );
+    expect(s.parts).toContainEqual(
+      expect.objectContaining({
+        kind: "base",
+        label: "a different product: the title doesn't say “fenix” (-65, base at most 35)",
+      }),
+    );
+    expect(s.parts).toContainEqual({ label: "you liked it", points: 10, kind: "adjustment" });
+  });
+
   test("the comparable price is kept, for the auction's note", () => {
     expect(rank(base({ auction: { hoursLeft: 96 } })).typical).toEqual({
       price: 520,

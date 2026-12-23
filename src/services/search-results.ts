@@ -12,7 +12,7 @@ import { listRuns } from "../db/repo/runs.ts";
 import { getSearch, wrongInSearch } from "../db/repo/searches.ts";
 import { isGone, latestRun, priceState, searchListingStates, targetMet } from "../domain/derive.ts";
 import { scoringText } from "../domain/query-syntax.ts";
-import type { RankingWeights } from "../domain/ranking.ts";
+import type { RankingWeights, ScorePart } from "../domain/ranking.ts";
 import { scoreListings } from "./ranking.ts";
 import { SearchNotFoundError } from "./runs.ts";
 
@@ -46,6 +46,8 @@ export interface SearchResultListing {
   warnings: string[];
   /** The comparable price it was judged against, when there was one. */
   typical: { price: number; label: string } | null;
+  /** How the score was reached, part by part. */
+  parts: ScorePart[];
 }
 
 export interface SearchResults {
@@ -117,6 +119,7 @@ export function searchResults(
         reasons: scores.get(s.listingId)?.reasons ?? [],
         warnings: scores.get(s.listingId)?.warnings ?? [],
         typical: scores.get(s.listingId)?.typical ?? null,
+        parts: scores.get(s.listingId)?.parts ?? [],
       };
     }),
   };

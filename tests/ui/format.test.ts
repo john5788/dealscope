@@ -14,6 +14,7 @@ import {
   money,
   nextPriceSort,
   parseMoney,
+  points,
   priceTag,
   type ResultItem,
   refreshSummary,
@@ -49,6 +50,7 @@ export function row(over: Partial<ResultItem> = {}): ResultItem {
     wrongProduct: false,
     buying: null,
     typical: null,
+    scoreParts: [],
     level: null,
     modelId: null,
     model: null,
@@ -176,6 +178,35 @@ describe("search view helpers", () => {
       ),
     ).toEqual([4, 1, 3]);
     expect(localFilter(rows, { text: "", droppedThisRun: false })).toHaveLength(4);
+  });
+
+  test("the score's tooltip lists every part with its points", () => {
+    const s = scoreParts(
+      row({
+        score: 59,
+        baseScore: 49,
+        warnings: ["no price"],
+        scoreParts: [
+          { label: "strong title match (100% of 20)", points: 20, kind: "base" },
+          { label: "price: neutral, an auction's bid doesn't count yet", points: 25, kind: "base" },
+          { label: "condition: used", points: 4, kind: "base" },
+          { label: "you liked it", points: 10, kind: "adjustment" },
+        ],
+      }),
+    );
+    expect(s.title.split("\n")).toEqual([
+      "Base deal score: 49 of 100",
+      "  +20  strong title match (100% of 20)",
+      "  +25  price: neutral, an auction's bid doesn't count yet",
+      "  +4  condition: used",
+      "Adjustments: +10",
+      "  +10  you liked it",
+      "Score: 59",
+      "",
+      "⚠ no price",
+    ]);
+    expect(points(12.64)).toBe("+12.6");
+    expect(points(-40)).toBe("−40");
   });
 
   test("an auction's badge says what the model usually goes for, when known", () => {

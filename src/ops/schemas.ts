@@ -135,6 +135,9 @@ export const ResultItemOut = z.object({
     })
     .nullable(),
   typical: z.object({ price: z.number(), label: z.string() }).nullable(),
+  scoreParts: z.array(
+    z.object({ label: z.string(), points: z.number(), kind: z.enum(["base", "adjustment"]) }),
+  ),
   level: z.string().nullable(),
   modelId: z.number().nullable(),
   model: z.string().nullable(),

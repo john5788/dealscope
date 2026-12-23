@@ -192,10 +192,38 @@ export function priceTag(i: ResultItem): { text: string; kind: "drop" | "rise" }
 }
 
 /** The score, and "was N" when your own adjustments moved it (design §13). */
+/** Points as the tooltip shows them: signed, one decimal only when there is one. */
+export function points(n: number): string {
+  const r = Math.round(n * 10) / 10;
+  return `${r < 0 ? "−" : "+"}${Math.abs(r)}`;
+}
+
+/**
+ * The score, the base it started from, and its tooltip: how the score was reached, every part
+ * with its points (the base deal score out of 100, then the adjustments), then any warnings.
+ */
 export function scoreParts(i: ResultItem): { score: number; was: number | null; title: string } {
   const score = Math.round(i.score);
   const base = Math.round(i.baseScore);
-  const lines = [...i.reasons, ...i.warnings.map((w) => `⚠ ${w}`)];
+  const warnings = i.warnings.map((w) => `⚠ ${w}`);
+  const parts = i.scoreParts ?? [];
+  if (parts.length === 0) {
+    return {
+      score,
+      was: base !== score ? base : null,
+      title: [...i.reasons, ...warnings].join("\n"),
+    };
+  }
+  const line = (p: { label: string; points: number }) => `  ${points(p.points)}  ${p.label}`;
+  const baseParts = parts.filter((p) => p.kind === "base");
+  const adjustments = parts.filter((p) => p.kind === "adjustment");
+  const lines = [`Base deal score: ${base} of 100`, ...baseParts.map(line)];
+  if (adjustments.length) {
+    const sum = adjustments.reduce((a, p) => a + p.points, 0);
+    lines.push(`Adjustments: ${points(sum)}`, ...adjustments.map(line));
+  }
+  lines.push(`Score: ${score}`);
+  if (warnings.length) lines.push("", ...warnings);
   return { score, was: base !== score ? base : null, title: lines.join("\n") };
 }
 
