@@ -9,6 +9,7 @@ import {
   aliasesOf,
   bumpCatalogVersion,
   getModel,
+  getModelByKey,
   insertModel,
   listModels,
   recordSample,
@@ -21,6 +22,7 @@ import { findPhrase, titleTokens } from "../domain/normalize.ts";
 import type { EbaySource } from "../sources/ebay.ts";
 import type { SourceContext } from "../sources/types.ts";
 import { reclassifyStale } from "./classification.ts";
+import { ServiceError } from "./service-error.ts";
 
 /** Supporting listings before a model is established (build plan open question 8). */
 export const ESTABLISH_AT = 15;
@@ -196,4 +198,129 @@ function titleFallback(db: Database, query: string, titles: readonly string[]): 
     support: titles.length,
   };
   return { ...empty, models: [model] };
+}
+
+export interface HandModelResult {
+  modelId: number;
+  key: string;
+  displayName: string;
+  /** False when the catalog already had this model: nothing was added. */
+  created: boolean;
+  reclassified: number;
+}
+
+interface HandName {
+  brand: string;
+  family: string;
+  model: string;
+  key: string;
+  tokens: string[];
+  displayName: string;
+}
+
+/**
+ * A brand and a model name as typed, as mining would key them (brand|family|model, from
+ * normalized words). "Garmin Fenix 8" typed as the name loses the repeated brand.
+ */
+function handName(input: { brand: string; name: string }): HandName {
+  const brandTokens = titleTokens(input.brand);
+  if (brandTokens.length === 0) throw new ServiceError('Give the brand, e.g. "Garmin".');
+  let tokens = titleTokens(input.name);
+  let typed = input.name.trim().split(/\s+/);
+  if (brandTokens.every((t, i) => tokens[i] === t)) {
+    tokens = tokens.slice(brandTokens.length);
+    typed = typed.slice(input.brand.trim().split(/\s+/).length);
+  }
+  if (tokens.length === 0) throw new ServiceError('Give the product\'s name, e.g. "Fenix 8".');
+  if (tokens.length === 1 && !/\d/.test(tokens[0] as string))
+    throw new ServiceError(
+      `Name the model, not just its family: "Fenix 8", not "Fenix". A family word alone would match every model in it.`,
+    );
+  const brand = brandTokens.join(" ");
+  const family = tokens[0] as string;
+  const model = tokens.slice(1).join(" ");
+  return {
+    brand,
+    family,
+    model,
+    key: `${brand}|${family}|${model}`,
+    tokens,
+    displayName: `${input.brand.trim()} ${typed.join(" ") || tokens.join(" ")}`,
+  };
+}
+
+/** The live catalog model a brand and name stand for exactly (find_model), or null. */
+export function findModelByName(
+  db: Database,
+  input: { brand: string; name: string },
+): { modelId: number; key: string; displayName: string; status: string } | null {
+  const n = handName(input);
+  const row = getModelByKey(db, n.key);
+  const id = row ? resolveModelId(db, row.id) : null;
+  const live = id === null ? null : getModel(db, id);
+  return live
+    ? { modelId: live.id, key: live.key, displayName: live.displayName, status: live.status }
+    : null;
+}
+
+export interface HandModelResult {
+  modelId: number;
+  key: string;
+  displayName: string;
+  /** False when the catalog already had this model: nothing was added. */
+  created: boolean;
+  reclassified: number;
+}
+
+/**
+ * A model added by hand (add_model), for a product the catalog couldn't learn: no eBay keys, and
+ * too few listings use the name for the title fallback. Its key is built the way mining builds
+ * one, so a later lookup fills in this same model with axes and aliases rather than adding a
+ * second one. It starts provisional, named only by what was typed, with no axes. Nothing is
+ * recorded as a sample, so lookups for it aren't held off.
+ */
+export function addModelByHand(
+  db: Database,
+  input: { brand: string; name: string },
+  at: string,
+): HandModelResult {
+  const n = handName(input);
+  const existing = getModelByKey(db, n.key);
+  if (existing?.status === "rejected")
+    throw new ServiceError(
+      `The owner rejected ${existing.displayName}, so it can't be added again.`,
+      "conflict",
+    );
+  const added = db.transaction(() => {
+    const ins = insertModel(
+      db,
+      {
+        key: n.key,
+        brand: n.brand,
+        family: n.family,
+        model: n.model,
+        series: n.tokens[1] ?? null,
+        displayName: n.displayName,
+      },
+      at,
+    );
+    const id = resolveModelId(db, ins.id) ?? ins.id;
+    // The alias stays with a live model that already has it; the catalog report shows overlaps.
+    const alias = n.tokens.join(" ");
+    const owner = listModels(db).find(
+      (m) => m.id !== id && m.status !== "rejected" && aliasesOf(db, m.id).includes(alias),
+    );
+    const aliasAdded = owner ? false : addAliases(db, id, [alias]).length > 0;
+    if (ins.created || aliasAdded) bumpCatalogVersion(db, at);
+    return { id, created: ins.created, changed: ins.created || aliasAdded };
+  })();
+  const reclassified = added.changed ? db.transaction(() => reclassifyStale(db, at))().length : 0;
+  const row = getModel(db, added.id);
+  return {
+    modelId: added.id,
+    key: row?.key ?? n.key,
+    displayName: row?.displayName ?? n.displayName,
+    created: added.created,
+    reclassified,
+  };
 }

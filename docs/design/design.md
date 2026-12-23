@@ -636,13 +636,13 @@ The effective settings are the merge, clamped to the owner's limits. Each run re
 | Target price | per listing ("too much") | on the want, applying to every matching listing |
 
 - **"New for you" is per user.** A listing is new in your want the first time it matches *for you*, even if a friend's search found it last week. A friend's search query is never shown to you; only the public listing enters the pool.
-- **Scratch searches** are searches with `kind = scratch` and an expiry date (default 7 days). The agent uses them to explore wording without cluttering your sidebar. You or the agent can promote one to a saved search, or turn it into a want (from its words; the scratch search is archived).
+- **Scratch searches** are searches with `kind = scratch` and an expiry date (default 7 days). The agent uses them to explore wording without cluttering your sidebar. You or the agent can promote one to a saved search, or turn it into a want (from its words; the scratch search is archived). A saved search can be turned into a want the same way, and stays.
 - **Temporary wants** (no catalog model) match on their text filter alone: every plain word must be in the title, and the search operators apply. They're **likely** at best, never a match.
 - **"Want this kind":** from any listing, create a want pre-filled from that listing's model and known axis values, then adjust it.
 
 ### 7.2 The product catalog: mined from eBay, never hand-written
 
-There are **no hand-curated product lists**. The catalog is learned from eBay's structured listing data and is shared by every user of an instance. Two spikes in December 2026 (Garmin Fenix: 326 listings; Sony a7 and Canon R6: 580 listings) shaped this design. Their findings are summarized in §7.8.
+There are **no hand-curated product lists**. The catalog is learned from eBay's structured listing data and is shared by every user of an instance. The one exception is a model **added by hand** when a lookup can't learn it (below). Two spikes in December 2026 (Garmin Fenix: 326 listings; Sony a7 and Canon R6: 580 listings) shaped this design. Their findings are summarized in §7.8.
 
 **What the catalog holds:**
 - **Models.** A canonical key built from normalized brand, family and model, for example `garmin|fenix|8` or `sony|a7r|v`. `UNIQUE(canonical_key)`.
@@ -670,6 +670,19 @@ There are **no hand-curated product lists**. The catalog is learned from eBay's 
 **Lookups in the background.** A run asks for a lookup of its query when most of what came back matched no model, and of each model it just found in titles; a new want on a provisional model asks for one, and the daily maintenance asks again for provisional models that active wants point at. These go to a background queue: one lookup at a time, 10 s apart, at most 20 waiting. A phrase sampled in the last 7 days isn't sampled again, and one whose lookup failed waits an hour. `request_catalog_lookup` (someone asking) runs at once, without these limits.
 
 **What never creates a model:** a user's search text, a want spec, or an agent's guess. Those can only point at existing models or **request mining** for a phrase (`request_catalog_lookup`), which runs the pipeline above. If the evidence isn't there, nothing is created, and the user gets a temporary family-level want with a text filter (`+"pro 2"`) so the hunt can start anyway.
+
+**Adding a model by hand.** When a lookup learns nothing, a person can still add the product (`add_model`, from a listing's **Add this product to the catalog**):
+- **When:** this happens without eBay keys and with fewer than 5 marketplace titles using the name, or when eBay's listings don't settle on a model.
+- **What it needs:** a brand and the model's name as sellers write it. A family word alone ("Fenix") is refused, since it would match every model in the family.
+- **Its key** is built the way mining builds one (`brand|family|model`, from normalized words), so a later lookup with eBay fills in this same model's axes, aliases and MPNs instead of adding a second.
+- **What it starts as:** provisional, with its name as its only alias and no axes.
+- **No sample is recorded,** so background lookups for it aren't held off.
+- **Corrections:** like a lookup, it's logged as activity and not undoable. The owner rejects or merges a wrong one, and a rejected model can't be added again.
+- **The listing button:**
+  1. It runs a lookup first.
+  2. It checks with `find_model`, an exact brand-and-name match unlike `search_catalog`'s fuzzy one, whether the lookup learned the product.
+  3. Only then does it offer adding by hand.
+  4. Either way, it claims the listing as the model.
 
 **Without eBay keys,** mining falls back to title phrases alone: a looked-up phrase becomes a provisional model (no axes, no MPNs) when at least 5 marketplace titles use it. That's noticeably weaker, and the README says so up front.
 
@@ -978,7 +991,7 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 | Listings | `get_listing` (history, checks, notes, marks, classification with claims and disputes, condition signals, feedback including friend warnings, want matches, comparable range), `get_listing_details` (fetches if stale), `mark_listing`, `hide_listing` / `unhide_listing`, `add_note`, `delete_note` |
 | Feedback and claims | `give_feedback` (👍/👎 plus reasons), `clear_feedback`, `add_claim` (model or axis value, with evidence), `withdraw_claim`, `resolve_attribute` (owner) |
 | Market knowledge | `add_market_observations` (one or many), `list_market_observations`, `update_market_observation`, `delete_market_observation`, `add_model_note`, `list_model_notes`, `update_model_note`, `retire_model_note`, `record_purchase` ("Bought it"), `list_purchases` |
-| Catalog and comps | `search_catalog`, `get_model` (axes, values, aliases, MPNs, status), `request_catalog_lookup` (mine a phrase now), `list_new_models`, `reject_model` (owner), `merge_models` (owner), `split_model` (owner), `catalog_report` (owner), `get_comparables` (for a listing, want, or model plus constraints: sources, estimated sale price, bounds, suggested offer) |
+| Catalog and comps | `search_catalog`, `get_model` (axes, values, aliases, MPNs, status), `request_catalog_lookup` (mine a phrase now), `find_model` (exact, by brand and name), `add_model` (by hand, when a lookup learned nothing), `list_new_models`, `reject_model` (owner), `merge_models` (owner), `split_model` (owner), `catalog_report` (owner), `get_comparables` (for a listing, want, or model plus constraints: sources, estimated sale price, bounds, suggested offer) |
 | Agent | `find_deals` (MCP), `get_listing_photos` (MCP, through `get_listing` with `includePhotos`; returns image content). Claude's judgments use `give_feedback` and `add_claim`. |
 | Comparisons | `list_comparisons`, `create_comparison`, `update_comparison` (add or remove items, notes, rename), `delete_comparison` |
 | Changes | `whats_changed` (since a cursor; returns the new cursor) |
@@ -1016,7 +1029,7 @@ The MCP server's instructions text should tell the agent to:
 - Turn a specific product request into a want, not a broad search.
 - Explain scores using `reasons`, and say which kind of comparable a price is judged against: sold, asking or local gone.
 - Record judgments with `give_feedback` (reasons, not just a vote), product facts with `add_claim` plus the evidence you saw, listing-specific thoughts with `add_note`, and "too much" verdicts with `mark_listing`.
-- When a model isn't in the catalog, use `request_catalog_lookup`. Never invent model names or axis values.
+- When a model isn't in the catalog, use `request_catalog_lookup`. Use `add_model` only when that learned nothing and the user named the product. Never invent model names or axis values.
 - When the user shares a screenshot or a statement about the market (sold prices, offers, retail sales, how fast things sell, known issues, scams), extract the facts, map them to catalog models and axes, **show what you understood and save only after the user confirms**, using `add_market_observations` or `add_model_note`. Never invent figures.
 - When presenting a listing, include the suggested offer, the questions to ask the seller (from `issue` notes), timing advice from active `event` observations, and any scam-pattern warnings.
 - Seller-specific remarks go in personal notes with topic `seller`, never in shared observations.

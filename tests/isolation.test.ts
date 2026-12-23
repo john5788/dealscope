@@ -214,6 +214,8 @@ const TABLE: Row[] = [
   ["search_catalog", () => ({ q: "fenix" })],
   ["get_model", (i) => ({ modelId: i.m1 })],
   ["request_catalog_lookup", () => ({ phrase: "garmin venu" })],
+  ["find_model", () => ({ brand: "Garmin", name: "Fenix 8" })],
+  ["add_model", () => ({ brand: "Garmin", name: "Venu 3" })],
   ["list_new_models", () => ({})],
   [
     "get_comparables",

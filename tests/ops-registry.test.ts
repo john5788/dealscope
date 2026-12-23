@@ -6,8 +6,8 @@ import { describe, expect, test } from "bun:test";
 import { MCP_ONLY, OPS } from "../src/ops/registry.ts";
 
 // Design §9.2, less what milestone 11 brings with sign-in: account, tokens, connected apps and the
-// admin's users, invites, password resets and usage. want_from_search is the scratch-to-want step
-// from §7.1.
+// admin's users, invites, password resets and usage. want_from_search makes a want from a saved
+// or scratch search's words (§7.1).
 const EXPECTED = `
 get_context whats_changed
 list_searches create_search update_search delete_search run_search run_all list_runs get_results
@@ -16,7 +16,7 @@ get_listing get_listing_details mark_listing hide_listing unhide_listing add_not
 give_feedback clear_feedback add_claim withdraw_claim resolve_attribute
 add_market_observations list_market_observations update_market_observation delete_market_observation
 add_model_note list_model_notes update_model_note retire_model_note record_purchase list_purchases
-search_catalog get_model request_catalog_lookup list_new_models reject_model merge_models split_model
+search_catalog get_model request_catalog_lookup find_model add_model list_new_models reject_model merge_models split_model
 catalog_report get_comparables
 list_comparisons create_comparison update_comparison delete_comparison
 get_preferences update_preferences suggest_preference list_suggestions resolve_suggestion

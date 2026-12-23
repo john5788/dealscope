@@ -2,7 +2,7 @@
 // The product catalog and comparables (design §7.2, §8, §9.2). Browsing and lookups are for
 // everyone; reject, merge, split and the report are the owner's.
 import { z } from "zod";
-import { lookupCatalog } from "../services/catalog.ts";
+import { addModelByHand, findModelByName, lookupCatalog } from "../services/catalog.ts";
 import {
   catalogReport,
   type MergeRecord,
@@ -102,6 +102,50 @@ export const requestLookup = op({
       established: r.established.map(String),
       reclassified: r.reclassified,
     };
+  },
+});
+
+const ModelName = { brand: z.string().min(1).max(60), name: z.string().min(1).max(120) };
+
+export const findModelOp = op({
+  name: "find_model",
+  summary: "The catalog model a brand and model name stand for exactly, or null",
+  description:
+    'Exact, unlike search_catalog: brand "Garmin" and name "Fenix 8" find the Fenix 8 and never the Fenix 8 Pro. Use it after request_catalog_lookup to see whether the lookup learned the product.',
+  input: z.object(ModelName).strict(),
+  output: z
+    .object({ modelId: z.number(), key: z.string(), displayName: z.string(), status: z.string() })
+    .nullable(),
+  rest: { method: "GET", path: "/api/catalog/find" },
+  mcp: { tool: "catalog", action: "find" },
+  permission: "member",
+  writes: false,
+  handler: (ctx, i) => findModelByName(ctx.env.db, i),
+});
+
+export const addModelOp = op({
+  name: "add_model",
+  summary: "Add a model to the catalog by hand, when a lookup couldn't learn it",
+  description:
+    'Only after request_catalog_lookup found nothing for the product, and only for a product the user named. Give the brand and the model\'s name as sellers write it ("Fenix 8", not just "Fenix"). It starts provisional with no axes; a later lookup with eBay fills in this same model. Never invent models.',
+  input: z.object({ brand: z.string().min(1).max(60), name: z.string().min(1).max(120) }).strict(),
+  output: z.object({
+    modelId: z.number(),
+    key: z.string(),
+    displayName: z.string(),
+    created: z.boolean(),
+    reclassified: z.number(),
+  }),
+  rest: { method: "POST", path: "/api/catalog/models" },
+  mcp: { tool: "catalog", action: "add_model" },
+  permission: "member",
+  // Shared catalog, like a lookup: logged as activity; the owner can reject or merge the model.
+  writes: true,
+  undo: "never",
+  handler(ctx, i) {
+    const r = addModelByHand(ctx.env.db, i, ctx.at);
+    ctx.log({ target: `model:${r.modelId}`, after: { key: r.key, created: r.created } });
+    return r;
   },
 });
 
@@ -246,6 +290,8 @@ export const CATALOG_OPS = [
   searchCatalogOp,
   getModelOp,
   requestLookup,
+  findModelOp,
+  addModelOp,
   listNewModelsOp,
   rejectModelOp,
   mergeModelsOp,

@@ -68,7 +68,7 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
         "p",
         { class: "muted" },
         v.classification.modelId === null
-          ? "No catalog model, so no comparables. Say what it is below, or look the product up in the catalog."
+          ? "No catalog model, so no comparables. Add the product to the catalog below, or say which model it is."
           : "No comparables yet.",
       ),
     );
@@ -164,6 +164,98 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
       `Calibration factor ${c.calibration.factor.toFixed(2)}${c.calibration.calibrated ? ` from ${c.calibration.points} sales` : " (default)"}.`,
     ),
     refresh,
+  );
+}
+
+/**
+ * A first guess at a listing's brand and model from its title: the first word, then the words up
+ * to the first with a digit ("Garmin Fenix 8 47mm, like new" → Garmin, Fenix 8). Edited before use.
+ */
+export function productGuess(title: string): { brand: string; name: string } {
+  const words = title
+    .replace(/[^\p{L}\p{N}\s.-]/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  const rest = words.slice(1);
+  const digitAt = rest.findIndex((w) => /\d/.test(w));
+  const name = digitAt >= 0 && digitAt < 3 ? rest.slice(0, digitAt + 1) : rest.slice(0, 2);
+  return { brand: words[0] ?? "", name: name.join(" ") };
+}
+
+/**
+ * "Add this product to the catalog": a lookup first (eBay when it's set up, else marketplace
+ * titles), so the model comes with its variants and the names sellers use. Only when that learns
+ * nothing is it offered by hand. Then this listing is claimed as the model.
+ */
+function addToCatalogButton(ctx: Ctx, v: ListingView): HTMLElement {
+  return h(
+    "button",
+    {
+      type: "button",
+      class: "small",
+      onclick: async () => {
+        const guess = productGuess(v.listing.title);
+        const f = await ask({
+          title: "Add this product to the catalog",
+          message:
+            "Dealscope looks it up to learn its variants (size, edition) and the names sellers use. If it can't, you can add it by hand.",
+          fields: [
+            { name: "brand", label: "Brand", value: guess.brand, required: true },
+            {
+              name: "name",
+              label: "Product",
+              value: guess.name,
+              required: true,
+              placeholder: "e.g. Fenix 8",
+              hint: "The model as sellers write it, without size, color or condition.",
+            },
+          ],
+          ok: "Look it up",
+        });
+        if (!f || typeof f.brand !== "string" || typeof f.name !== "string") return;
+        const input = { brand: f.brand.trim(), name: f.name.trim() };
+        if (!input.brand || !input.name) return;
+        const looked = await ctx.run(
+          ctx.call("request_catalog_lookup", {
+            phrase: `${input.brand} ${input.name}`,
+          }),
+        );
+        if (!looked) return;
+        let model: { modelId: number; displayName: string } | null | undefined = await ctx.run(
+          ctx.call("find_model", input),
+        );
+        if (model === undefined) return;
+        if (model === null) {
+          const why =
+            looked.method === "titles"
+              ? `Without eBay, Dealscope learns a product once 5 listings use its name, and ${looked.sampled} do.`
+              : "eBay's listings didn't settle on a model by that name.";
+          if (
+            !(await confirmBox(
+              `${why} Add “${input.brand} ${input.name}” to the catalog by hand? It starts without variants; a lookup with eBay fills them in later.`,
+              "Add by hand",
+            ))
+          )
+            return;
+          const added = await ctx.run(ctx.call("add_model", input));
+          if (!added) return;
+          model = added;
+        }
+        if (
+          await ctx.run(
+            ctx.call("add_claim", {
+              listingId: v.listing.id,
+              attr: "model",
+              value: String(model.modelId),
+              evidence: null,
+            }),
+            `This listing is now ${model.displayName}.`,
+          )
+        )
+          ctx.changed();
+      },
+    },
+    "Add this product to the catalog…",
   );
 }
 
@@ -324,6 +416,7 @@ function classificationSection(ctx: Ctx, v: ListingView): HTMLElement {
           ),
         ),
       ),
+    cl.modelId === null && addToCatalogButton(ctx, v),
     sayWhat,
   );
 }

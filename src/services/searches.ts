@@ -90,14 +90,20 @@ export function promoteSearch(db: Database, userId: number, searchId: number): S
 }
 
 /** Turn a scratch search into a want from its words; the scratch search is archived. */
-export function scratchToWant(
+/**
+ * A want from a search's words. A scratch search is archived, its exploring done; a saved search
+ * stays, since you chose to keep it. A want's own searches can't be turned into another want.
+ */
+export function searchToWant(
   db: Database,
   userId: number,
   searchId: number,
   createdBy: Actor,
   at: string,
-): WantCreated {
-  const s = scratch(db, userId, searchId);
+): WantCreated & { archived: boolean } {
+  const s = getSearch(db, userId, searchId);
+  if (!s || s.archived_at) throw new SearchError("No such search.");
+  if (s.kind === "want") throw new SearchError("This search already belongs to a want.");
   return db.transaction(() => {
     const created = createWant(
       db,
@@ -109,8 +115,9 @@ export function scratchToWant(
       },
       at,
     );
-    updateSearch(db, userId, searchId, { archivedAt: at });
-    return created;
+    const archived = s.kind === "scratch";
+    if (archived) updateSearch(db, userId, searchId, { archivedAt: at });
+    return { ...created, archived };
   })();
 }
 

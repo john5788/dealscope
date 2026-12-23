@@ -15,7 +15,7 @@ import {
   createSearch,
   promoteSearch,
   SearchError,
-  scratchToWant,
+  searchToWant,
 } from "../src/services/searches.ts";
 import {
   createWant,
@@ -285,8 +285,17 @@ describe("scratch searches", () => {
       { query: "fenix 8 51mm -band", kind: "scratch", createdBy: "agent" },
       T0,
     );
-    const w = scratchToWant(db, me, s.id, "agent", T1);
+    const w = searchToWant(db, me, s.id, "agent", T1);
     expect(getWant(db, me, w.wantId)?.constraints).toEqual({ size: "51mm" });
     expect(getSearch(db, me, s.id)?.archived_at).toBe(T1);
+    expect(w.archived).toBe(true);
+  });
+
+  test("a saved search can become a want too, and stays in the sidebar", () => {
+    const s = createSearch(db, me, { query: "fenix 8 51mm", kind: "saved", createdBy: "user" }, T0);
+    const w = searchToWant(db, me, s.id, "user", T1);
+    expect(getWant(db, me, w.wantId)?.constraints).toEqual({ size: "51mm" });
+    expect(getSearch(db, me, s.id)?.archived_at).toBeNull();
+    expect(w.archived).toBe(false);
   });
 });

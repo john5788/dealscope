@@ -95,7 +95,7 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   catalog: {
     title: "Catalog",
     intro:
-      "The product catalog mined from eBay: find models, see a model's axes and values, ask for a lookup when a model is missing, and list newly found models.",
+      "The product catalog mined from eBay: find models (search, or find by exact brand and name), see a model's axes and values, ask for a lookup when a model is missing, add one by hand when a lookup learned nothing, and list newly found models.",
     example: { action: "search", q: "fenix 8" },
   },
   market: {

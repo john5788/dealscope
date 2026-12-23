@@ -152,6 +152,19 @@ describe("undo", () => {
     expect(r).toEqual({ status: 409, message: "delete_search can't be undone." });
   });
 
+  test("a want made from a saved search: undo removes the want and leaves the search", async () => {
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "fenix 8" });
+    await w.call("want_from_search", w.owner, { searchId: s.id });
+    expect(w.db.query("SELECT archived_at AS a FROM searches WHERE id = ?").get(s.id)).toEqual({
+      a: null,
+    });
+    await undo(await lastId());
+    expect(w.db.query("SELECT COUNT(*) AS n FROM wants").get()).toEqual({ n: 0 });
+    expect(w.db.query("SELECT archived_at AS a FROM searches WHERE id = ?").get(s.id)).toEqual({
+      a: null,
+    });
+  });
+
   test("preferences, suggestions and comparisons", async () => {
     await w.call("update_preferences", w.owner, { body: "Only sapphire." });
     await w.call("update_preferences", w.owner, { body: "Nothing over $600.", mode: "append" });

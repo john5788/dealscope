@@ -276,6 +276,43 @@ describe("the catalog page", () => {
   });
 });
 
+describe("adding a listing's product to the catalog", () => {
+  test("a lookup first; when it learns nothing, add it by hand, and the listing is claimed as it", async () => {
+    const { w } = await boot((w) => {
+      w.facebook.script = [page(item("x", 500, "Garmin Fenix 8 47mm AMOLED, like new"))];
+    });
+    await searchFor("garmin fenix 8");
+    must(
+      rowFor("Garmin Fenix 8 47mm AMOLED, like new")?.querySelector<HTMLElement>("td.muted"),
+    ).click();
+    const drawer = must(document.querySelector<HTMLElement>(".drawer"));
+    const add = await until(() => button(drawer, "Add this product to the catalog…"));
+    add.click();
+    const form = await until(() => document.querySelector<HTMLFormElement>(".modal"));
+    expect(must(form.querySelector<HTMLInputElement>("input[name=brand]")).value).toBe("Garmin");
+    expect(must(form.querySelector<HTMLInputElement>("input[name=name]")).value).toBe("Fenix 8");
+    form.requestSubmit();
+    // No eBay here, and one listing uses the name: the lookup learns nothing, so it's offered by hand.
+    const byHand = await until(() =>
+      [...document.querySelectorAll<HTMLButtonElement>(".modal button")].find(
+        (b) => text(b) === "Add by hand",
+      ),
+    );
+    expect(text(document.querySelector(".modal"))).toContain("1 do");
+    byHand.click();
+    await until(
+      () =>
+        text(drawer).includes("Garmin Fenix 8") &&
+        !button(drawer, "Add this product to the catalog…"),
+    );
+    const model = await w.call<{ key: string } | null>("find_model", w.owner, {
+      brand: "Garmin",
+      name: "Fenix 8",
+    });
+    expect(model?.key).toBe("garmin|fenix|8");
+  });
+});
+
 describe("the admin page's server log", () => {
   test("shows the end of the log, newest at the bottom, and filters it", async () => {
     await boot((w) => {

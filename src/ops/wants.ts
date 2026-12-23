@@ -4,7 +4,7 @@ import { z } from "zod";
 import { SearchParamsSchema } from "../domain/source-settings.ts";
 import { ServiceError } from "../services/errors.ts";
 import { checkQuota, checkSchedule } from "../services/quotas.ts";
-import { runSearchesNow, scratchToWant, unarchiveSearch } from "../services/searches.ts";
+import { runSearchesNow, searchToWant, unarchiveSearch } from "../services/searches.ts";
 import {
   createWant,
   deleteWant,
@@ -341,7 +341,8 @@ export const wantFromListingOp = op({
 
 export const wantFromSearchOp = op({
   name: "want_from_search",
-  summary: "Turn a scratch search into a want from its words; the scratch search is archived",
+  summary:
+    "Make a want from a search's words; a scratch search is archived, a saved search is kept",
   input: z.object({ searchId: Id }).strict(),
   output: CreatedOut,
   rest: { method: "POST", path: "/api/searches/:searchId/want" },
@@ -349,15 +350,22 @@ export const wantFromSearchOp = op({
   permission: "member",
   writes: true,
   undo(ctx, e) {
-    const { id, searchId } = e.after as { id: number; searchId: number };
+    const { id, searchId, archived } = e.after as {
+      id: number;
+      searchId: number;
+      archived?: boolean;
+    };
     deleteWant(ctx.env.db, ctx.caller.userId, id);
-    unarchiveSearch(ctx.env.db, ctx.caller.userId, searchId);
+    if (archived) unarchiveSearch(ctx.env.db, ctx.caller.userId, searchId);
   },
   handler(ctx, i) {
     checkQuota(ctx.env, ctx.caller, "wants");
-    const c = scratchToWant(ctx.env.db, ctx.caller.userId, i.searchId, ctx.caller.actor, ctx.at);
+    const c = searchToWant(ctx.env.db, ctx.caller.userId, i.searchId, ctx.caller.actor, ctx.at);
     if (c.lookup) ctx.env.lookups?.request(c.lookup);
-    ctx.log({ target: target(c.wantId), after: { id: c.wantId, searchId: i.searchId } });
+    ctx.log({
+      target: target(c.wantId),
+      after: { id: c.wantId, searchId: i.searchId, archived: c.archived },
+    });
     return {
       want: wantOut(ctx, requireWant(ctx, c.wantId)),
       temporary: c.temporary,

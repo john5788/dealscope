@@ -10,6 +10,7 @@ import {
   catalogVersion,
   getModelByKey,
   insertModel,
+  lastSampleAt,
   loadCatalog,
   mpnsOf,
   resolveModelId,
@@ -17,7 +18,12 @@ import {
 import { getClassifications } from "../src/db/repo/classifications.ts";
 import { upsertListing } from "../src/db/repo/listings.ts";
 import { getWant } from "../src/db/repo/wants.ts";
-import { applyMining, lookupCatalog } from "../src/services/catalog.ts";
+import {
+  addModelByHand,
+  applyMining,
+  findModelByName,
+  lookupCatalog,
+} from "../src/services/catalog.ts";
 import {
   CatalogError,
   catalogReport,
@@ -201,6 +207,62 @@ describe("lookups", () => {
       "fenix 8 pro 2",
     );
     expect(r).toMatchObject({ created: [], changed: false });
+  });
+});
+
+describe("adding a model by hand", () => {
+  test("it keys like mining, starts provisional, and reclassifies listings that name it", () => {
+    const { db } = testDb();
+    const l = listing(db, "Garmin fēnix 8 47mm AMOLED, like new");
+    classifyListings(db, [l], T0);
+    const r = addModelByHand(db, { brand: "Garmin", name: "Fenix 8" }, T1);
+    expect(r).toMatchObject({
+      key: "garmin|fenix|8",
+      displayName: "Garmin Fenix 8",
+      created: true,
+    });
+    expect(getModelByKey(db, "garmin|fenix|8")?.status).toBe("provisional");
+    expect(aliasesOf(db, r.modelId)).toEqual(["fenix 8"]);
+    expect(axesOf(db, r.modelId)).toEqual([]);
+    expect(r.reclassified).toBeGreaterThanOrEqual(1);
+    expect(modelKey(db, l)).toBe("garmin|fenix|8");
+    // Not a sample: a lookup for the product isn't held off.
+    expect(lastSampleAt(db, "garmin fenix 8")).toBeNull();
+  });
+
+  test("a later lookup fills in the same model instead of adding a second", () => {
+    const { db } = testDb();
+    const hand = addModelByHand(db, { brand: "Garmin", name: "Garmin Fenix 8" }, T0);
+    expect(hand.key).toBe("garmin|fenix|8");
+    mineInto(db, garminSample(), T1);
+    expect(getModelByKey(db, "garmin|fenix|8")?.id).toBe(hand.modelId);
+    expect(axesOf(db, hand.modelId).length).toBeGreaterThan(0);
+    expect(loadCatalog(db).models.filter((m) => m.key === "garmin|fenix|8")).toHaveLength(1);
+  });
+
+  test("adding one the catalog has finds it; a family word alone or a rejected model is refused", () => {
+    const { db, owner } = testDb();
+    mineInto(db);
+    const again = addModelByHand(db, { brand: "garmin", name: "fenix 8" }, T1);
+    expect(again).toMatchObject({ created: false, reclassified: 0 });
+    expect(() => addModelByHand(db, { brand: "Garmin", name: "Fenix" }, T1)).toThrow(
+      /not just its family/,
+    );
+    const f9 = getModelByKey(db, "garmin|fenix|9 pro")?.id ?? 0;
+    rejectModel(db, owner, f9, T1);
+    expect(() => addModelByHand(db, { brand: "Garmin", name: "Fenix 9 Pro" }, T2)).toThrow(
+      /rejected/,
+    );
+  });
+
+  test("finding by brand and name is exact", () => {
+    const { db } = testDb();
+    mineInto(db);
+    expect(findModelByName(db, { brand: "Garmin", name: "Fenix 8" })?.key).toBe("garmin|fenix|8");
+    expect(findModelByName(db, { brand: "Garmin", name: "fēnix 8 pro" })?.key).toBe(
+      "garmin|fenix|8 pro",
+    );
+    expect(findModelByName(db, { brand: "Garmin", name: "Fenix 12" })).toBeNull();
   });
 });
 
