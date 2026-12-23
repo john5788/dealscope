@@ -19,14 +19,14 @@ trusted_hosts = ["localhost", "127.0.0.1", "[::1]"]
 # believed, e.g. ["127.0.0.1"] for Caddy on the same machine. Leave empty without a proxy.
 trusted_proxies = []
 
-# The address people and claude.ai use, e.g. "https://deals.example.com". OAuth (claude.ai's
-# custom connectors) and invite links need it when Dealscope sits behind a proxy. Its host name is
-# trusted without listing it in trusted_hosts.
+# The address people and their AI assistants use, e.g. "https://deals.example.com". OAuth
+# sign-in (assistants that connect from their maker's servers) and invite links need it when
+# Dealscope sits behind a proxy. Its host name is trusted without listing it in trusted_hosts.
 # public_url = "https://deals.example.com"
 
 [scheduler]
-# Off by default: searches and wants run only when someone asks (the UI or Claude), and nothing
-# reaches the marketplaces or eBay in the background. With enabled = true, searches and wants
+# Off by default: searches and wants run only when someone asks (the UI or an AI assistant), and
+# nothing reaches the marketplaces or eBay in the background. With enabled = true, searches and wants
 # with a schedule run on it, and catalog lookups that runs ask for are mined in the background.
 # Expired scratch searches are deleted either way. Changing this needs a restart.
 enabled = false

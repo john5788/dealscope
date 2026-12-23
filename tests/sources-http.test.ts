@@ -91,17 +91,34 @@ describe("http client", () => {
     await expect(http.request({ url: "https://x.example/r" })).rejects.toBeInstanceOf(SourceError);
   });
 
-  test("a refusal keeps what the site said, for the server log", async () => {
+  test("a refusal keeps what the site said, for the server log, without the search", async () => {
     const limited = () =>
-      new Response("  Too   many\nrequests  ", { status: 429, headers: { "Retry-After": "120" } });
+      new Response("<title>garmin fenix - results</title>", {
+        status: 429,
+        headers: { "Retry-After": "120", "Content-Type": "text/html" },
+      });
     const { http } = scripted([limited(), limited(), limited()]);
-    const err = await http.request({ url: "https://x.example/r" }).catch((e: unknown) => e);
+    const err = await http
+      .request({ url: "https://x.example/search?query=garmin+fenix&lat=30.1#top" })
+      .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(SourceError);
-    expect((err as SourceError).detail).toMatchObject({
+    expect((err as SourceError).detail).toEqual({
       status: 429,
+      url: "https://x.example/search",
       retryAfter: "120",
-      body: "Too many requests",
+      contentType: "text/html",
     });
+    expect((err as SourceError).message).toBe("t: HTTP 429 at https://x.example/search");
+    expect(JSON.stringify((err as SourceError).detail)).not.toContain("garmin");
+  });
+
+  test("a block names the page without the search", async () => {
+    const { http } = scripted([new Response("", { status: 403 })]);
+    const err = await http
+      .request({ url: "https://x.example/search?query=garmin" })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SourceBlocked);
+    expect((err as SourceBlocked).message).not.toContain("garmin");
   });
 
   test("a 403 is a block and is not retried", async () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Account (design §13): your password (or, before sign-in is set up, the owner's first one),
 // connecting an AI assistant, personal access tokens for assistants and scripts, apps connected with
-// OAuth such as claude.ai,
+// OAuth such as chat apps on the web,
 // and signing out of other sessions.
 import { ApiError } from "../api.ts";
 import { createToken, setPassword, signOut, signOutOthers } from "../auth.ts";
@@ -78,7 +78,7 @@ export function accountView(ctx: Ctx): View {
         h(
           "p",
           { class: "muted" },
-          "Dealscope doesn't ask anyone to sign in yet, because only this computer can reach it. Set a password to turn sign-in on: you need it before inviting friends, and before opening Dealscope to the network (a server, a reverse proxy, claude.ai). Once it's on, everyone signs in, here too.",
+          "Dealscope doesn't ask anyone to sign in yet, because only this computer can reach it. Set a password to turn sign-in on: you need it before inviting friends, and before opening Dealscope to the network (a server, a reverse proxy, a chat app on the web). Once it's on, everyone signs in, here too.",
         ),
       first && field("Username", username),
       first && field("Your name", name),
@@ -127,11 +127,6 @@ export function accountView(ctx: Ctx): View {
                 copyBox(`Authorization: Bearer ${t.token}`, "Copy header"),
                 h("p", { class: "muted small" }, "The token alone, for apps that ask for it:"),
                 copyBox(t.token, "Copy token"),
-                h("p", { class: "muted small" }, "For Claude Code, run this in a terminal:"),
-                copyBox(
-                  `claude mcp add --transport http dealscope ${origin}/mcp --header "Authorization: Bearer ${t.token}"`,
-                  "Copy command",
-                ),
               ),
             );
             await reloadLists();
@@ -260,7 +255,7 @@ export function accountView(ctx: Ctx): View {
         h(
           "p",
           { class: "muted" },
-          "Apps you connected by signing in (OAuth), such as claude.ai. Disconnect one here to cut it off.",
+          "Apps you connected by signing in (OAuth), such as chat apps on the web. Disconnect one here to cut it off.",
         ),
         appList,
       ),

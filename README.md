@@ -6,33 +6,108 @@ Dealscope collects search results from used marketplaces (Facebook Marketplace, 
 
 It's self-hosted and open source, for one person or a small invite-only group: you, plus a few friends. It runs on your own computer or on your own server. No telemetry, no public sign-up.
 
-> **Status:** 1.3.0. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
+> **Status:** early releases. Release notes are in [docs/releases/](docs/releases/); the design is in [docs/design/design.md](docs/design/design.md).
 
-**Contents:** [Running it](#running-it) · [First run](#first-run) · [Connecting an AI assistant](#connecting-an-ai-assistant) · [Running it on a server](#running-it-on-a-server) · [Friends](#friends) · [Sources and their limits](#sources-and-their-limits) · [eBay setup](#ebay-setup) · [Configuration](#configuration) · [Development](#development) · [License](#license)
+**Contents:** [Installing](#installing) · [First run](#first-run) · [Connecting an AI assistant](#connecting-an-ai-assistant) · [Running it on a server](#running-it-on-a-server) · [Friends](#friends) · [Sources and their limits](#sources-and-their-limits) · [eBay setup](#ebay-setup) · [Configuration](#configuration) · [Development](#development) · [License](#license)
 
-## Running it
+## Installing
 
-Download the archive for your platform from the [releases page](https://github.com/john5788/dealscope/releases), unpack it into its own folder, and run `./dealscope` (`dealscope.exe` on Windows). Then open <http://127.0.0.1:8780>.
+Dealscope is one executable and the folder it lives in. That folder is Dealscope's **home**: its settings (`config.toml`), secrets (`.env`), database, image cache, backups and logs all stay there, and nothing is written anywhere else.
 
-**That folder is Dealscope's home.** Its settings (`config.toml`), secrets (`.env`), database, image cache, backups and logs all stay there, and nothing is written anywhere else. To move or remove Dealscope, move or delete the folder. `dealscope --home <folder>` uses another folder as the home; `dealscope --version` prints the version; `dealscope set-password` sets the owner's password from the terminal (see [Running it on a server](#running-it-on-a-server)).
+Install it one of two ways:
+
+- **[In a folder](#in-a-folder):** unpack it anywhere and run it. Works on Windows and Linux, on your own computer or on a server, kept running however you like.
+- **[As a system service](#as-a-system-service):** on Linux with systemd, a hardened service with its own user that starts at boot. Suits a server.
+
+Either way, see [Running it on a server](#running-it-on-a-server) to reach it from other machines.
+
+### In a folder
+
+Download the archive for your platform from the [releases page](https://github.com/john5788/dealscope/releases), unpack it into its own folder, and run it: double-click `dealscope.exe` on Windows, or on Linux, in that folder:
+
+```sh
+$ ./dealscope
+```
+
+Then open <http://127.0.0.1:8780>. To move or remove Dealscope, move or delete the folder. Other commands:
+
+```sh
+$ ./dealscope --home <folder>   # use another folder as the home
+$ ./dealscope --version         # print the version
+$ ./dealscope set-password      # set the owner's password from the terminal
+```
 
 The executables aren't signed yet, so the first start needs one extra step:
 
 - **Windows:** SmartScreen says it protected your PC. Click "More info", then "Run anyway".
-- **Linux:** run `chmod +x dealscope` if the archive tool dropped the executable bit.
+- **Linux:** if the archive tool dropped the executable bit, run `$ chmod +x dealscope`.
 
-Each archive includes the license (`LICENSE`), the licenses of the software bundled in the executable (`THIRD-PARTY-NOTICES.txt`) a commented `config.example.toml`, and an `.env.example` to copy to `.env` for your secrets.
+**What's in each archive:**
 
-**Upgrading:** run `./dealscope upgrade`, then restart Dealscope.
+- the license (`LICENSE`)
+- the licenses of the software bundled in the executable (`THIRD-PARTY-NOTICES.txt`)
+- a commented `config.example.toml`
+- an `.env.example` to copy to `.env` for your secrets
+- on Linux, also `install.sh` and `dealscope.service`, for the [system service](#as-a-system-service)
+
+**Upgrading:** run this, then restart Dealscope:
+
+```sh
+$ ./dealscope upgrade
+```
 
 - It downloads the latest release for your platform from GitHub, checks it against the release's `SHA256SUMS`, makes sure it runs, and only then replaces the executable. Your settings and data aren't touched, and it's fine to run while Dealscope is running: the new version takes over at the restart.
-- `./dealscope upgrade --check` only says whether there's a newer version. Nothing checks for updates unless you run one of these.
-- By hand instead: stop Dealscope, unpack the new archive over the folder (`tar -xzf dealscope-<version>-<platform>.tar.gz --strip-components=1`; the archive holds no settings or data), and start it.
+- `$ ./dealscope upgrade --check` only says whether there's a newer version. Nothing checks for updates unless you run one of these.
+- By hand instead: stop Dealscope, unpack the new archive over the folder (`$ tar -xzf dealscope-<version>-<platform>.tar.gz --strip-components=1`; the archive holds no settings or data), and start it.
 - Either way, Dealscope backs up the database before changing its layout (`data/backups/pre-migrate-*.db`). Keep the folder's name free of the version number: it's the home, and the next version lives there too.
+
+### As a system service
+
+On Linux with systemd, [`deploy/dealscope.service`](deploy/dealscope.service) runs Dealscope as a hardened service:
+
+- **Who it runs as:** its own `dealscope` system user.
+- **Where:** its home is `/opt/dealscope`, and it can write only to that folder.
+- **Restarts:** at boot, and after a crash (`Restart=on-failure`).
+
+[`deploy/install.sh`](deploy/install.sh) sets it up. Run it as root (a minimal Debian needs curl installed first):
+
+```sh
+# apt install -y curl
+# curl -fsSLO https://raw.githubusercontent.com/john5788/dealscope/main/deploy/install.sh
+# sh install.sh
+```
+
+- **What it installs:** it downloads the latest release for the machine and checks it against the release's `SHA256SUMS`. Linux release archives include `install.sh` too; run from an extracted archive, it installs that release.
+- **Setup:** it creates the user and folder and installs the unit.
+- **Sign-in:** on a fresh install, it asks for the owner's username and password.
+- **Starting:** it starts Dealscope on `127.0.0.1:8780` and checks that it answers.
+- **Server settings:** `--proxy`, `--public-url` and `--listen` set those lines of `config.toml` (see [Running it on a server](#running-it-on-a-server)), for example `# sh install.sh --proxy 127.0.0.1 --public-url https://deals.example.com`.
+- **Running it again** is safe: it keeps the executable, settings and data.
+- **Moving from another machine:** copy `config.toml`, `.env` and `data/` into `/opt/dealscope` first. The script then keeps your accounts and fixes the files' owner.
+
+To do it by hand instead, follow the steps in the unit file's comments.
+
+Under the service, run Dealscope's commands as root, through `runuser` so they act as its user, and see its log with journalctl:
+
+```sh
+# runuser -u dealscope -- /opt/dealscope/dealscope set-password --home /opt/dealscope
+# runuser -u dealscope -- /opt/dealscope/dealscope upgrade && systemctl restart dealscope
+# journalctl -u dealscope -f
+```
+
+**Removing the service:** as root:
+
+```sh
+# systemctl disable --now dealscope
+# rm /etc/systemd/system/dealscope.service && systemctl daemon-reload
+# userdel dealscope
+```
+
+`/opt/dealscope` still holds your data until you delete it.
 
 ## First run
 
-1. Open <http://127.0.0.1:8780>. On your own computer you're the owner straight away, with no password, because nothing else can reach it.
+1. Open <http://127.0.0.1:8780>. On your own computer you're the owner straight away, with no password, because nothing else can reach it. If you set a password (the system service asks for one), sign in with it.
 2. Open **Settings** and type your **home city or ZIP** and a **radius in miles**. Dealscope has no default location and never asks for coordinates; it looks the city up in an offline list of US places. In the **Sources** section, turn sources on or off and pick your **Craigslist regions** (the nearest are suggested).
 3. Optional: add eBay keys ([eBay setup](#ebay-setup)). Without them, Dealscope still searches the other three sites, but its product catalog is much weaker.
 4. Create a **search** ("garmin") to browse a category, or a **want** ("Fenix 8 51mm sapphire under $600") for one product. Press Run, or ask your AI assistant.
@@ -45,7 +120,7 @@ Dealscope is a remote MCP server: its endpoint is `/mcp` on the same address as 
 
 An assistant signs in one of two ways:
 
-- **OAuth**, for apps that sign in for you, such as chat apps on the web. Add `https://your-domain/mcp` as a remote MCP server (or "custom connector") and choose OAuth. The app registers itself with Dealscope (dynamic client registration) and sends you to Dealscope's sign-in page, where you approve it. Each person who adds it connects as themselves and sees only their own data. Connected apps are listed on the Account page, where you can disconnect them.
+- **OAuth**, for apps that sign in for you, such as chat apps on the web. Add `https://your-domain/mcp` as a remote MCP server (or "custom connector") and choose OAuth; if the app asks how it identifies itself, choose automatic (dynamic) client registration. The app registers itself with Dealscope and sends you to Dealscope's sign-in page, where you approve it. Each person who adds it connects as themselves and sees only their own data. Connected apps are listed on the Account page, where you can disconnect them.
 - **A personal access token**, for apps you configure yourself: command-line agents, editors, scripts. Create one on your **Account** page and have the app send it as `Authorization: Bearer <token>`. Each token is named, so the activity log shows which one did what; revoke it there too. On your own computer, before sign-in is set up, no token is needed.
 
 Apps configured with a file usually take something like this (the file and the exact keys differ between apps):
@@ -61,7 +136,7 @@ Apps configured with a file usually take something like this (the file and the e
 }
 ```
 
-**Apps that connect from their maker's servers** (most chat apps, such as claude.ai) need Dealscope at a public https address on the standard port (443), so they work with Dealscope on a server, not on your own computer. A desktop app whose connectors work that way can still reach a local Dealscope through a local bridge such as [mcp-remote](https://github.com/geelen/mcp-remote), a community tool that needs Node.js, added as a local MCP server:
+**Apps that connect from their maker's servers** (most chat apps on the web and phone) need Dealscope at a public https address on the standard port (443), so they work with Dealscope on a server, not on your own computer. A desktop app whose connectors work that way can still reach a local Dealscope through a local bridge such as [mcp-remote](https://github.com/geelen/mcp-remote), a community tool that needs Node.js, added as a local MCP server:
 
 ```json
 {
@@ -74,57 +149,64 @@ Apps configured with a file usually take something like this (the file and the e
 }
 ```
 
-**Claude, step by step** (the setup Dealscope is tested with):
-
-|                               | On your computer                                                      | On your server                                                                         |
-| ----------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| **Claude Code**               | `claude mcp add --transport http dealscope http://127.0.0.1:8780/mcp` | the same with `https://your-domain/mcp` and `--header "Authorization: Bearer <token>"` |
-| **claude.ai** (web and phone) | can't reach your computer                                             | Customize → Connectors → + Add → Add custom connector → `https://your-domain/mcp`      |
-| **Claude Desktop**            | through the local bridge above (`claude_desktop_config.json`)         | the same custom connector as claude.ai                                                 |
-
-For claude.ai, choose **OAuth** as the sign-in method and, if asked how Claude identifies itself, **Automatic registration (DCR)**, then click **Connect**. On a Team or Enterprise plan, an owner of the Claude organization adds the connector first (Organization settings → Connectors), then each member clicks Connect.
-
-Then ask: "did you find anything good for me?" Everything an assistant changes shows in the **Activity** page under its name, and can be undone.
+Once it's connected, ask: "did you find anything good for me?" Everything an assistant changes shows in the **Activity** page under its name, and can be undone.
 
 ## Running it on a server
 
-Run Dealscope on a server (a VPS) to reach it from anywhere and connect claude.ai. The same executable runs there; only settings differ. [`deploy/`](deploy/) has a hardened systemd unit and Caddy and Apache configs, with these steps in their comments.
+Run Dealscope on a server (a VPS, or a machine at home) to reach it from anywhere, and from assistants that connect from their maker's servers. Install it [in a folder](#in-a-folder) or [as a system service](#as-a-system-service); only settings differ from running it on your own computer. [`deploy/`](deploy/) has Caddy and Apache configs for the HTTPS part.
 
 **Sign-in comes first.** Dealscope refuses to start reachable from other machines until the owner has a password. "Reachable" means any of: a listen address other than loopback, a trusted reverse proxy, a non-loopback name in `trusted_hosts`, or a `public_url`.
 
-1. **Install** the release into `/opt/dealscope`, owned by a `dealscope` system user, and install [`deploy/dealscope.service`](deploy/dealscope.service) (`Restart=on-failure`, `--home /opt/dealscope`, writes only to that folder). Don't start it yet.
-2. **Set your password** in a terminal on the server, as the `dealscope` user so the files it creates belong to it:
+1. **Set your password** in a terminal in Dealscope's folder, as the user that will run Dealscope, so the files it creates belong to that user:
 
    ```sh
-   sudo -u dealscope /opt/dealscope/dealscope set-password --home /opt/dealscope
+   $ ./dealscope set-password
    ```
 
-   It asks for a username and the password, and creates the database and `config.toml`. Sign-in is now on, for everyone. The same command replaces a forgotten password later, with Dealscope running or not.
-3. **Put HTTPS in front of it.** Use Caddy with [`deploy/Caddyfile.example`](deploy/Caddyfile.example), which gets and renews the certificate itself, or Apache with [`deploy/apache.conf.example`](deploy/apache.conf.example) and certbot. Dealscope keeps listening on `127.0.0.1`; only ports 443 (and 80, for renewals) are open in the firewall.
-4. **Tell Dealscope about the proxy and the domain** in `/opt/dealscope/config.toml`, then start it (`sudo systemctl enable --now dealscope`). Both lines are already in its `[server]` section (`public_url` commented out): edit them rather than adding a second `[server]`, which Dealscope would refuse.
+   It asks for a username and the password, and creates the database and `config.toml`. Sign-in is now on, for everyone. The same command replaces a forgotten password later, with Dealscope running or not. The system service's `install.sh` already asked for it.
+
+2. **Put HTTPS in front of it.**
+   - **Caddy:** use [`deploy/Caddyfile.example`](deploy/Caddyfile.example). Caddy gets and renews the certificate itself.
+   - **Apache:** use [`deploy/apache.conf.example`](deploy/apache.conf.example) and certbot.
+
+   Dealscope keeps listening on `127.0.0.1`. Only ports 443 (and 80, for renewals) are open in the firewall.
+
+3. **Tell Dealscope about the proxy and the domain** in `config.toml`, then start it, or restart it if it's running. With the system service, `# sh install.sh --proxy … --public-url …` does this and restarts it. Both lines are already in its `[server]` section (`public_url` commented out): edit them rather than adding a second `[server]`, which Dealscope would refuse.
 
    ```toml
    [server]
    trusted_proxies = ["127.0.0.1"]           # believe X-Forwarded-For/-Proto from the proxy only
-   public_url = "https://deals.example.com"  # used by OAuth (claude.ai) and invite links
+   public_url = "https://deals.example.com"  # used by OAuth sign-in and invite links
    ```
+
+   **With the proxy on another machine,** for example a VPS forwarding over a tunnel to Dealscope at home:
+   - Set `host` to this machine's address on that network.
+   - Put the proxy's address, as Dealscope sees it, in `trusted_proxies`.
 
    Until this is done, the proxy's address shows a page saying Dealscope isn't set up for it yet, with these steps.
 
    `public_url`'s host name is trusted automatically; add other names in `trusted_hosts` only if people reach Dealscope under more than one.
-5. **Check the sources from the server:** Sources page → "test now" for each. Marketplaces sometimes block or challenge datacenter addresses even at personal volume. A blocked source shows as blocked, and Dealscope doesn't try to get around it. If one matters to you, run Dealscope on a home machine instead and give claude.ai access through the reverse proxy or a tunnel.
+
+4. **Check the sources from the server:** Sources page → "test now" for each. Marketplaces sometimes block or challenge datacenter addresses even at personal volume. A blocked source shows as blocked, and Dealscope doesn't try to get around it. If one matters to you, run Dealscope on a home machine instead and give your assistants access through the reverse proxy or a tunnel.
 
 **Sessions:** sign-in cookies are `HttpOnly`, `SameSite=Strict` and `Secure` over HTTPS, and last 30 days from their last use. Failed sign-ins are rate-limited per username and per address. Changing your password signs out your other sessions.
 
 **Backups:** Dealscope copies its database to `data/backups/dealscope-YYYY-MM-DD.db` at startup and daily, keeping the last 7. To restore one: stop Dealscope, delete `data/dealscope.db` and its `-wal` and `-shm` files, copy the backup to `data/dealscope.db`, and start it. The image cache doesn't need backing up. To keep copies off the server, copy `data/backups/` elsewhere with your usual tools.
 
-**Logs** are in `logs/`, rotated. With systemd, `journalctl -u dealscope` shows them too.
+**Logs** are in `logs/`, rotated. The owner can also read them on the Admin page.
+
+**Moving to another machine:**
+
+1. Stop Dealscope.
+2. Copy its folder to the new machine. `config.toml`, `.env` and `data/` are enough: the rest comes with any release. For the system service, copy them into `/opt/dealscope`, then run `install.sh`.
+3. Change `host`, `trusted_proxies` or `public_url` if the new machine's network differs.
+4. Start it there.
 
 ## Friends
 
 **Inviting:** on the **Admin** page, invite someone. You get a link that works once, for 7 days; send it yourself (Dealscope has no email). Your friend picks a username and password, and has their own searches, wants and assistant connection. Invites need sign-in set up first.
 
-**Managing:** the Admin page lists everyone, can disable and re-enable people (disabling ends their sessions, tokens and connected apps at once), makes one-use password-reset links (valid 24 hours), and shows usage per person: runs, requests to each site, searches and wants. If you forget your own password, run `dealscope set-password` on the machine Dealscope runs on.
+**Managing:** the Admin page lists everyone, can disable and re-enable people (disabling ends their sessions, tokens and connected apps at once), makes one-use password-reset links (valid 24 hours), and shows usage per person: runs, requests to each site, searches and wants. If you forget your own password, run `$ ./dealscope set-password` in Dealscope's folder on the machine it runs on (with the system service, the `runuser` command in [As a system service](#as-a-system-service)).
 
 **Quotas** apply to members; the owner has none. Change them on the Admin page or in `config.toml`'s `[quotas]`:
 
@@ -162,7 +244,7 @@ eBay is optional, but it's where Dealscope learns its product catalog: models, s
 2. **Apply for the Marketplace Account Deletion exemption.** eBay disables production keys until you either run an endpoint for its account-deletion notices or are exempt. In the developer portal, under your production keyset's Alerts & Notifications, choose the exemption and the reason "I do not persist eBay data". Dealscope never stores eBay member data (no seller names, IDs or feedback), and keeps eBay listing data at most 6 hours. Check that the keyset shows as enabled afterwards.
 3. **Put the keys in `.env`** in the home folder (see `.env.example`), and restart:
 
-   ```sh
+   ```ini
    DEALSCOPE_EBAY_CLIENT_ID=your-production-client-id
    DEALSCOPE_EBAY_CLIENT_SECRET=your-production-client-secret
    ```
@@ -185,12 +267,12 @@ eBay is optional, but it's where Dealscope learns its product catalog: models, s
 Requires [Bun](https://bun.com) 1.4.5 or later. See [CONTRIBUTING.md](CONTRIBUTING.md) for how the code is organized, adding a source, the catalog, fixtures and tests.
 
 ```sh
-bun install
-bun run hooks      # once per clone: refuse commits with secrets or personal data
-bun run dev        # server with file watching, using dev-home/ as the home
-bun test
-bun run check      # Biome, tsc, dependency-cruiser, repo checks
-bun run build      # release executables for all four platforms in dist/
+$ bun install
+$ bun run hooks      # once per clone: refuse commits with secrets or personal data
+$ bun run dev        # server with file watching, using dev-home/ as the home
+$ bun test
+$ bun run check      # Biome, tsc, dependency-cruiser, repo checks
+$ bun run build      # release executables for all four platforms in dist/
 ```
 
 ## License

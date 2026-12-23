@@ -23,7 +23,7 @@ const ServerSchema = z
      * IP address. Empty: forwarded headers are ignored.
      */
     trusted_proxies: z.array(z.string().min(1)).default([]),
-    /** The address people and claude.ai use, e.g. https://deals.example.com (OAuth needs it). */
+    /** The address people and their assistants use, e.g. https://deals.example.com (OAuth needs it). */
     public_url: z
       .url({ protocol: /^https?$/ })
       .transform((u) => u.replace(/\/+$/, ""))

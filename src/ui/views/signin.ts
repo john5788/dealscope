@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Pages for people who aren't signed in yet (design §4.2, §4.5): sign-in, accepting an invite and
-// using a password-reset link. And the OAuth consent screen, where claude.ai asks to connect as
+// using a password-reset link. And the OAuth consent screen, where an AI assistant asks to connect as
 // you. Each finishes by reloading, so the page starts again as the signed-in person.
 import { ApiError } from "../api.ts";
 import { acceptInvite, authorize, authorizeInfo, checkInvite, signIn, useReset } from "../auth.ts";
@@ -154,7 +154,7 @@ export function resetPage(token: string): HTMLElement {
   );
 }
 
-/** The OAuth consent screen (design §4.2): connect an app such as claude.ai as you. */
+/** The OAuth consent screen (design §4.2): connect an app (an AI assistant) as you. */
 export function authorizePage(query: string, me: { username: string }): HTMLElement {
   const params = Object.fromEntries(new URLSearchParams(query));
   const el = h("main", { class: "signin" }, h("p", { class: "muted" }, "Loading…"));

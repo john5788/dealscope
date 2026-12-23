@@ -58,6 +58,26 @@ jobs:
           exe=$(echo smoke/dealscope-*/dealscope)
           "$exe" --version
           bun scripts/smoke.ts "$exe"
+      # The runners have systemd: install the archive as a service the way the README says, start
+      # it, then open it behind a proxy (which needs the owner's password) and run the script again.
+      - name: Install as a service (Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -x
+          installer=$(echo smoke/dealscope-*/install.sh)
+          sudo sh "$installer" </dev/null
+          systemctl is-active dealscope
+          curl -fsS -H 'Host: localhost' http://127.0.0.1:8780/health
+          test "$(stat -c %U /opt/dealscope/data/dealscope.db)" = dealscope
+          test ! -e /opt/dealscope/install.sh
+          test "$(stat -c %a /opt/dealscope/.env)" = 600
+          echo 'correct horse battery staple' |
+            sudo runuser -u dealscope -- /opt/dealscope/dealscope set-password --home /opt/dealscope
+          sudo sh "$installer" --proxy 127.0.0.1 --public-url https://deals.example.com </dev/null
+          grep -x 'public_url = "https://deals.example.com"' /opt/dealscope/config.toml
+          grep -x 'trusted_proxies = \["127.0.0.1"\]' /opt/dealscope/config.toml
+          curl -fsS -H 'Host: deals.example.com' http://127.0.0.1:8780/health
       - name: Smoke test (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

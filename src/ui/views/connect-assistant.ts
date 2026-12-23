@@ -2,9 +2,9 @@
 // "Connect an AI assistant" on the Account page (design §4, §13). Dealscope is a remote MCP server
 // at /mcp, so any assistant that supports remote MCP servers can use it: apps that sign in for
 // you use OAuth (they register themselves, and you approve them here); apps you configure
-// yourself send a personal access token. The generic part comes first, then Claude, step by step,
-// as a worked example. What applies depends on where Dealscope is: apps that connect from their
-// maker's servers can't reach this computer, or anything that isn't https on the standard port.
+// yourself send a personal access token. It names no particular assistant: Dealscope works with
+// any of them. What applies depends on where Dealscope is: apps that connect from their maker's
+// servers can't reach this computer, or anything that isn't https on the standard port.
 import { h, toast } from "../dom.ts";
 
 /** Text to copy, with a Copy button. */
@@ -37,20 +37,18 @@ export function isLocalAddress(origin: string): boolean {
   return host === "localhost" || host === "::1" || /^127\./.test(host);
 }
 
-/** Why apps connecting from their maker's servers (claude.ai and the like) can't reach this address. */
+/** Why apps connecting from their maker's servers (most chat apps) can't reach this address. */
 export function cloudProblem(origin: string): string | null {
   const url = new URL(origin);
   if (isLocalAddress(origin))
-    return "This Dealscope is on this computer, so apps that connect from their maker's servers (most chat apps, such as claude.ai) can't reach it. Assistants running on this computer can. For the others, run Dealscope on a server with a public https address (see “Running it on a server” in the README), or use a local bridge (below).";
+    return "This Dealscope is on this computer, so apps that connect from their maker's servers (most chat apps on the web and phone) can't reach it. Assistants running on this computer can. For the others, run Dealscope on a server with a public https address (see “Running it on a server” in the README), or use a local bridge (below).";
   if (url.protocol !== "https:")
-    return `Apps that connect from their maker's servers (most chat apps, such as claude.ai) need an https address, and this page is open at ${origin}. Put Dealscope behind a reverse proxy with a certificate (see “Running it on a server” in the README).`;
+    return `Apps that connect from their maker's servers (most chat apps on the web and phone) need an https address, and this page is open at ${origin}. Put Dealscope behind a reverse proxy with a certificate (see “Running it on a server” in the README).`;
   if (url.port)
-    return `Apps that connect from their maker's servers (most chat apps, such as claude.ai) expect the standard https port (443), and this address uses port ${url.port}. Put Dealscope behind a reverse proxy on 443.`;
+    return `Apps that connect from their maker's servers (most chat apps on the web and phone) expect the standard https port (443), and this address uses port ${url.port}. Put Dealscope behind a reverse proxy on 443.`;
   return null;
 }
 
-const steps = (...items: (HTMLElement | string | false)[]) =>
-  h("ol", { class: "steps" }, ...items.filter(Boolean).map((i) => h("li", null, i)));
 const b = (s: string) => h("strong", null, s);
 const ASK = "“did you find anything good for me?”";
 
@@ -78,7 +76,7 @@ export function connectAssistantSection(opts: { origin: string; signInEnabled: b
         "li",
         null,
         b("Apps that sign in for you"),
-        " (OAuth): choose OAuth when you add the address. The app registers itself with Dealscope and sends you here to sign in and approve it; it then shows under Connected apps below.",
+        " (OAuth): choose OAuth when you add the address. If the app asks how it identifies itself, choose automatic (dynamic) client registration. The app registers itself with Dealscope and sends you here to sign in and approve it; it then shows under Connected apps below.",
         problem && h("span", { class: "muted" }, ` ${problem}`),
       ),
       h(
@@ -112,95 +110,6 @@ export function connectAssistantSection(opts: { origin: string; signInEnabled: b
     ),
   );
 
-  const claudeApps = h(
-    "div",
-    { class: "panel" },
-    h("h3", null, "Example: claude.ai, the Claude phone apps and Claude Desktop"),
-    problem
-      ? h("p", { class: "muted" }, "Not from this address: see above.")
-      : [
-          steps(
-            h(
-              "span",
-              null,
-              "In Claude, open ",
-              b("Customize → Connectors"),
-              " (",
-              b("Settings → Connectors"),
-              " in some versions), click ",
-              b("+ Add"),
-              ", then ",
-              b("Add custom connector"),
-              ".",
-            ),
-            h(
-              "span",
-              null,
-              "Paste the address above, name it Dealscope if asked, and click ",
-              b("Continue"),
-              ".",
-            ),
-            h(
-              "span",
-              null,
-              "For the sign-in method, choose ",
-              b("OAuth"),
-              ". If Claude asks how it identifies itself, choose ",
-              b("Automatic registration (DCR)"),
-              ". Click ",
-              b("Add"),
-              ", then ",
-              b("Connect"),
-              ", and approve it here.",
-            ),
-            h(
-              "span",
-              null,
-              "In a chat, turn Dealscope on from the ",
-              b("+"),
-              " menu under ",
-              b("Connectors"),
-              `, and ask ${ASK}`,
-            ),
-          ),
-          h(
-            "p",
-            { class: "muted small" },
-            "On a Team or Enterprise plan, an owner of the Claude organization adds the connector first (Organization settings → Connectors); then you click Connect. Free plans allow one custom connector.",
-          ),
-        ],
-  );
-
-  const claudeCode = h(
-    "div",
-    { class: "panel" },
-    h("h3", null, "Example: Claude Code"),
-    tokenNeeded
-      ? steps(
-          "Create a personal access token below.",
-          h(
-            "span",
-            null,
-            "Run the command it shows, in a terminal. It looks like this:",
-            h(
-              "pre",
-              { class: "secret" },
-              `claude mcp add --transport http dealscope ${mcp} --header "Authorization: Bearer <your token>"`,
-            ),
-          ),
-          `Start Claude Code and ask ${ASK}`,
-        )
-      : steps(
-          h(
-            "span",
-            null,
-            "Run this in a terminal:",
-            copyBox(`claude mcp add --transport http dealscope ${mcp}`),
-          ),
-          `Start Claude Code and ask ${ASK}`,
-        ),
-  );
-
   const bridge =
     local &&
     h(
@@ -210,7 +119,7 @@ export function connectAssistantSection(opts: { origin: string; signInEnabled: b
       h(
         "p",
         { class: "muted" },
-        "Desktop apps whose connectors work from their maker's servers can still use a Dealscope on this computer through mcp-remote, a community bridge that needs Node.js, added as a local MCP server. In Claude Desktop, that's claude_desktop_config.json (Settings → Developer → Edit Config); other apps take the same command and arguments:",
+        "Desktop apps whose connectors work from their maker's servers can still use a Dealscope on this computer through mcp-remote, a community bridge that needs Node.js, added as a local MCP server in the app's settings or config file, with this command and arguments:",
       ),
       copyBox(
         JSON.stringify(
@@ -244,7 +153,6 @@ export function connectAssistantSection(opts: { origin: string; signInEnabled: b
     ),
     generic,
     bridge,
-    claudeApps,
-    claudeCode,
+    h("p", null, `Once it's connected, ask it ${ASK}`),
   );
 }

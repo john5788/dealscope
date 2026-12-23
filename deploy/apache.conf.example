@@ -11,14 +11,13 @@
 #   trusted_proxies = ["127.0.0.1"]
 #   public_url = "https://deals.example.com"
 #
-# Set the owner's password first with `dealscope set-password` (see dealscope.service): Dealscope
+# Set the owner's password first with `dealscope set-password` (README: "Running it on a server"): Dealscope
 # won't start with these settings until sign-in is set up.
 #
 # Then:
-#   Claude Code:   claude mcp add --transport http dealscope https://deals.example.com/mcp \
-#                    --header "Authorization: Bearer <a token from your Account page>"
-#   claude.ai:     Settings → Connectors → Add custom connector → https://deals.example.com/mcp
-#                  (it signs in with OAuth; each person connects as themselves)
+#   assistants:    add https://deals.example.com/mcp as a remote MCP server. Apps that sign in
+#                  for you use OAuth (each person connects as themselves); others send a token
+#                  from your Account page as "Authorization: Bearer <token>"
 #   friends:       Admin → Invite someone, and send them the link
 
 <VirtualHost *:80>
@@ -40,15 +39,15 @@
 
     # Hosting panels (Virtualmin, cPanel and others) often add `ProxyPass /.well-known !` so
     # certificate renewals are answered from the document root. That also hides Dealscope's OAuth
-    # discovery from claude.ai. Keep the panel's line, but put these two above it; Apache uses
-    # the first ProxyPass that matches, and renewals (/.well-known/acme-challenge/) still match
-    # the panel's line.
+    # discovery from assistants that sign in with OAuth. Keep the panel's line, but put these two
+    # above it; Apache uses the first ProxyPass that matches, and renewals
+    # (/.well-known/acme-challenge/) still match the panel's line.
     #   ProxyPass /.well-known/oauth-authorization-server http://127.0.0.1:8780/.well-known/oauth-authorization-server
     #   ProxyPass /.well-known/oauth-protected-resource  http://127.0.0.1:8780/.well-known/oauth-protected-resource
 
     ProxyPass        / http://127.0.0.1:8780/
     ProxyPassReverse / http://127.0.0.1:8780/
 
-    # A search started from Claude can take a while; don't cut it off at Apache's default.
+    # A search started from an assistant can take a while; don't cut it off at Apache's default.
     ProxyTimeout 300
 </VirtualHost>

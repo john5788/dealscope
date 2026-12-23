@@ -1,10 +1,14 @@
-# Example systemd unit for Dealscope on a server (design §4.3).
+# Hardened systemd unit for Dealscope on a server (design §4.3).
 #
 # Everything Dealscope writes stays in its home folder, /opt/dealscope here: the executable,
 # config.toml, .env (eBay keys), data/ (database, image cache, daily backups) and logs/.
 #
+# install.sh, next to this file, installs it and does the steps below. As root: `sh install.sh`.
+#
+# By hand:
 #   sudo useradd --system --home /opt/dealscope --shell /usr/sbin/nologin dealscope
 #   sudo mkdir -p /opt/dealscope && sudo tar -xzf dealscope-*.tar.gz -C /opt/dealscope --strip-components=1
+#   sudo rm /opt/dealscope/install.sh /opt/dealscope/dealscope.service
 #   sudo chown -R dealscope:dealscope /opt/dealscope
 #   sudo cp dealscope.service /etc/systemd/system/ && sudo systemctl daemon-reload
 #   sudo -u dealscope /opt/dealscope/dealscope set-password --home /opt/dealscope

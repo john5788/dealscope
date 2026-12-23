@@ -57,7 +57,7 @@ src/
   ui/           the web UI (plain TypeScript, no framework), talking to /api only
 tests/          mirrors src/; fixtures/ holds sanitized and synthetic responses
 docs/design/    the design
-deploy/         example systemd unit, Caddy and Apache configs
+deploy/         install script, systemd unit, Caddy and Apache configs
 ```
 
 Dependencies point one way: `domain` ← `sources`, `db` ← `services`, `catalog`, `auth` ← `ops` ← `api`, `mcp`. The UI reaches the server only over HTTP. dependency-cruiser enforces this (`.dependency-cruiser.cjs`), and `bun run check` fails on a wrong import.

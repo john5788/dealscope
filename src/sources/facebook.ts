@@ -7,6 +7,7 @@ import { load } from "cheerio/slim";
 import { z } from "zod";
 import { milesToKm } from "../domain/location.ts";
 import { parsePrice } from "../domain/text.ts";
+import { withoutQuery } from "./http.ts";
 import {
   type Availability,
   type ListingDetails,
@@ -103,8 +104,8 @@ async function fetchToken(text: string, ctx: SourceContext): Promise<Cursor> {
   for (const url of urls) {
     const res = await ctx.http.request({ url, headers: HEADERS });
     if (isLoginWall(res.url, res.text))
-      throw new SourceBlocked(`facebook: login wall at ${res.url}`);
-    last = `HTTP ${res.status} from ${res.url}`;
+      throw new SourceBlocked(`facebook: login wall at ${withoutQuery(res.url)}`);
+    last = `HTTP ${res.status} from ${withoutQuery(res.url)}`;
     if (res.status !== 200) continue;
     const lsd = extractToken(res.text);
     if (lsd) return { lsd, referer: res.url };

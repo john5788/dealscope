@@ -53,13 +53,32 @@ const CHALLENGE_MARKERS = [
 
 /** A challenge page or bot wall, whatever the status code. */
 /** For the server log: what a refusing response said, briefly. */
+/**
+ * A URL without its query string or fragment, for messages and the log. Searches carry the
+ * person's words (and sometimes their location) there, and those are never logged or shown to
+ * anyone else; the path never holds them.
+ */
+export function withoutQuery(url: string): string {
+  try {
+    const u = new URL(url);
+    return u.origin + u.pathname;
+  } catch {
+    return url.split(/[?#]/)[0] ?? "";
+  }
+}
+
+/**
+ * What the log keeps about a refused response. Not the body: a block or error page can echo the
+ * search words back.
+ */
 function responseDetail(res: HttpResponse): Record<string, unknown> {
   const retryAfter = res.headers.get("retry-after");
+  const type = res.headers.get("content-type");
   return {
     status: res.status,
-    url: res.url,
+    url: withoutQuery(res.url),
     ...(retryAfter ? { retryAfter } : {}),
-    body: res.text.replace(/\s+/g, " ").trim().slice(0, 300),
+    ...(type ? { contentType: type } : {}),
   };
 }
 
@@ -122,16 +141,19 @@ export function createHttpClient(opts: HttpOptions): HttpClient {
       }
       if (looksLikeChallenge(res.status, res.headers, res.text)) {
         throw new SourceBlocked(
-          `${opts.source}: challenge page at ${res.url}`,
+          `${opts.source}: challenge page at ${withoutQuery(res.url)}`,
           responseDetail(res),
         );
       }
       if (res.status === 403) {
-        throw new SourceBlocked(`${opts.source}: HTTP 403 at ${res.url}`, responseDetail(res));
+        throw new SourceBlocked(
+          `${opts.source}: HTTP 403 at ${withoutQuery(res.url)}`,
+          responseDetail(res),
+        );
       }
       if (res.status === 429 || res.status >= 500) {
         lastError = new SourceError(
-          `${opts.source}: HTTP ${res.status} at ${res.url}`,
+          `${opts.source}: HTTP ${res.status} at ${withoutQuery(res.url)}`,
           responseDetail(res),
         );
         continue;

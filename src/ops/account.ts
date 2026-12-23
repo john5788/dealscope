@@ -77,7 +77,7 @@ export const revokeTokenOp = op({
 
 export const listConnectedApps = op({
   name: "list_connected_apps",
-  summary: "Apps you've connected with OAuth, such as claude.ai",
+  summary: "Apps you've connected with OAuth, such as chat apps on the web",
   input: z.object({ ...ListOpts }).strict(),
   output: listOf(AppOut),
   rest: { method: "GET", path: "/api/account/apps" },

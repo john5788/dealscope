@@ -226,10 +226,18 @@ The code is the same in both modes. Only settings differ.
 
 ### 4.3 Running on a server
 
-- **Install** by putting the release folder in place, for example `/opt/dealscope`, owned by the service user, set the owner's password with `dealscope set-password` as that user, and run it under a **systemd unit** with `Restart=on-failure` and `--home /opt/dealscope`. Code, data, config and logs all stay in that one folder. The README walks through it, with the example unit and the Caddy and Apache configs in `deploy/`. There's no Docker image.
+- **Install** by putting the release folder in place, for example `/opt/dealscope`, owned by the service user, set the owner's password with `dealscope set-password` as that user, and keep it running however the owner likes. The optional **systemd unit** runs it with `Restart=on-failure` and `--home /opt/dealscope`. Code, data, config and logs all stay in that one folder. There's no Docker image.
+- `deploy/install.sh` is an optional convenience: it does all of that with the unit on a systemd Linux machine, run as root. It's POSIX `sh`, so a minimal Debian needs nothing extra:
+  - **Where the release comes from:** in an extracted Linux release, it installs that release. On its own, it downloads the latest release for the machine (x86_64, x86_64 musl or arm64) and checks it against `SHA256SUMS`.
+  - **First checks:** it runs the executable's `--version` first, so a wrong build or a VM CPU type without AVX2 fails with a clear message rather than a restart loop.
+  - **What it sets up:** the `dealscope` system user, `/opt/dealscope`, `config.toml`, an empty `.env` (mode 600) and the unit. On a fresh install it asks for the owner's password in the terminal.
+  - **Settings:** `--public-url`, `--proxy` and `--listen` set those `[server]` lines.
+  - **Starting:** it then starts Dealscope and checks `/health`, unless Dealscope would be reachable from elsewhere while the owner still has no password.
+  - **Running it again** keeps the executable, `config.toml`, `.env` and `data/`, and refreshes the unit and the settings given. Upgrades stay with `dealscope upgrade`.
+  - **The script and the unit aren't copied into `/opt/dealscope`:** the service user owns that folder, and must not be able to change what root runs.
 - **Firewall:** expose only 443 (and 80 for certificate renewal). Dealscope's own port stays private behind the proxy.
 - **Backups:** a daily SQLite online backup (`VACUUM INTO`, written under a temporary name and then renamed) of `dealscope.db` into `data/backups/dealscope-YYYY-MM-DD.db`, at startup and daily, keeping the last 7; the backups taken before migrations are kept separately. Cached images don't need backing up. The same daily housekeeping drops expired sessions and OAuth codes, and request counts older than 35 days.
-- `deploy/dealscope.service` (a hardened systemd unit), `deploy/Caddyfile.example` and `deploy/apache.conf.example` are the examples, with the first-start steps in their comments.
+- `deploy/dealscope.service` (a hardened systemd unit), `deploy/Caddyfile.example` and `deploy/apache.conf.example` are the examples, with the steps by hand in their comments.
 - **Marketplaces may treat a server differently from a home connection.** A VPS has a datacenter IP address, and Facebook, OfferUp and Craigslist sometimes block or challenge datacenter ranges even at personal volume. Search location is unaffected, because coordinates are sent with each search.
   - Before relying on the server, run the live source tests from it.
   - If a source is blocked there, it shows as blocked in the Sources page. Per §2.6, Dealscope doesn't route around it with proxies.
@@ -303,7 +311,7 @@ dealscope/                  the home folder
 
 - **No macOS build.** Linux and Windows only; GitHub's macOS runners kept stalling CI and releases.
 
-- **Packaging:** each release asset contains the executable, `README`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `config.example.toml`, in a folder named `dealscope-<version>-<platform>`. Linux ships as `.tar.gz`, which keeps the executable bit; Windows ships as `.zip`. A `SHA256SUMS` file goes alongside.
+- **Packaging:** each release asset contains the executable, `README`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `config.example.toml`, in a folder named `dealscope-<version>-<platform>`. Linux ships as `.tar.gz`, which keeps the executable bit, and also carries `install.sh` and `dealscope.service`; Windows ships as `.zip`. A `SHA256SUMS` file goes alongside.
 - **GitHub Actions:**
   - on every push: `bun run check` and `bun test`
   - on a version tag: build all targets on an Ubuntu runner, then run a **smoke test on real Linux and Windows runners** (start it with a temporary home, check `GET /health`, stop it, and confirm nothing was written outside the home), then attach the archives to the GitHub release
@@ -1154,7 +1162,7 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
 - [x] **Activity view:** who did what, newest first, with Undo.
 - [x] **Suggestions:** pending preference suggestions with Accept and Dismiss.
 - [ ] **Sign-in page**, and an **invite acceptance page** for choosing a username and password. *(Milestone 11, with sign-in.)*
-- [x] **Account page:** set up sign-in (the owner's first password and username) or change password, a **Connect an AI assistant** section (for the address the page is open at: first what any MCP client needs, the address to copy, OAuth or a token, and a generic file config; why apps connecting from their maker's servers can't reach this address, when they can't; a local mcp-remote bridge on a local install; then Claude as a worked example: the claude.ai custom connector, and Claude Code with or without a token; copy buttons), personal access tokens (create, name, revoke; shown once, with the `claude mcp add` line to copy), connected apps (OAuth grants), sign out of other sessions, sign out.
+- [x] **Account page:** set up sign-in (the owner's first password and username) or change password, a **Connect an AI assistant** section (for the address the page is open at: first what any MCP client needs, the address to copy, OAuth or a token, and a generic file config; why apps connecting from their maker's servers can't reach this address, when they can't; a local mcp-remote bridge on a local install; copy buttons; it names no particular assistant), personal access tokens (create, name, revoke; shown once, as the header and the bare token to copy), connected apps (OAuth grants), sign out of other sessions, sign out.
 - [x] **Sign-in, invite and reset pages**, and the **OAuth consent screen** (`#/authorize`), which opens after sign-in when someone arrives from claude.ai.
 - [x] **Settings page:** home city (autocomplete) and radius in miles, default schedule, and a **Sources** section: one row per source the owner enabled, each with on/off, an optional location and radius, and the options generated from the source's settings schema; Craigslist adds the region picker with nearby regions suggested.
 - [x] **Source settings on searches and wants:** an "Options" panel to override the source settings for that search or want, and the effective-settings summary line in the header.
@@ -1184,7 +1192,7 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
   - what it is
   - downloading the executable for your platform, running it from its own folder, and the first-run warnings on Windows and Linux
   - first-run setup of the home location
-  - connecting an AI assistant: any MCP client (OAuth or a token), with Claude Code, Claude Desktop and claude.ai step by step
+  - connecting an AI assistant: any MCP client (OAuth or a token), naming no particular assistant
   - running it on a server: systemd, reverse proxy, HTTPS, sign-in, backups
   - inviting friends, quotas, and what's shared between users
   - each source's limits
@@ -1290,7 +1298,8 @@ dealscope/
     live/*.live.test.ts     # real network checks, run only with `bun run test:live`
     evals/tool-selection.yaml  # realistic requests and expected tools; run on demand
   deploy/
-    dealscope.service       # example systemd unit
+    install.sh              # installs a release as a systemd service (§4.3)
+    dealscope.service       # hardened systemd unit
     Caddyfile.example
     apache.conf.example
 ```

@@ -1,11 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Release build (design §4.6): one executable per platform, all built from Linux, packaged with
-// README, LICENSE, THIRD-PARTY-NOTICES.txt, config.example.toml and .env.example, plus SHA256SUMS.
+// README, LICENSE, THIRD-PARTY-NOTICES.txt, config.example.toml and .env.example (Linux also with
+// install.sh and dealscope.service from deploy/), plus SHA256SUMS.
 //
 //   bun run build                     all targets
 //   bun run build bun-linux-x64       just these targets
 //   bun run build --no-package        executables only (dist/build/<target>/)
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import { thirdPartyNotices } from "./notices.ts";
@@ -97,6 +106,11 @@ function packageTarget(target: Target, exePath: string, version: string, notices
   for (const f of ["README.md", "LICENSE", "config.example.toml", ".env.example"])
     copyFileSync(join(root, f), join(dir, f));
   writeFileSync(join(dir, "THIRD-PARTY-NOTICES.txt"), notices);
+  if (!target.startsWith("bun-windows")) {
+    for (const f of ["install.sh", "dealscope.service"])
+      copyFileSync(join(root, "deploy", f), join(dir, f));
+    chmodSync(join(dir, "install.sh"), 0o755);
+  }
 
   const releaseDir = join(dist, "release");
   mkdirSync(releaseDir, { recursive: true });

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The owner's log window: the end of logs/dealscope.log, filtered by level or text.
 import { describe, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createLogger } from "../src/log.ts";
 import { parseLogLine, readServerLog } from "../src/services/server-log.ts";
@@ -11,7 +10,11 @@ import { makeTempDir } from "./helpers/tmp.ts";
 function logWith(lines: [level: "debug" | "info" | "warn" | "error", msg: string][]): string {
   const dir = makeTempDir("log");
   let t = Date.parse("2026-12-22T10:00:00Z");
-  const log = createLogger({ logsDir: dir, stdout: false, now: () => new Date((t += 1000)) });
+  const now = () => {
+    t += 1000;
+    return new Date(t);
+  };
+  const log = createLogger({ logsDir: dir, stdout: false, now });
   for (const [level, msg] of lines) log[level](msg, level === "warn" ? { code: 1 } : {});
   return join(dir, "dealscope.log");
 }
