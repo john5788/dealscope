@@ -125,6 +125,15 @@ export const ResultItemOut = z.object({
   tooMuch: z.boolean(),
   hidden: z.boolean(),
   wrongProduct: z.boolean(),
+  /** eBay only: auction, Buy It Now, Best Offer, with an auction's bids and end. */
+  buying: z
+    .object({
+      formats: z.array(z.enum(["auction", "buy_it_now", "best_offer"])),
+      currentBid: z.number().nullable(),
+      bids: z.number().nullable(),
+      endsAt: z.string().nullable(),
+    })
+    .nullable(),
   level: z.string().nullable(),
   modelId: z.number().nullable(),
   model: z.string().nullable(),

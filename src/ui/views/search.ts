@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A search (design §13): its header ("refreshed X ago", "removed by -/+ filters: N", the
-// effective settings), refresh in place, the filters with their counts, group by model, eBay in
-// its own section, the Options panel, schedule, run history, promote, archive and delete.
+// effective settings), refresh in place, the filters with their counts, group by model (eBay
+// mixed in, §7.7), the Options panel, schedule, run history, promote, archive and delete.
 import type { OpInput, OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { ask, confirmBox, fill, h, toast } from "../dom.ts";
@@ -126,14 +126,6 @@ export function filterBar(f: Filters, counts: Counts, onChange: () => void): HTM
   );
 }
 
-/** Rows split by source group: eBay is shown on its own (design §13). */
-export function splitEbay(items: readonly ResultItem[]) {
-  return {
-    local: items.filter((i) => i.source !== "ebay"),
-    ebay: items.filter((i) => i.source === "ebay"),
-  };
-}
-
 /** Group by model: each group with its count and price range. */
 export function groupRows(
   items: readonly ResultItem[],
@@ -153,16 +145,15 @@ export function groupRows(
     .filter((g) => g.rows.length > 0);
 }
 
-/** Tables for a set of rows: grouped or not, eBay apart. Shared by searches and Saved. */
+/** Tables for a set of rows: grouped by model or not. Shared by searches and Saved. */
 export function resultSections(
   items: readonly ResultItem[],
   groups: OpOutput<"get_results">["groups"],
   host: TableHost,
 ): HTMLElement[] {
-  const { local, ebay } = splitEbay(items);
   const out: HTMLElement[] = [];
   if (groups) {
-    for (const g of groupRows(local, groups)) {
+    for (const g of groupRows(items, groups)) {
       out.push(
         h(
           "section",
@@ -183,23 +174,8 @@ export function resultSections(
         ),
       );
     }
-  } else if (local.length) {
-    out.push(resultsTable(local, host));
-  }
-  if (ebay.length) {
-    out.push(
-      h(
-        "section",
-        { class: "ebay-section" },
-        h(
-          "h3",
-          null,
-          "eBay",
-          h("span", { class: "muted" }, " · shipped listings, asking prices (not sold prices)"),
-        ),
-        resultsTable(ebay, { ...host, showAge: true }),
-      ),
-    );
+  } else if (items.length) {
+    out.push(resultsTable(items, host));
   }
   return out;
 }

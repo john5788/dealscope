@@ -789,7 +789,12 @@ They come from titles and descriptions (rules), from Claude's reading of details
   - In a "Public Display", eBay content can't be mixed with non-eBay content (§8.1(b)). "Public Display" isn't defined.
   - Restricted APIs (pricing and sales data, which almost certainly includes Marketplace Insights) can't be fed into an AI tool eBay doesn't license, without written consent (§8.5).
 - **What this means in Dealscope:**
-  - **eBay listings and asking prices** are cached at most 6 hours, purged when the listing ends, and never kept as long-term price history. In the UI, eBay rows appear in their own visually separate section.
+  - **eBay listings and asking prices** are cached at most 6 hours, purged when the listing ends, and never kept as long-term price history.
+  - **Mixed into the results.** The owner read §8.1(b) and decided in December 2026 that an invite-only, signed-in instance isn't a "Public Display", so eBay rows sit in the same table as other sources. Each is labelled with its source and how it's sold.
+    - **Auction:** its bid count and time left.
+    - **Buy It Now** and **Best Offer** as badges.
+    - **An auction-only listing's price** is its current bid. It's labelled "current bid", scores as neutral on price, and gets no price drops, targets or near-retail adjustment (§11). It's also left out of the other results' price baseline.
+    - **Revisit** this if an instance is ever opened to the public.
   - **The catalog stores plain product facts only:** model names, axis values, aliases and MPNs. eBay prices and support counts are used **in memory** during mining (for example, to check whether a title word moves price and so belongs to a product's identity) and never persisted. This is the "facts-only" reading, **decided December 2026**.
   - Mining is statistical voting over facts, not model training. Keep it simple and explainable so it stays clearly on the right side of license §9.10.
   - **Optional:** email eBay to ask about Insights access, AI use, the derived catalog, and the §9.5 price question, all at once.
@@ -1067,6 +1072,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 - condition and shipping
 - accessory or model mismatch penalties. A **model mismatch** is a title that's a different model than the query names. The word right before a model number is its product line ("fenix" in "fenix 8"; only words of three or more letters), and a title without it is a different product ("Instinct 2s", "eTrex 20", "Garmin watch" for "fenix 8"). A title also mismatches when it lacks one of the query's model tokens of two or more characters ("4P", "1000XM5"), or gives a lone digit's name another number ("Fenix 5" or "Fenix 7s" for "fenix 8"). A title with the name but no number ("Garmin Fenix") isn't a mismatch, since it may be the right one. Queries without a model number ("garmin watch") never mismatch. The reason says which: "a different product" or "a different model number". "fenix8" reads as "fenix 8"; years and long numbers after the name aren't model numbers. The penalty is −65, and the base is capped at 35, so a cheap older generation sinks below the model searched for. Marketplaces pad results with similar items (Facebook does this a lot), and this is what keeps those down.
 - **outliers:** far below the comparable range is flagged as a possible scam or broken unit, not rewarded as a great deal
+- **auctions:** an eBay listing that's only an auction (no Buy It Now) has its current bid as its price, which says nothing about the deal yet. Its price counts as neutral, with the reason "an auction: the current bid isn't what it'll sell for". Price drops, targets and the near-retail adjustment don't apply, and its bid is left out of the other results' price baseline.
 
 **Adjustments** (starting values, to be tuned with use):
 
@@ -1190,7 +1196,7 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
 - [x] **Admin page (owner):** users (disable, reset link), invites (create, copy link, revoke), usage per user, request budget per source, quotas, instance settings.
 - Shared values don't name who set them: per §7.4 the drawer says "you", "your assistant", "a friend" or "someone's assistant".
 - [x] **Feedback buttons** on every row (👍/👎); 👎 opens the reason tags, and "too expensive" asks for a target price.
-- [x] **eBay results in their own section**, visually separate from other sources, showing each listing's age.
+- [x] **eBay results mixed in** with the other sources (the owner's §8.1(b) decision, §7.7), labelled eBay, with Auction (bids, time left), Buy It Now and Best Offer badges in the row and in the details panel.
 - [x] **Drawer pricing panel:** comparable range with its source labels, the estimated sale price with range and confidence, the suggested offer, retail ceiling and trade-in floor, timing advice, and questions to ask the seller.
 - [x] **"Bought it"** action with the price paid, sharing optional.
 - [x] **"Add market info"** forms on want and model pages, for each observation kind and note kind; the model page lists notes and recent observations with who reported them.

@@ -14,6 +14,7 @@ import {
   listingObservations,
   priceHistory,
   putDetails,
+  rawJsonFor,
 } from "../db/repo/listings.ts";
 import { getStoredMark, restoreMark, type StoredMark, setMark } from "../db/repo/marks.ts";
 import { getNoteRow, insertNote, listNotes, type NoteRow } from "../db/repo/notes.ts";
@@ -24,6 +25,7 @@ import {
   unhideInSearch,
   unmarkWrongInSearch,
 } from "../db/repo/searches.ts";
+import { type Buying, buyingOf } from "../domain/buying.ts";
 import type { ClaimFact } from "../domain/claims.ts";
 import { isGone, priceState } from "../domain/derive.ts";
 import { friendWarnings, warningTexts } from "../domain/feedback.ts";
@@ -66,6 +68,8 @@ export interface ListingView {
     dropOverall: boolean;
     history: { runId: number; price: number | null; at: string }[];
   };
+  /** eBay only: auction (bids, end), Buy It Now, Best Offer. An auction's price is its bid. */
+  buying: Buying | null;
   availability: {
     gone: boolean;
     checks: { checkedAt: string; result: string; method: string; detail: string | null }[];
@@ -188,6 +192,7 @@ export function getListingView(
       dropOverall: p.dropOverall,
       history: priceHistory(db, listingId),
     },
+    buying: buyingOf(l.source, rawJsonFor(db, [listingId]).get(listingId)),
     availability: {
       gone: isGone(listingChecks(db, listingId), observations),
       checks: checkHistory(db, listingId),

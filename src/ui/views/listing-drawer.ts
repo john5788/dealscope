@@ -8,8 +8,10 @@ import type { Ctx } from "../context.ts";
 import { ask, confirmBox, extLink, fill, h, proxied, toast } from "../dom.ts";
 import {
   ago,
+  buyingBadges,
   claimSource,
   fromLabel,
+  isAuctionOnly,
   money,
   parseMoney,
   reasonLabel,
@@ -698,10 +700,28 @@ export function createDrawer(ctx: Ctx, onChange: () => void): Drawer {
           "p",
           { class: "drawer-price" },
           money(v.price.current),
-          v.price.dropOverall &&
-            v.price.first !== null &&
-            h("span", { class: "tag tag-drop" }, ` was ${money(v.price.first)}`),
+          isAuctionOnly(v)
+            ? h("span", { class: "tag tag-bid" }, " current bid")
+            : v.price.dropOverall &&
+                v.price.first !== null &&
+                h("span", { class: "tag tag-drop" }, ` was ${money(v.price.first)}`),
         ),
+        v.buying &&
+          h(
+            "div",
+            { class: "badges" },
+            buyingBadges(v).map((b) =>
+              h("span", { class: ["badge", `badge-${b.kind}`], title: b.title }, b.text),
+            ),
+          ),
+        v.buying?.formats.includes("auction") &&
+          v.buying.currentBid !== null &&
+          !isAuctionOnly(v) &&
+          h(
+            "p",
+            { class: "muted small" },
+            `Buy It Now at ${money(v.price.current)}, or bid: the current bid is ${money(v.buying.currentBid)}.`,
+          ),
         extLink(L.url, "Open listing ↗"),
       ),
       h(

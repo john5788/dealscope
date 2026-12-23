@@ -244,6 +244,8 @@ function safeRaw(item: Json): Json {
     condition: item.condition,
     conditionId: item.conditionId,
     buyingOptions: item.buyingOptions,
+    currentBidPrice: item.currentBidPrice,
+    bidCount: item.bidCount,
     categories: item.categories,
     shippingOptions: item.shippingOptions,
     itemLocation: l
@@ -264,7 +266,8 @@ function toListing(item: Json): RawListing | null {
     sourceListingId: id,
     url,
     title,
-    price: amount(item.price),
+    // An auction without Buy It Now may give only its current bid.
+    price: amount(item.price) ?? amount(item.currentBidPrice),
     shipping: shippingOf(item),
     currency: str(obj(item.price)?.currency) ?? "USD",
     imageUrl: image?.startsWith("https://") ? image : null,

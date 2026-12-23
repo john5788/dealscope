@@ -6,8 +6,11 @@ import {
   age,
   ago,
   badges,
+  buyingBadges,
   changeLabel,
+  endsIn,
   filteredByOperators,
+  isAuctionOnly,
   money,
   nextPriceSort,
   parseMoney,
@@ -18,13 +21,7 @@ import {
   scoreParts,
 } from "../../src/ui/format.ts";
 import { parsePriceList } from "../../src/ui/views/market.ts";
-import {
-  countsOf,
-  defaultFilters,
-  groupRows,
-  localFilter,
-  splitEbay,
-} from "../../src/ui/views/search.ts";
+import { countsOf, defaultFilters, groupRows, localFilter } from "../../src/ui/views/search.ts";
 
 export function row(over: Partial<ResultItem> = {}): ResultItem {
   return {
@@ -50,6 +47,7 @@ export function row(over: Partial<ResultItem> = {}): ResultItem {
     tooMuch: false,
     hidden: false,
     wrongProduct: false,
+    buying: null,
     level: null,
     modelId: null,
     model: null,
@@ -178,10 +176,39 @@ describe("search view helpers", () => {
     ).toHaveLength(1);
   });
 
-  test("eBay goes in its own section", () => {
-    const s = splitEbay([row({ source: "ebay" }), row(), row({ source: "craigslist" })]);
-    expect(s.ebay).toHaveLength(1);
-    expect(s.local).toHaveLength(2);
+  test("eBay's buying formats: the auction's bids and time left, Buy It Now, Best Offer", () => {
+    const now = Date.parse("2026-12-23T12:00:00.000Z");
+    const buying = (over: Partial<NonNullable<ResultItem["buying"]>>) =>
+      row({
+        source: "ebay",
+        buying: { formats: [], currentBid: null, bids: null, endsAt: null, ...over },
+      });
+    const auction = buying({
+      formats: ["auction"],
+      currentBid: 212.5,
+      bids: 7,
+      endsAt: "2026-12-23T17:00:00.000Z",
+    });
+    expect(buyingBadges(auction, now).map((b) => b.text)).toEqual([
+      "Auction · 7 bids · ends in 5h",
+    ]);
+    expect(isAuctionOnly(auction)).toBe(true);
+    const both = buying({ formats: ["auction", "buy_it_now", "best_offer"], bids: 1 });
+    expect(buyingBadges(both, now).map((b) => b.text)).toEqual([
+      "Auction · 1 bid",
+      "Buy It Now",
+      "Best Offer",
+    ]);
+    expect(isAuctionOnly(both)).toBe(false);
+    expect(buyingBadges(row(), now)).toEqual([]);
+  });
+
+  test("an auction's time left", () => {
+    const now = Date.parse("2026-12-23T12:00:00.000Z");
+    expect(endsIn("2026-12-23T12:40:00.000Z", now)).toBe("ends in 40 min");
+    expect(endsIn("2026-12-26T12:00:00.000Z", now)).toBe("ends in 3d");
+    expect(endsIn("2026-12-23T11:00:00.000Z", now)).toBe("ended");
+    expect(endsIn(null, now)).toBeNull();
   });
 
   test("group by model: a count and price range per model", () => {

@@ -587,6 +587,14 @@ details.panel > summary {
   background: transparent;
   border: 1px solid var(--line);
 }
+.badge-auction {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.badge-buying {
+  background: transparent;
+  border: 1px solid var(--line);
+}
 .level-match {
   background: var(--good-bg);
   color: var(--good);
@@ -794,6 +802,9 @@ td.thumb img,
 .tag-rise {
   color: var(--bad);
 }
+.tag-bid {
+  color: var(--muted);
+}
 .score {
   cursor: help;
 }
@@ -830,14 +841,8 @@ tr.row:hover .row-action,
   background: var(--new-bg);
   border-color: transparent;
 }
-.group h3 .muted,
-.ebay-section h3 .muted {
+.group h3 .muted {
   font-weight: 400;
-}
-.ebay-section {
-  margin-top: 1.5rem;
-  border-top: 3px solid var(--line);
-  padding-top: 0.3rem;
 }
 .level-section h2 {
   margin-top: 1.4rem;

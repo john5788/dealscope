@@ -5,8 +5,8 @@
 import type { Ctx } from "../context.ts";
 import { extLink, h, proxied } from "../dom.ts";
 import {
-  age,
   badges,
+  isAuctionOnly,
   money,
   nextPriceSort,
   priceHeader,
@@ -25,8 +25,6 @@ export interface TableHost {
   sort: ResultSort;
   setSort(s: ResultSort): void;
   showScore?: boolean;
-  /** The eBay section shows each listing's age instead of its location. */
-  showAge?: boolean;
   /** Rows picked for a comparison (or hiding several at once). */
   selected: Set<number>;
   onSelection(): void;
@@ -160,7 +158,7 @@ export function resultsTable(items: readonly ResultItem[], host: TableHost): HTM
       ),
     ),
     h("th", null, "Source"),
-    h("th", null, host.showAge ? "Age" : "Location"),
+    h("th", null, "Location"),
     host.showScore !== false &&
       h(
         "th",
@@ -178,7 +176,8 @@ export function resultsTable(items: readonly ResultItem[], host: TableHost): HTM
     h("th", { class: "actions-col" }, ""),
   );
   const rows = items.map((i) => {
-    const tag = priceTag(i);
+    // An auction's price is its current bid: say so, rather than tag its rises.
+    const tag = isAuctionOnly(i) ? { text: "current bid", kind: "bid" } : priceTag(i);
     const s = scoreParts(i);
     const thumb = proxied(i.imageUrl);
     return h(
@@ -232,7 +231,7 @@ export function resultsTable(items: readonly ResultItem[], host: TableHost): HTM
         tag && h("div", { class: ["tag", `tag-${tag.kind}`] }, tag.text),
       ),
       h("td", null, sourceLabel(i.source)),
-      h("td", { class: "muted" }, host.showAge ? age(i.firstSeenAt) : (i.location ?? "")),
+      h("td", { class: "muted" }, i.location ?? ""),
       host.showScore !== false &&
         h(
           "td",

@@ -4,10 +4,11 @@
 import type { Database } from "bun:sqlite";
 import { loadCatalog } from "../db/repo/catalog.ts";
 import { factualReasonsFor, userFeedbackFor } from "../db/repo/feedback.ts";
-import { getListings, listingObservations } from "../db/repo/listings.ts";
+import { getListings, listingObservations, rawJsonFor } from "../db/repo/listings.ts";
 import { visibleModelNotes, visibleObservations } from "../db/repo/market.ts";
 import { getMarks } from "../db/repo/marks.ts";
 import { acceptedRules } from "../db/repo/preferences.ts";
+import { buyingOf, isAuctionOnly } from "../domain/buying.ts";
 import { isOutlier } from "../domain/estimate.ts";
 import { friendWarnings } from "../domain/feedback.ts";
 import { impossibleCombos, pricedToGo, scamWarnings } from "../domain/market.ts";
@@ -36,6 +37,7 @@ export function scoreListings(
   const catalog = loadCatalog(db);
   const views = viewsFor(db, userId, listingIds, catalog);
   const listings = getListings(db, listingIds);
+  const raws = rawJsonFor(db, listingIds);
   const marks = getMarks(db, userId, listingIds);
   const feedback = userFeedbackFor(db, userId, listingIds);
   const factual = factualReasonsFor(db, listingIds);
@@ -52,8 +54,15 @@ export function scoreListings(
       ];
     }),
   );
+  const auction = new Set(
+    listingIds.filter((id) => {
+      const l = listings.get(id);
+      return !!l && isAuctionOnly(buyingOf(l.source, raws.get(id)));
+    }),
+  );
+  // Accessories and auctions' current bids would skew what the others are compared with.
   const peerPrices = listingIds
-    .filter((id) => !views.get(id)?.flags.includes("accessory"))
+    .filter((id) => !views.get(id)?.flags.includes("accessory") && !auction.has(id))
     .map((id) => prices.get(id)?.current)
     .filter((p): p is number => typeof p === "number");
 
@@ -137,6 +146,7 @@ export function scoreListings(
           friends: friendWarnings(factual.get(id) ?? [], userId),
           want: ctx.wantLevels?.get(id) ?? null,
           wrongHere: ctx.wrongHere?.has(id) ?? false,
+          auction: auction.has(id),
           rules,
           scam: scamWarnings({ title: l.title, price, source: l.source }, notes),
           retail: comps?.bounds.retail ?? null,

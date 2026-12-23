@@ -89,12 +89,65 @@ export const sourceLabel = (name: string): string => SOURCE_NAMES[name] ?? name;
 
 export interface Badge {
   text: string;
-  kind: "new" | "gone" | "missing" | "up" | "drop" | "toomuch" | "target" | "warn";
+  kind:
+    | "new"
+    | "gone"
+    | "missing"
+    | "up"
+    | "drop"
+    | "toomuch"
+    | "target"
+    | "warn"
+    | "auction"
+    | "buying";
   title?: string;
 }
 
+/** An auction's time left: "ends in 40 min", "ends in 5h", "ends in 3d", or "ended". */
+export function endsIn(iso: string | null | undefined, now = Date.now()): string | null {
+  const t = iso ? Date.parse(iso) : Number.NaN;
+  if (Number.isNaN(t)) return null;
+  const min = Math.round((t - now) / 60_000);
+  if (min <= 0) return "ended";
+  if (min < 60) return `ends in ${min} min`;
+  const hours = Math.round(min / 60);
+  return hours < 48 ? `ends in ${hours}h` : `ends in ${Math.round(hours / 24)}d`;
+}
+
+/** Only an auction, no Buy It Now: its price is the current bid. */
+export function isAuctionOnly(i: Pick<ResultItem, "buying">): boolean {
+  const f = i.buying?.formats ?? [];
+  return f.includes("auction") && !f.includes("buy_it_now");
+}
+
+/** eBay's buying formats as badges: the auction's bids and time left, Buy It Now, Best Offer. */
+export function buyingBadges(i: Pick<ResultItem, "buying">, now = Date.now()): Badge[] {
+  const b = i.buying;
+  if (!b) return [];
+  const out: Badge[] = [];
+  if (b.formats.includes("auction")) {
+    const parts = ["Auction"];
+    if (b.bids !== null) parts.push(`${b.bids} ${b.bids === 1 ? "bid" : "bids"}`);
+    const left = endsIn(b.endsAt, now);
+    if (left) parts.push(left);
+    out.push({
+      text: parts.join(" · "),
+      kind: "auction",
+      title:
+        b.currentBid !== null
+          ? `Current bid ${money(b.currentBid)}: the price will go up until it ends`
+          : "An auction: the price will go up until it ends",
+    });
+  }
+  if (b.formats.includes("buy_it_now"))
+    out.push({ text: "Buy It Now", kind: "buying", title: "Can be bought at the listed price" });
+  if (b.formats.includes("best_offer"))
+    out.push({ text: "Best Offer", kind: "buying", title: "The seller takes offers" });
+  return out;
+}
+
 /** The title badges (design §13): new, gone, not in latest results, ↓ $X this run, too much, at or under your $X. */
-export function badges(i: ResultItem): Badge[] {
+export function badges(i: ResultItem, now = Date.now()): Badge[] {
   const out: Badge[] = [];
   if (i.new) out.push({ text: "new", kind: "new", title: "Found by the latest refresh" });
   if (i.gone) out.push({ text: "gone", kind: "gone", title: "Sold or removed" });
@@ -115,6 +168,7 @@ export function badges(i: ResultItem): Badge[] {
   if (i.targetMet && i.targetPrice !== null)
     out.push({ text: `at or under your ${money(i.targetPrice)}`, kind: "target" });
   else if (i.tooMuch) out.push({ text: "too much", kind: "toomuch" });
+  out.push(...buyingBadges(i, now));
   return out;
 }
 

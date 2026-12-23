@@ -3,11 +3,17 @@
 import type { Database } from "bun:sqlite";
 import { loadCatalog } from "../db/repo/catalog.ts";
 import { userFeedbackFor } from "../db/repo/feedback.ts";
-import { getListings, listingChecks, listingObservations } from "../db/repo/listings.ts";
+import {
+  getListings,
+  listingChecks,
+  listingObservations,
+  rawJsonFor,
+} from "../db/repo/listings.ts";
 import { getMarks, listMarks } from "../db/repo/marks.ts";
 import { noteCounts } from "../db/repo/notes.ts";
 import { hiddenListings, wrongInSearch } from "../db/repo/searches.ts";
 import { getWant } from "../db/repo/wants.ts";
+import { type Buying, buyingOf } from "../domain/buying.ts";
 import { isGone, priceState, targetMet } from "../domain/derive.ts";
 import type { RankingWeights } from "../domain/ranking.ts";
 import { viewsFor } from "./listing-facts.ts";
@@ -44,7 +50,7 @@ export interface ResultItem {
   firstPrice: number | null;
   /** The price before this run's (in a search), or before the newest one (elsewhere). */
   previousPrice: number | null;
-  /** When Dealscope first saw it (eBay rows show their age). */
+  /** When Dealscope first saw it. */
   firstSeenAt: string;
   new: boolean;
   missing: boolean;
@@ -59,6 +65,8 @@ export interface ResultItem {
   hidden: boolean;
   /** Marked as the wrong product for this search (in a search's results only). */
   wrongProduct: boolean;
+  /** eBay only: how it can be bought. */
+  buying: Buying | null;
   /** In a want's results: match, likely or mismatch. */
   level: string | null;
   modelId: number | null;
@@ -185,6 +193,7 @@ export function results(
   const b = base(db, userId, q, now, weights);
   const ids = b.rows.map((r) => r.listingId);
   const listings = getListings(db, ids);
+  const raws = rawJsonFor(db, ids);
   const marks = getMarks(db, userId, ids);
   const catalog = loadCatalog(db);
   const views = viewsFor(db, userId, ids, catalog);
@@ -224,6 +233,7 @@ export function results(
       tooMuch: !!m?.tooMuchAt,
       modelId,
       model: modelId === null ? null : (names.get(modelId) ?? null),
+      buying: buyingOf(l?.source ?? "", raws.get(r.listingId)),
       vote: feedback.get(r.listingId)?.mine?.vote ?? null,
       noteCount: notes.get(r.listingId) ?? 0,
     };

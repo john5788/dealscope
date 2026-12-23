@@ -22,6 +22,7 @@ const base = (over: Partial<RankInput> = {}): RankInput => ({
   friends: {},
   want: null,
   wrongHere: false,
+  auction: false,
   rules: [],
   scam: [],
   retail: null,
@@ -139,6 +140,19 @@ describe("adjustments", () => {
       if (reason) expect(reasons(over)).toContain(reason);
     });
   }
+
+  test("an auction's current bid says nothing about the deal yet", () => {
+    const cheapBid = rank(base({ auction: true, price: 120, firstPrice: 300 }));
+    const neutral = rank(base({ price: 520 }));
+    expect(cheapBid.reasons).toContain("an auction: the current bid isn't what it'll sell for");
+    // The price counts as neutral: a low bid is no great deal, and bids rising aren't drops.
+    expect(cheapBid.base).toBe(neutral.base);
+    expect(cheapBid.reasons.some((r) => r.startsWith("↓"))).toBe(false);
+    const target = rank(
+      base({ auction: true, price: 120, mark: { verdict: null, targetPrice: 300 } }),
+    );
+    expect(target.reasons.some((r) => r.includes("target"))).toBe(false);
+  });
 
   test("wrong product for this search: in this search only, and no 👎", () => {
     expect(delta({ wrongHere: true })).toBe(-40);

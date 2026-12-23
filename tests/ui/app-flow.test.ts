@@ -6,8 +6,9 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createApp } from "../../src/app.ts";
 import { OPS } from "../../src/ops/registry.ts";
+import { ebay } from "../../src/sources/ebay.ts";
 import { must, text, until, useDom } from "../helpers/dom.ts";
-import { item, page } from "../helpers/fake-source.ts";
+import { fakeSource, item, page } from "../helpers/fake-source.ts";
 import { type OpsWorld, opsWorld } from "../helpers/ops.ts";
 import { makeTempDir } from "../helpers/tmp.ts";
 
@@ -273,6 +274,41 @@ describe("the catalog page", () => {
     expect(must(document.querySelector<HTMLInputElement>("input.catalog-find")).value).toBe(
       "sony a7 iv",
     );
+  });
+});
+
+describe("eBay among the results", () => {
+  test("an auction shows its format in the row and in the details panel", async () => {
+    await boot((w) => {
+      const eb = fakeSource("ebay");
+      eb.settings = ebay.settings as unknown as typeof eb.settings;
+      eb.script = [
+        page({
+          ...item("e1", 60, "Garmin Fenix 8 47mm auction"),
+          raw: {
+            buyingOptions: ["AUCTION", "BEST_OFFER"],
+            currentBidPrice: { value: "60.00", currency: "USD" },
+            bidCount: 3,
+          },
+        }),
+      ];
+      w.env.sources = [...w.env.sources, eb];
+    });
+    await searchFor("garmin fenix");
+    const row = await until(() => rowFor("Garmin Fenix 8 47mm auction"));
+    // One table: the eBay row sits with the others.
+    expect(row.closest("table")).toBe(must(rowFor("Garmin Fenix a")).closest("table"));
+    expect(text(row.querySelector(".badges"))).toContain("Auction · 3 bids");
+    expect(text(row.querySelector(".badges"))).toContain("Best Offer");
+    expect(text(row.querySelector(".price"))).toContain("current bid");
+    must(row.querySelector<HTMLElement>("td.muted")).click();
+    const drawer = must(document.querySelector<HTMLElement>(".drawer"));
+    await until(
+      () => !drawer.hidden && text(drawer.querySelector("h2")) === "Garmin Fenix 8 47mm auction",
+    );
+    await until(() => text(drawer).includes("Auction · 3 bids"));
+    expect(text(drawer.querySelector(".drawer-price"))).toContain("current bid");
+    expect(text(drawer)).toContain("Best Offer");
   });
 });
 

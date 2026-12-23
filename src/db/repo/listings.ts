@@ -78,6 +78,19 @@ export function upsertListing(db: Database, l: ListingInput, at: string): number
   return row.id;
 }
 
+/** What's kept of each listing's source data (for eBay, the safe item-summary fields). */
+export function rawJsonFor(db: Database, ids: readonly number[]): Map<number, string> {
+  const out = new Map<number, string>();
+  const stmt = db.query<{ raw: string | null }, [number]>(
+    "SELECT raw_json AS raw FROM listings WHERE id = ?",
+  );
+  for (const id of ids) {
+    const raw = stmt.get(id)?.raw;
+    if (raw) out.set(id, raw);
+  }
+  return out;
+}
+
 export function getListings(db: Database, ids: readonly number[]): Map<number, ListingRow> {
   const out = new Map<number, ListingRow>();
   if (ids.length === 0) return out;

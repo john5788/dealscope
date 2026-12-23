@@ -86,6 +86,11 @@ export interface RankInput {
   want: { level: MatchLevel; reasons: readonly string[] } | null;
   /** You said it's the wrong product for the search being viewed. */
   wrongHere: boolean;
+  /**
+   * Only an auction (no Buy It Now): its price is the current bid, not what it will sell for, so
+   * the price counts as neutral, and price drops, targets and retail don't apply.
+   */
+  auction: boolean;
   rules: readonly { rule: PreferenceRule; text: string }[];
   /** Warnings from scam-pattern notes. */
   scam: readonly string[];
@@ -125,7 +130,10 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     base += w.relevanceWithoutQuery;
   }
 
-  if (input.price === null) {
+  if (input.auction) {
+    base += w.priceNeutral;
+    reasons.push("an auction: the current bid isn't what it'll sell for");
+  } else if (input.price === null) {
     base += w.noPrice;
     warnings.push("no price");
   } else {
@@ -193,7 +201,12 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     reasons.push(reason);
   };
 
-  if (input.price !== null && input.firstPrice !== null && input.price < input.firstPrice) {
+  if (
+    !input.auction &&
+    input.price !== null &&
+    input.firstPrice !== null &&
+    input.price < input.firstPrice
+  ) {
     const drop = input.firstPrice - input.price;
     const pct = drop / input.firstPrice;
     add(
@@ -210,7 +223,7 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     add(n, reason);
     reasonCost += Math.min(0, n);
   };
-  const target = input.mark?.targetPrice ?? null;
+  const target = input.auction ? null : (input.mark?.targetPrice ?? null);
   const targetMet = target !== null && input.price !== null && input.price <= target;
   if (target !== null && input.price !== null) {
     if (targetMet) add(w.targetMet, `at or under your ${money(target)} target`);
@@ -285,6 +298,7 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     warnings.push(...input.scam);
   }
   if (
+    !input.auction &&
     input.retail !== null &&
     input.price !== null &&
     input.price >= w.nearRetailShare * input.retail

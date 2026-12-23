@@ -238,6 +238,33 @@ describe("parsing", () => {
     expect(serialized).not.toContain("feedback");
   });
 
+  test("an auction without a price is priced at its current bid, and its bids are kept", async () => {
+    const body = JSON.stringify({
+      total: 1,
+      itemSummaries: [
+        {
+          itemId: "v1|120000000001|0",
+          title: "Garmin Fenix 8 47mm",
+          itemWebUrl: "https://www.ebay.com/itm/120000000001",
+          currentBidPrice: { value: "212.50", currency: "USD" },
+          bidCount: 7,
+          buyingOptions: ["AUCTION"],
+          itemEndDate: "2026-12-24T18:00:00.000Z",
+          conditionId: "3000",
+        },
+      ],
+    });
+    const { http } = api(body);
+    const [l] = (await ebay.search(query(), ctx(http))).listings;
+    expect(l).toMatchObject({ price: 212.5 });
+    expect(l?.raw).toMatchObject({
+      buyingOptions: ["AUCTION"],
+      currentBidPrice: { value: "212.50" },
+      bidCount: 7,
+      itemEndDate: "2026-12-24T18:00:00.000Z",
+    });
+  });
+
   test("offset paging: next cursor while eBay says there's more", async () => {
     const { http } = api();
     const first = await ebay.search(query({ limit: 2 }), ctx(http));
