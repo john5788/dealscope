@@ -55,7 +55,14 @@ export function rowActions(ctx: Ctx, i: ResultItem, searchId?: number): HTMLElem
     "div",
     { class: "row-actions" },
     iconButton("👍", "Good one", i.vote === 1, () => act.thumbsUp(ctx, i)),
-    iconButton("👎", "Not for me (with reasons)", i.vote === -1, () => act.thumbsDown(ctx, i)),
+    iconButton(
+      "👎",
+      searchId !== undefined && i.wrongProduct
+        ? "Wrong product for this search (click to take back)"
+        : "Not for me (with reasons)",
+      i.vote === -1 || (searchId !== undefined && i.wrongProduct),
+      () => act.thumbsDown(ctx, i, undefined, searchId),
+    ),
     iconButton(
       "★",
       i.verdict === "saved" ? "Saved (click to unsave)" : "Save",

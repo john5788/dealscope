@@ -8,14 +8,8 @@ export const PERSONAL_REASONS = [
   "too_far",
   "not_interested",
 ] as const;
-export const FACTUAL_REASONS = [
-  "wrong_product",
-  "damaged",
-  "for_parts",
-  "bad_condition",
-  "scam",
-  "sold",
-] as const;
+// "Wrong product" isn't one of them: it's about a search, not the listing (mark_wrong_product).
+export const FACTUAL_REASONS = ["damaged", "for_parts", "bad_condition", "scam", "sold"] as const;
 
 export type PersonalReason = (typeof PERSONAL_REASONS)[number];
 export type FactualReason = (typeof FACTUAL_REASONS)[number];
@@ -26,7 +20,6 @@ export const REASON_LABELS: Record<Reason, string> = {
   not_my_spec: "not my style or spec",
   too_far: "too far away",
   not_interested: "not interested",
-  wrong_product: "wrong product",
   damaged: "damaged",
   for_parts: "for parts",
   bad_condition: "bad condition",

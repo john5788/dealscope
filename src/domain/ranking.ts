@@ -10,11 +10,11 @@ import {
   warningTexts,
 } from "./feedback.ts";
 import type { MatchLevel } from "./matching.ts";
-import { isModelTokenMismatch, titleSimilarity } from "./text.ts";
+import { modelMismatch, titleSimilarity } from "./text.ts";
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
-  version: 2,
+  version: 3,
   relevance: 20,
   relevanceWithoutQuery: 15,
   priceNeutral: 25,
@@ -36,7 +36,8 @@ export const RANKING_WEIGHTS = {
   thumbsUp: 10,
   /** The least a 👎 of yours costs: reasons that cost less are topped up to this. */
   thumbsDown: -40,
-  wrongProduct: -30,
+  /** "Wrong product for this search": in that search only. */
+  wrongProduct: -40,
   badState: -30,
   scam: -60,
   friendEach: -5,
@@ -83,6 +84,8 @@ export interface RankInput {
   agent: FeedbackView | null;
   friends: Partial<Record<FactualReason, number>>;
   want: { level: MatchLevel; reasons: readonly string[] } | null;
+  /** You said it's the wrong product for the search being viewed. */
+  wrongHere: boolean;
   rules: readonly { rule: PreferenceRule; text: string }[];
   /** Warnings from scam-pattern notes. */
   scam: readonly string[];
@@ -172,9 +175,14 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     base = Math.min(base + w.accessoryPenalty, w.accessoryCap);
     reasons.push("an accessory");
   }
-  if (input.query && isModelTokenMismatch(input.query, input.title)) {
+  const mismatch = input.query ? modelMismatch(input.query, input.title) : null;
+  if (mismatch) {
     base = Math.min(base + w.modelMismatchPenalty, w.modelMismatchCap);
-    reasons.push("a different model number");
+    reasons.push(
+      mismatch.kind === "name"
+        ? `a different product: the title doesn't say “${mismatch.name}”`
+        : "a different model number",
+    );
   }
   base = clamp(base, 0, 100);
 
@@ -215,8 +223,7 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
   if (mineReasons.includes("not_interested")) addForReason(w.passed, "you passed on it");
   else if (input.mark?.verdict === "passed") add(w.passed, "you passed on it");
   if (mine?.vote === 1) add(w.thumbsUp, "you liked it");
-  if (mineReasons.includes("wrong_product") && !input.want)
-    addForReason(w.wrongProduct, "you said it's the wrong product");
+  if (input.wrongHere) add(w.wrongProduct, "you said it's the wrong product for this search");
 
   // Damaged, for parts or bad condition: from your feedback or a condition signal, counted once.
   for (const s of BAD_STATES) {

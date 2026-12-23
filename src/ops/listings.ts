@@ -9,9 +9,11 @@ import {
   hideListings,
   type ListingView,
   markListing,
+  markWrongProduct,
   putMarkBack,
   restoreNote,
   unhideListings,
+  unmarkWrongProduct,
 } from "../services/listings.ts";
 import { addListingNote, deleteListingNote } from "../services/market.ts";
 import { requireSearch } from "../services/searches.ts";
@@ -162,6 +164,57 @@ export const unhideListingOp = op({
   },
 });
 
+export const markWrongProductOp = op({
+  name: "mark_wrong_product",
+  summary: "Say listings are the wrong product for one of your searches: they sink there only",
+  description:
+    "For listings that aren't what this search looks for (a Fenix 5 in a search for the Fenix 8). They rank lower in this search and nowhere else; your feedback, other searches and wants aren't affected. To say what a listing really is, everywhere, use add_claim.",
+  input: HideIn,
+  output: HideOut,
+  rest: { method: "POST", path: "/api/searches/:searchId/wrong-product" },
+  mcp: { tool: "listings", action: "wrong_product" },
+  permission: "member",
+  writes: true,
+  undo: (ctx, e) => {
+    const { searchId, changed } = e.after as { searchId: number; changed: number[] };
+    unmarkWrongProduct(ctx.env.db, ctx.caller.userId, searchId, changed);
+  },
+  handler(ctx, i) {
+    requireSearch(ctx.env.db, ctx.caller.userId, i.searchId);
+    const changed = markWrongProduct(
+      ctx.env.db,
+      ctx.caller.userId,
+      i.searchId,
+      i.listingIds,
+      ctx.caller.actor,
+      ctx.at,
+    );
+    ctx.log({ target: `wrong:${i.searchId}`, after: { searchId: i.searchId, changed } });
+    return { searchId: i.searchId, changed };
+  },
+});
+
+export const unmarkWrongProductOp = op({
+  name: "unmark_wrong_product",
+  summary: 'Take back "wrong product" for listings in one of your searches',
+  input: HideIn,
+  output: HideOut,
+  rest: { method: "POST", path: "/api/searches/:searchId/right-product" },
+  mcp: { tool: "listings", action: "not_wrong_product" },
+  permission: "member",
+  writes: true,
+  undo: (ctx, e) => {
+    const { searchId, changed } = e.after as { searchId: number; changed: number[] };
+    markWrongProduct(ctx.env.db, ctx.caller.userId, searchId, changed, "user", ctx.at);
+  },
+  handler(ctx, i) {
+    requireSearch(ctx.env.db, ctx.caller.userId, i.searchId);
+    const changed = unmarkWrongProduct(ctx.env.db, ctx.caller.userId, i.searchId, i.listingIds);
+    ctx.log({ target: `wrong:${i.searchId}`, after: { searchId: i.searchId, changed } });
+    return { searchId: i.searchId, changed };
+  },
+});
+
 const NoteOut = z.object({
   id: z.number(),
   listingId: z.number(),
@@ -232,6 +285,8 @@ export const LISTING_OPS = [
   markListingOp,
   hideListingOp,
   unhideListingOp,
+  markWrongProductOp,
+  unmarkWrongProductOp,
   addNote,
   deleteNote,
 ];

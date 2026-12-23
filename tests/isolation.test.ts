@@ -189,6 +189,16 @@ const TABLE: Row[] = [
     (i) => ({ searchId: i.a.search, listingIds: [i.aListing] }),
     (i) => ({ searchId: i.b.search, listingIds: [i.bListing2] }),
   ],
+  [
+    "mark_wrong_product",
+    (i) => ({ searchId: i.a.search, listingIds: [i.aListing] }),
+    (i) => ({ searchId: i.b.search, listingIds: [i.bListing] }),
+  ],
+  [
+    "unmark_wrong_product",
+    (i) => ({ searchId: i.a.search, listingIds: [i.aListing] }),
+    (i) => ({ searchId: i.b.search, listingIds: [i.bListing] }),
+  ],
   ["add_note", (i) => ({ listingId: i.bListing, body: "my own note" })],
   ["give_feedback", (i) => ({ listingId: i.bListing, vote: 1 })],
   ["clear_feedback", (i) => ({ listingId: i.bListing })],

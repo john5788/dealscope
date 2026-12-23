@@ -44,7 +44,7 @@ const before = (ctx: UndoContext, listingId: number): FeedbackBefore => ({
 export const giveFeedbackOp = op({
   name: "give_feedback",
   summary: "👍/👎 on a listing, with reasons",
-  description: `Record a judgment on a listing: vote 1 or -1, and reasons. Personal reasons (${PERSONAL_REASONS.join(", ")}) change only your ranking. Factual reasons (${FACTUAL_REASONS.join(", ")}) are facts others see as warnings; an assistant must say what shows it in note ("photo 3 shows a cracked screen"). too_expensive takes targetPrice; wrong_product takes model (a model id or key) when known; sold checks the listing's page at once. Replaces the earlier feedback from the same author.`,
+  description: `Record a judgment on a listing: vote 1 or -1, and reasons. Personal reasons (${PERSONAL_REASONS.join(", ")}) change only your ranking. Factual reasons (${FACTUAL_REASONS.join(", ")}) are facts others see as warnings; an assistant must say what shows it in note ("photo 3 shows a cracked screen"). too_expensive takes targetPrice; sold checks the listing's page at once. Replaces the earlier feedback from the same author.`,
   input: z
     .object({
       listingId: Id,
@@ -55,7 +55,6 @@ export const giveFeedbackOp = op({
       reasons: z.array(z.enum(REASONS)).optional(),
       note: z.string().max(2000).nullable().optional(),
       targetPrice: Money.nullable().optional(),
-      model: z.string().optional(),
     })
     .strict(),
   output: z.object({
@@ -83,7 +82,6 @@ export const giveFeedbackOp = op({
           ...(f.reasons ? { reasons: f.reasons } : {}),
           ...(f.note !== undefined ? { note: f.note } : {}),
           ...(f.targetPrice !== undefined ? { targetPrice: f.targetPrice } : {}),
-          ...(f.model !== undefined ? { model: f.model } : {}),
           by: ctx.caller.actor,
         },
         ctx.at,

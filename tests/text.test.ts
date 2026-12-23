@@ -5,6 +5,7 @@ import {
   ACCESSORY_TERMS,
   isAccessoryMismatch,
   isModelTokenMismatch,
+  modelMismatch,
   normalizeText,
   parsePrice,
   titleSimilarity,
@@ -109,9 +110,31 @@ describe("isModelTokenMismatch", () => {
       false,
     );
   });
-  test("a title with no number for the model isn't a mismatch: it may be the right one", () => {
+  test("a title with the name but no number isn't a mismatch: it may be the right one", () => {
     expect(isModelTokenMismatch("garmin fenix 8", "Garmin Fenix")).toBe(false);
-    expect(isModelTokenMismatch("garmin fenix 8", "Garmin smartwatch, like new")).toBe(false);
+    expect(isModelTokenMismatch("garmin fenix 8", "Garmin Fenix E")).toBe(false);
+  });
+  test("a title without the product line is a different product", () => {
+    for (const title of [
+      "Garmin instinct 2s",
+      "Garmin watch",
+      "Garmin Phoenix, 7 Sapphire Solar",
+      "Garmin eTrex 20 Handheld GPS",
+      "Garmin In-Reach 1st Gen",
+      "Garmin Instinct 3 AMOLED 45mm – $225 OBO",
+      "Garmin smartwatch, like new",
+    ])
+      expect(modelMismatch("garmin fenix 8", title)).toEqual({ kind: "name", name: "fenix" });
+    expect(modelMismatch("dji osmo pocket 4p", "DJI Osmo Action 4")).toEqual({
+      kind: "name",
+      name: "pocket",
+    });
+  });
+  test("searches without a model number never mismatch", () => {
+    expect(modelMismatch("garmin watch", "Garmin eTrex 20 Handheld GPS")).toBeNull();
+  });
+  test("a short name before a model number isn't required", () => {
+    expect(isModelTokenMismatch("wh-1000xm5", "Sony 1000XM5 headphones")).toBe(false);
   });
   test("a lone digit conflicts when the title gives the name another number", () => {
     for (const title of [

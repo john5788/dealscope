@@ -74,6 +74,21 @@ describe("undo", () => {
     expect((await refusal(undo(log[0]?.id as number)))?.message).toContain("can't be undone");
   });
 
+  test("wrong product for a search, and taking it back", async () => {
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
+    const marked = () =>
+      w.db.query("SELECT COUNT(*) AS n FROM search_wrong_products WHERE search_id = ?").get(s.id);
+    await w.call("mark_wrong_product", w.owner, { searchId: s.id, listingIds: [listing] });
+    expect(marked()).toEqual({ n: 1 });
+    await undo(await lastId());
+    expect(marked()).toEqual({ n: 0 });
+    await w.call("mark_wrong_product", w.owner, { searchId: s.id, listingIds: [listing] });
+    await w.call("unmark_wrong_product", w.owner, { searchId: s.id, listingIds: [listing] });
+    expect(marked()).toEqual({ n: 0 });
+    await undo(await lastId());
+    expect(marked()).toEqual({ n: 1 });
+  });
+
   test("hide and unhide", async () => {
     const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
     await w.call("hide_listing", w.owner, { searchId: s.id, listingIds: [listing] });
@@ -83,27 +98,21 @@ describe("undo", () => {
     expect(hidden()).toEqual({ n: 0 });
   });
 
-  test("feedback: its marks, signals and claims go back as they were", async () => {
+  test("feedback: its marks and signals go back as they were", async () => {
     const signals = () =>
       w.db.query("SELECT signal FROM condition_signals WHERE listing_id = ?").all(listing);
-    const claims = () =>
-      w.db
-        .query("SELECT value FROM claims WHERE listing_id = ? AND withdrawn_at IS NULL")
-        .all(listing);
     await w.call("give_feedback", w.owner, { listingId: listing, vote: -1, reasons: ["damaged"] });
     const first = await lastId();
     await w.call("give_feedback", w.owner, {
       listingId: listing,
       vote: -1,
-      reasons: ["wrong_product", "not_interested"],
+      reasons: ["scam", "not_interested"],
     });
-    expect(signals()).toEqual([]);
-    expect(claims()).toEqual([{ value: "none" }]);
+    expect(signals()).toEqual([{ signal: "scam" }]);
     expect(mark()).toMatchObject({ verdict: "passed" });
 
     await undo(await lastId());
     expect(signals()).toEqual([{ signal: "damaged" }]);
-    expect(claims()).toEqual([]);
     expect(mark()).toBeNull();
     await undo(first);
     expect(signals()).toEqual([]);

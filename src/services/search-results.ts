@@ -9,7 +9,7 @@ import {
 } from "../db/repo/listings.ts";
 import { getTargetPrice } from "../db/repo/marks.ts";
 import { listRuns } from "../db/repo/runs.ts";
-import { getSearch } from "../db/repo/searches.ts";
+import { getSearch, wrongInSearch } from "../db/repo/searches.ts";
 import { isGone, latestRun, priceState, searchListingStates, targetMet } from "../domain/derive.ts";
 import { scoringText } from "../domain/query-syntax.ts";
 import type { RankingWeights } from "../domain/ranking.ts";
@@ -76,6 +76,7 @@ export function searchResults(
 
   const scores = scoreListings(db, userId, [...listings.keys()], {
     query: scoringText(search.query),
+    wrongHere: wrongInSearch(db, searchId),
     now: opts.now ?? new Date().toISOString(),
     ...(opts.weights ? { weights: opts.weights } : {}),
   });

@@ -6,7 +6,7 @@ import { userFeedbackFor } from "../db/repo/feedback.ts";
 import { getListings, listingChecks, listingObservations } from "../db/repo/listings.ts";
 import { getMarks, listMarks } from "../db/repo/marks.ts";
 import { noteCounts } from "../db/repo/notes.ts";
-import { hiddenListings } from "../db/repo/searches.ts";
+import { hiddenListings, wrongInSearch } from "../db/repo/searches.ts";
 import { getWant } from "../db/repo/wants.ts";
 import { isGone, priceState, targetMet } from "../domain/derive.ts";
 import type { RankingWeights } from "../domain/ranking.ts";
@@ -57,6 +57,8 @@ export interface ResultItem {
   verdict: string | null;
   tooMuch: boolean;
   hidden: boolean;
+  /** Marked as the wrong product for this search (in a search's results only). */
+  wrongProduct: boolean;
   /** In a want's results: match, likely or mismatch. */
   level: string | null;
   modelId: number | null;
@@ -111,6 +113,7 @@ function base(
           gone: isGone(listingChecks(db, id), listingObservations(db, id)),
           droppedThisRun: false,
           hidden: false,
+          wrongProduct: false,
           level: null as string | null,
           score: s?.value ?? 0,
           baseScore: s?.base ?? 0,
@@ -128,6 +131,7 @@ function base(
       ...(weights ? { weights } : {}),
     });
     const hidden = hiddenListings(db, q.searchId);
+    const wrong = wrongInSearch(db, q.searchId);
     return {
       latestRun: r.latestRun,
       runId: r.latestRun?.id,
@@ -139,6 +143,7 @@ function base(
         gone: l.gone,
         droppedThisRun: l.droppedThisRun,
         hidden: hidden.has(l.listingId),
+        wrongProduct: wrong.has(l.listingId),
         level: null as string | null,
         score: l.score,
         baseScore: l.baseScore,
@@ -160,6 +165,7 @@ function base(
       gone: isGone(listingChecks(db, w.listingId), listingObservations(db, w.listingId)),
       droppedThisRun: false,
       hidden: false,
+      wrongProduct: false,
       level: w.level as string | null,
       score: w.score,
       baseScore: w.baseScore,

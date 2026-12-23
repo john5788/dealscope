@@ -162,29 +162,52 @@ function splitNumbered(tok: string): string[] {
 /** A model number following a name: "5", "7s", "5x", "10"; not a year or a long part number. */
 const SHORT_NUMBER = /^\d{1,2}[a-z]?$/;
 
+/** How a title differs from the model a query names, if it does. */
+export type ModelMismatch =
+  /** The title doesn't name the product line the model number belongs to: "Instinct 2s" or "eTrex 20" for "fenix 8". */
+  | { kind: "name"; name: string }
+  /** The right product line, another model number: "Fenix 5" for "fenix 8", "Pocket 4" for "pocket 4p". */
+  | { kind: "number" };
+
 /**
- * True when the title is a different model than the query names.
+ * How the title is a different model than the query names, or null.
+ *   - The word right before a model number ("fenix" in "fenix 8") is its product line: a title
+ *     without it is a different product. Only a word of three or more letters counts ("wh" in
+ *     "wh 1000xm5" doesn't). Queries without a model number ("garmin watch") never mismatch.
  *   - A model token of two or more characters ("4p", "1000xm5") must appear in the title.
  *   - A lone digit ("fenix 8") is a model number only next to its name, so the title conflicts
  *     when it gives that name another number ("Fenix 5", "Fenix 7s") and never this one. A title
- *     with no number at all ("Garmin Fenix") isn't a conflict: it may be the right one.
+ *     with the name and no number ("Garmin Fenix") isn't a conflict: it may be the right one.
  */
-export function isModelTokenMismatch(query: string, title: string): boolean {
+export function modelMismatch(query: string, title: string): ModelMismatch | null {
   const t = tokens(title).flatMap(splitNumbered);
   const tSet = new Set(t);
   const q = tokens(query).flatMap(splitNumbered);
-  return q.some((tok, i) => {
-    if (!/\d/.test(tok)) return false;
-    if (tok.length >= 2) return !tSet.has(tok);
+  for (let i = 0; i < q.length; i++) {
+    const tok = q[i] as string;
+    if (!/\d/.test(tok)) continue;
     const name = q[i - 1];
-    if (!name || /\d/.test(name)) return false;
+    const named = name !== undefined && /^[a-z]{3,}$/.test(name);
+    if (named && !tSet.has(name)) return { kind: "name", name };
+    if (tok.length >= 2) {
+      if (!tSet.has(tok)) return { kind: "number" };
+      continue;
+    }
+    if (!named) continue;
     let other = false;
+    let same = false;
     for (let j = 0; j < t.length - 1; j++) {
       if (t[j] !== name) continue;
       const next = t[j + 1] as string;
-      if (next === tok) return false;
-      if (SHORT_NUMBER.test(next)) other = true;
+      if (next === tok) same = true;
+      else if (SHORT_NUMBER.test(next)) other = true;
     }
-    return other;
-  });
+    if (other && !same) return { kind: "number" };
+  }
+  return null;
+}
+
+/** True when the title is a different model than the query names (see modelMismatch). */
+export function isModelTokenMismatch(query: string, title: string): boolean {
+  return modelMismatch(query, title) !== null;
 }

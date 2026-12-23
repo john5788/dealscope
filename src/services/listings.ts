@@ -17,7 +17,13 @@ import {
 } from "../db/repo/listings.ts";
 import { getStoredMark, restoreMark, type StoredMark, setMark } from "../db/repo/marks.ts";
 import { getNoteRow, insertNote, listNotes, type NoteRow } from "../db/repo/notes.ts";
-import { type Actor, hideInSearch, unhideInSearch } from "../db/repo/searches.ts";
+import {
+  type Actor,
+  hideInSearch,
+  markWrongInSearch,
+  unhideInSearch,
+  unmarkWrongInSearch,
+} from "../db/repo/searches.ts";
 import type { ClaimFact } from "../domain/claims.ts";
 import { isGone, priceState } from "../domain/derive.ts";
 import { friendWarnings, warningTexts } from "../domain/feedback.ts";
@@ -352,6 +358,27 @@ export function unhideListings(
   listingIds: readonly number[],
 ): number[] {
   return unhideInSearch(db, userId, searchId, listingIds);
+}
+
+/** "Wrong product for this search": the listings sink in this search and nowhere else. */
+export function markWrongProduct(
+  db: Database,
+  userId: number,
+  searchId: number,
+  listingIds: readonly number[],
+  by: Actor,
+  at: string,
+): number[] {
+  return markWrongInSearch(db, userId, searchId, listingIds, by, at);
+}
+
+export function unmarkWrongProduct(
+  db: Database,
+  userId: number,
+  searchId: number,
+  listingIds: readonly number[],
+): number[] {
+  return unmarkWrongInSearch(db, userId, searchId, listingIds);
 }
 
 // --------------------------------------------------------------------------------------- notes

@@ -180,7 +180,6 @@ export const FEEDBACK_REASONS: { value: string; label: string; factual: boolean 
   { value: "not_my_spec", label: "Not my spec", factual: false },
   { value: "too_far", label: "Too far", factual: false },
   { value: "not_interested", label: "Not interested", factual: false },
-  { value: "wrong_product", label: "Wrong product", factual: true },
   { value: "damaged", label: "Damaged", factual: true },
   { value: "for_parts", label: "For parts", factual: true },
   { value: "bad_condition", label: "Bad condition", factual: true },

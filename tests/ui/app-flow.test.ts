@@ -276,6 +276,31 @@ describe("the catalog page", () => {
   });
 });
 
+describe("wrong product for a search", () => {
+  test("ticked alone, it lights 👎 in this search without feedback; 👎 again takes it back", async () => {
+    const { w } = await boot();
+    await searchFor("garmin fenix");
+    const thumbsDown = () =>
+      must(
+        rowFor("Garmin Fenix a")?.querySelector<HTMLButtonElement>(
+          'button[aria-label^="Not for me"], button[aria-label^="Wrong product"]',
+        ),
+      );
+    thumbsDown().click();
+    const form = await until(() => document.querySelector<HTMLFormElement>(".modal"));
+    expect(text(form)).toContain("Wrong product for this search");
+    must(form.querySelector<HTMLInputElement>('input[value="wrong_here"]')).checked = true;
+    form.requestSubmit();
+    await until(() => thumbsDown().getAttribute("aria-pressed") === "true");
+    expect(thumbsDown().title).toContain("Wrong product for this search");
+    expect(w.db.query("SELECT COUNT(*) AS n FROM search_wrong_products").get()).toEqual({ n: 1 });
+    expect(w.db.query("SELECT COUNT(*) AS n FROM feedback").get()).toEqual({ n: 0 });
+    thumbsDown().click();
+    await until(() => thumbsDown().getAttribute("aria-pressed") === "false");
+    expect(w.db.query("SELECT COUNT(*) AS n FROM search_wrong_products").get()).toEqual({ n: 0 });
+  });
+});
+
 describe("adding a listing's product to the catalog", () => {
   test("a lookup first; when it learns nothing, add it by hand, and the listing is claimed as it", async () => {
     const { w } = await boot((w) => {

@@ -452,6 +452,16 @@ CREATE TABLE search_hides (
   PRIMARY KEY (search_id, listing_id)
 ) STRICT;
 
+-- "Wrong product for this search": the listing isn't what this search looks for. It sinks in this
+-- search only; it says nothing about the listing anywhere else.
+CREATE TABLE search_wrong_products (
+  search_id  INTEGER NOT NULL REFERENCES searches (id) ON DELETE CASCADE,
+  listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  marked_at  TEXT    NOT NULL,
+  by         TEXT    NOT NULL CHECK (by IN ('user', 'agent')),
+  PRIMARY KEY (search_id, listing_id)
+) STRICT;
+
 CREATE TABLE listing_marks (
   user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   listing_id       INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,

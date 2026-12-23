@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Feedback (design §7.5): one 👍/👎 per person per listing (and one from their assistant), with
 // reasons. Personal reasons change only your view; factual ones also write the shared facts:
-// a model claim, a condition signal, or a request for an availability check.
+// a condition signal, or a request for an availability check. "Wrong product" is about a search,
+// not the listing: see mark_wrong_product.
 import type { Database } from "bun:sqlite";
-import { claimsFor, withdrawClaim as markWithdrawn } from "../db/repo/claims.ts";
 import { addSignal } from "../db/repo/conditions.ts";
 import {
   deleteFeedback,
@@ -16,7 +16,6 @@ import { setMark } from "../db/repo/marks.ts";
 import type { Actor } from "../db/repo/searches.ts";
 import { FACTUAL_REASONS, PERSONAL_REASONS, type Reason } from "../domain/feedback.ts";
 import { type CheckDeps, type CheckTally, checkListingNow } from "./availability.ts";
-import { addClaim } from "./claims.ts";
 import { noteWantMatches } from "./wants.ts";
 
 export class FeedbackError extends Error {}
@@ -36,8 +35,6 @@ export interface FeedbackInput {
   note?: string | null;
   /** With "too expensive": the price you'd pay. */
   targetPrice?: number | null;
-  /** With "wrong product": what it really is (a model id or key), if you know. */
-  model?: string;
   by: Actor;
 }
 
@@ -47,29 +44,12 @@ export interface FeedbackResult {
 }
 
 /** Undo what this author's feedback wrote to the shared facts. */
-function clearEffects(
-  db: Database,
-  userId: number,
-  listingId: number,
-  by: Actor,
-  at: string,
-): void {
+function clearEffects(db: Database, userId: number, listingId: number, by: Actor): void {
   db.run("DELETE FROM condition_signals WHERE listing_id = ? AND user_id = ? AND source = ?", [
     listingId,
     userId,
     by,
   ]);
-  for (const c of claimsFor(db, [listingId]).get(listingId) ?? []) {
-    if (
-      c.attr === "model" &&
-      c.userId === userId &&
-      c.source === by &&
-      !c.withdrawn &&
-      c.evidence?.startsWith("feedback:")
-    ) {
-      markWithdrawn(db, userId, c.id, at);
-    }
-  }
 }
 
 /** Give (or replace) feedback. Its effects on shared facts are replaced with it. */
@@ -102,7 +82,7 @@ export function giveFeedback(
   const price = listingObservations(db, f.listingId).at(-1)?.price ?? null;
 
   return db.transaction((): FeedbackResult => {
-    clearEffects(db, userId, f.listingId, f.by, at);
+    clearEffects(db, userId, f.listingId, f.by);
     upsertFeedback(
       db,
       {
@@ -145,20 +125,6 @@ export function giveFeedback(
         );
       }
     }
-    if (reasons.includes("wrong_product")) {
-      addClaim(
-        db,
-        userId,
-        {
-          listingId: f.listingId,
-          attr: "model",
-          value: f.model ?? "none",
-          evidence: `feedback: ${f.note?.trim() || "wrong product"}`,
-          by: f.by,
-        },
-        at,
-      );
-    }
     noteWantMatches(db, { listingIds: [f.listingId], runId: null, at });
     return { checkAvailability: reasons.includes("sold") };
   })();
@@ -169,12 +135,13 @@ export function clearFeedback(
   userId: number,
   listingId: number,
   by: Actor,
-  at: string,
+  // Kept for callers: clearing no longer writes anything dated (it withdrew feedback claims once).
+  _at: string,
 ): void {
   db.transaction(() => {
     if (!getFeedback(db, userId, listingId, by))
       throw new FeedbackError("There's no feedback to clear.");
-    clearEffects(db, userId, listingId, by, at);
+    clearEffects(db, userId, listingId, by);
     deleteFeedback(db, userId, listingId, by);
   })();
 }

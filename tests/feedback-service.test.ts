@@ -29,7 +29,7 @@ import {
 import { scoreListings } from "../src/services/ranking.ts";
 import { executeRun } from "../src/services/runs.ts";
 import { searchResults } from "../src/services/search-results.ts";
-import { createWant, wantMatches, wantResults } from "../src/services/wants.ts";
+import { createWant, wantResults } from "../src/services/wants.ts";
 import type { RawListing } from "../src/sources/types.ts";
 import { garminSample } from "./fixtures/catalog/samples.ts";
 import { T0, testDb } from "./helpers/db.ts";
@@ -145,27 +145,18 @@ describe("feedback", () => {
     ).toContainEqual(["damaged", "user", me]);
   });
 
-  test("wrong product makes it a mismatch for your wants", async () => {
-    const w = createWant(db, me, { spec: "Fenix 8 51mm", createdBy: "user" }, NOW);
+  test("wrong product isn't a reason on the listing: it belongs to a search", async () => {
     const {
       ids: [id],
     } = await observe(me, [fenix(600)]);
-    expect(wantMatches(db, me, w.wantId)[0]?.level).toBe("match");
-    giveFeedback(
-      db,
-      me,
-      {
-        listingId: id as number,
-        vote: -1,
-        reasons: ["wrong_product"],
-        note: "it's a Fenix 7",
-        by: "user",
-      },
-      NOW,
-    );
-    expect(
-      wantMatches(db, me, w.wantId).find((m) => m.listingId === id)?.level ?? "gone from the list",
-    ).not.toBe("match");
+    expect(() =>
+      giveFeedback(
+        db,
+        me,
+        { listingId: id as number, vote: -1, reasons: ["wrong_product"], by: "user" },
+        NOW,
+      ),
+    ).toThrow(/Unknown reason wrong_product/);
   });
 
   test("the assistant's feedback is attributed, needs evidence for facts, and counts at half weight", async () => {

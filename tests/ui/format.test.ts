@@ -49,6 +49,7 @@ export function row(over: Partial<ResultItem> = {}): ResultItem {
     verdict: null,
     tooMuch: false,
     hidden: false,
+    wrongProduct: false,
     level: null,
     modelId: null,
     model: null,

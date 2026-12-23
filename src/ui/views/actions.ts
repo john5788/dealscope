@@ -13,7 +13,12 @@ interface Listingish {
   tooMuch: boolean;
   targetPrice: number | null;
   vote?: 1 | -1 | null;
+  /** Marked as the wrong product for the search being viewed. */
+  wrongProduct?: boolean;
 }
+
+/** The 👎 dialog's choice for "wrong product for this search", kept apart from the reasons. */
+const WRONG_HERE = "wrong_here";
 
 /** Save or pass: the same verdict again clears it. */
 export async function setVerdict(ctx: Ctx, l: Listingish, verdict: "saved" | "passed" | "bought") {
@@ -62,27 +67,47 @@ export async function thumbsUp(ctx: Ctx, l: Listingish) {
   if (r) ctx.changed();
 }
 
-/** 👎 opens the reason tags; "too expensive" asks for a target price (design §13). */
+/**
+ * 👎 opens the reason tags; "too expensive" asks for a target price (design §13). In a search,
+ * "Wrong product for this search" sinks the listing there only (mark_wrong_product); picked
+ * alone, it gives no 👎 anywhere else. The same 👎 again clears both.
+ */
 export async function thumbsDown(
   ctx: Ctx,
   l: Listingish,
   current?: { reasons: string[]; note: string | null },
+  searchId?: number,
 ) {
-  if (l.vote === -1 && !current) {
-    if (await ctx.run(ctx.call("clear_feedback", { listingId: l.listingId }))) ctx.changed();
+  const wrongNow = searchId !== undefined && !!l.wrongProduct;
+  if ((l.vote === -1 || wrongNow) && !current) {
+    let ok = true;
+    if (l.vote === -1)
+      ok = !!(await ctx.run(ctx.call("clear_feedback", { listingId: l.listingId })));
+    if (ok && wrongNow && searchId !== undefined)
+      ok = !!(await ctx.run(
+        ctx.call("unmark_wrong_product", { searchId, listingIds: [l.listingId] }),
+      ));
+    if (ok) ctx.changed();
     return;
   }
   const v = await ask({
     title: "What's wrong with it?",
     message:
-      "Personal reasons stay yours. Facts (damaged, for parts, a scam, sold) warn friends too.",
+      searchId !== undefined
+        ? "“Wrong product for this search” sinks it in this search only. Other reasons stay yours, except facts (damaged, for parts, a scam, sold), which warn friends too."
+        : "Personal reasons stay yours. Facts (damaged, for parts, a scam, sold) warn friends too.",
     fields: [
       {
         name: "reasons",
         label: "Reasons",
         type: "checkboxes",
-        value: current?.reasons ?? [],
-        options: FEEDBACK_REASONS.map((r) => ({ value: r.value, label: r.label })),
+        value: [...(current?.reasons ?? []), ...(wrongNow ? [WRONG_HERE] : [])],
+        options: [
+          ...(searchId !== undefined
+            ? [{ value: WRONG_HERE, label: "Wrong product for this search" }]
+            : []),
+          ...FEEDBACK_REASONS.map((r) => ({ value: r.value, label: r.label })),
+        ],
       },
       {
         name: "target",
@@ -96,22 +121,33 @@ export async function thumbsDown(
     ok: "👎 Save",
   });
   if (!v) return;
-  const reasons = (
-    Array.isArray(v.reasons) ? v.reasons : []
-  ) as OpInput<"give_feedback">["reasons"];
+  const picked = (Array.isArray(v.reasons) ? v.reasons : []) as string[];
+  const wrong = picked.includes(WRONG_HERE);
+  const reasons = picked.filter((r) => r !== WRONG_HERE) as OpInput<"give_feedback">["reasons"];
   const target = parseMoney(v.target);
   if (target instanceof Error) return toast(target.message, { kind: "error" });
   const note = typeof v.note === "string" && v.note.trim() ? v.note.trim() : null;
-  const r = await ctx.run(
-    ctx.call("give_feedback", {
-      listingId: l.listingId,
-      vote: -1,
-      ...(reasons?.length ? { reasons } : {}),
-      note,
-      ...(reasons?.includes("too_expensive") && target !== null ? { targetPrice: target } : {}),
-    }),
-  );
-  if (r) ctx.changed();
+  if (searchId !== undefined && wrong !== wrongNow) {
+    const ids = { searchId, listingIds: [l.listingId] };
+    const done = await ctx.run(
+      wrong ? ctx.call("mark_wrong_product", ids) : ctx.call("unmark_wrong_product", ids),
+    );
+    if (!done) return;
+  }
+  // "Wrong product for this search" on its own is no 👎 elsewhere.
+  if (reasons?.length || note || !wrong) {
+    const r = await ctx.run(
+      ctx.call("give_feedback", {
+        listingId: l.listingId,
+        vote: -1,
+        ...(reasons?.length ? { reasons } : {}),
+        note,
+        ...(reasons?.includes("too_expensive") && target !== null ? { targetPrice: target } : {}),
+      }),
+    );
+    if (!r) return;
+  }
+  ctx.changed();
 }
 
 /** ✕ hides a listing in one search, with Undo in the toast. */

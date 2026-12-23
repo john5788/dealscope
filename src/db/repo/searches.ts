@@ -137,6 +137,55 @@ export function hiddenListings(db: Database, searchId: number): Set<number> {
   );
 }
 
+/** Mark listings as the wrong product for one of the user's searches; returns the ids newly marked. */
+export function markWrongInSearch(
+  db: Database,
+  userId: number,
+  searchId: number,
+  listingIds: readonly number[],
+  by: Actor,
+  at: string,
+): number[] {
+  if (!getSearch(db, userId, searchId)) return [];
+  return listingIds.filter(
+    (id) =>
+      db.run(
+        `INSERT INTO search_wrong_products (search_id, listing_id, marked_at, by)
+         SELECT ?, id, ?, ? FROM listings WHERE id = ? ON CONFLICT DO NOTHING`,
+        [searchId, at, by, id],
+      ).changes > 0,
+  );
+}
+
+/** Take back "wrong product" in one of the user's searches; returns the ids that were marked. */
+export function unmarkWrongInSearch(
+  db: Database,
+  userId: number,
+  searchId: number,
+  listingIds: readonly number[],
+): number[] {
+  if (!getSearch(db, userId, searchId)) return [];
+  return listingIds.filter(
+    (id) =>
+      db.run("DELETE FROM search_wrong_products WHERE search_id = ? AND listing_id = ?", [
+        searchId,
+        id,
+      ]).changes > 0,
+  );
+}
+
+/** Listings marked as the wrong product for this search. */
+export function wrongInSearch(db: Database, searchId: number): Set<number> {
+  return new Set(
+    db
+      .query<{ id: number }, [number]>(
+        "SELECT listing_id AS id FROM search_wrong_products WHERE search_id = ?",
+      )
+      .all(searchId)
+      .map((r) => r.id),
+  );
+}
+
 /** Delete one of the user's searches with its runs, observations, hides and changes (cascades). */
 export function deleteSearchRow(db: Database, userId: number, searchId: number): boolean {
   return (

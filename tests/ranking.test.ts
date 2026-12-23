@@ -21,6 +21,7 @@ const base = (over: Partial<RankInput> = {}): RankInput => ({
   agent: null,
   friends: {},
   want: null,
+  wrongHere: false,
   rules: [],
   scam: [],
   retail: null,
@@ -139,8 +140,12 @@ describe("adjustments", () => {
     });
   }
 
-  test("wrong product, outside a want's view", () => {
-    expect(delta({ mine: { vote: -1, reasons: ["wrong_product"] } })).toBe(-40);
+  test("wrong product for this search: in this search only, and no 👎", () => {
+    expect(delta({ wrongHere: true })).toBe(-40);
+    expect(reasons({ wrongHere: true })).toContain(
+      "you said it's the wrong product for this search",
+    );
+    expect(reasons({ wrongHere: true })).not.toContain("you gave it 👎");
   });
 
   test("every 👎 costs at least a bare one, whatever its reasons", () => {
@@ -183,7 +188,7 @@ describe("adjustments", () => {
   });
 
   test("the weight set carries a version", () => {
-    expect(RANKING_WEIGHTS.version).toBe(2);
+    expect(RANKING_WEIGHTS.version).toBe(3);
   });
 });
 
@@ -255,5 +260,13 @@ describe("scenarios from the old scorer", () => {
     const right = rank(base({ ...q, title: "Garmin Fenix 8 47mm AMOLED", price: 600 }));
     expect(older.reasons).toContain("a different model number");
     expect(older.value).toBeLessThan(right.value);
+  });
+
+  test("another product from the same brand doesn't outrank the model searched for", () => {
+    const q = { query: "garmin fenix 8", peerPrices: [65, 150, 175, 250, 600, 650] };
+    const other = rank(base({ ...q, title: "Garmin instinct 2s", price: 175 }));
+    const right = rank(base({ ...q, title: "Garmin Fenix 8 47mm AMOLED", price: 600 }));
+    expect(other.reasons).toContain("a different product: the title doesn't say “fenix”");
+    expect(other.value).toBeLessThan(right.value);
   });
 });

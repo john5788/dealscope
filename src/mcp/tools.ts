@@ -49,7 +49,7 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   give_feedback: {
     title: "Give feedback",
     intro:
-      "Record your judgment of a listing as 👍 or 👎 with reasons; this is your main way to say what you think. Factual reasons (wrong_product, damaged, for_parts, bad_condition, scam, sold) become claims everyone's ranking can use; personal ones (too_expensive, not_my_spec, too_far, not_interested) shape only this user's view. Always give reasons, not just a vote, and a short note saying what you saw.",
+      "Record your judgment of a listing as 👍 or 👎 with reasons; this is your main way to say what you think. Factual reasons (damaged, for_parts, bad_condition, scam, sold) are facts everyone's ranking can use; personal ones (too_expensive, not_my_spec, too_far, not_interested) shape only this user's view. For a listing that isn't what a search looks for, use listings → wrong_product on that search instead; to say what a listing really is, use claims → add. Always give reasons, not just a vote, and a short note saying what you saw.",
     example: {
       listingId: 812,
       vote: -1,

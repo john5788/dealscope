@@ -124,6 +124,7 @@ export const ResultItemOut = z.object({
   verdict: z.string().nullable(),
   tooMuch: z.boolean(),
   hidden: z.boolean(),
+  wrongProduct: z.boolean(),
   level: z.string().nullable(),
   modelId: z.number().nullable(),
   model: z.string().nullable(),

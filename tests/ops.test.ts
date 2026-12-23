@@ -215,6 +215,39 @@ describe("a search, end to end through the operations", () => {
     expect(got.config.sources.facebook.enabled).toBe(false);
   });
 
+  test("wrong product sinks a listing in that search only", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    w.facebook.script = [page(item("a", 300)), page(item("a", 300))];
+    type Rows = {
+      items: { listingId: number; score: number; wrongProduct: boolean; reasons: string[] }[];
+    };
+    const a = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin fenix" });
+    const b = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
+    await w.call("run_search", w.owner, { searchId: a.id });
+    await w.call("run_search", w.owner, { searchId: b.id });
+    const rows = (searchId: number) => w.call<Rows>("get_results", w.owner, { searchId });
+    const before = (await rows(a.id)).items[0];
+    const id = before?.listingId as number;
+    const otherBefore = (await rows(b.id)).items[0];
+    expect(otherBefore?.listingId).toBe(id);
+
+    await w.call("mark_wrong_product", w.owner, { searchId: a.id, listingIds: [id] });
+    const after = (await rows(a.id)).items[0];
+    expect(after).toMatchObject({ wrongProduct: true });
+    expect((before?.score ?? 0) - (after?.score ?? 0)).toBe(40);
+    expect(after?.reasons).toContain("you said it's the wrong product for this search");
+    // The other search, your feedback and the listing's claims don't change.
+    expect((await rows(b.id)).items[0]).toMatchObject({
+      wrongProduct: false,
+      score: otherBefore?.score,
+    });
+    expect(w.db.query("SELECT COUNT(*) AS n FROM feedback").get()).toEqual({ n: 0 });
+    expect(w.db.query("SELECT COUNT(*) AS n FROM claims WHERE source = 'user'").get()).toEqual({
+      n: 0,
+    });
+  });
+
   test("ranking weights the owner sets change scores, visibly", async () => {
     const w = opsWorld({ sources: [] });
     w.env.sources = [w.facebook];
@@ -242,6 +275,6 @@ describe("a search, end to end through the operations", () => {
       "get_instance_settings",
       w.owner,
     );
-    expect(settings.rankingWeights).toMatchObject({ thumbsUp: 30, version: 2 });
+    expect(settings.rankingWeights).toMatchObject({ thumbsUp: 30, version: 3 });
   });
 });

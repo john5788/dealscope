@@ -21,6 +21,8 @@ export interface RankContext {
   query: string | null;
   /** Each listing's level for the want being viewed. */
   wantLevels?: ReadonlyMap<number, { level: MatchLevel; reasons: readonly string[] }>;
+  /** Listings you said are the wrong product for the search being viewed. */
+  wrongHere?: ReadonlySet<number>;
   now: string;
   weights?: RankingWeights;
 }
@@ -134,6 +136,7 @@ export function scoreListings(
             : null,
           friends: friendWarnings(factual.get(id) ?? [], userId),
           want: ctx.wantLevels?.get(id) ?? null,
+          wrongHere: ctx.wrongHere?.has(id) ?? false,
           rules,
           scam: scamWarnings({ title: l.title, price, source: l.source }, notes),
           retail: comps?.bounds.retail ?? null,

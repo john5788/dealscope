@@ -454,6 +454,7 @@ calibration(category TEXT, condition TEXT, factor REAL, points INT, updated_at, 
 
 -- Personal marks (per user)
 search_hides(search_id FK, listing_id FK, hidden_at, by TEXT, PRIMARY KEY(search_id, listing_id))  -- user via search
+search_wrong_products(search_id FK, listing_id FK, marked_at, by TEXT, PRIMARY KEY(search_id, listing_id))  -- "wrong product for this search" (§7.5)
 listing_marks(user_id FK, listing_id FK, verdict TEXT NULL,       -- saved | passed | bought | NULL
               target_price REAL NULL, price_at_verdict REAL NULL, too_much_at NULL,
               updated_by TEXT, updated_at, PRIMARY KEY(user_id, listing_id))
@@ -469,7 +470,7 @@ comparisons(id PK, user_id FK, name, created_at) + comparison_items(comparison_i
 feedback(user_id FK, listing_id FK, author TEXT,          -- user | agent (Claude acting for this user)
          vote INT NULL,                                   -- +1 | -1 | NULL (reasons only)
          reasons_json TEXT,                               -- personal: too_expensive | not_my_spec | too_far | not_interested
-                                                          -- factual: wrong_product | damaged | for_parts | bad_condition | scam | sold
+                                                          -- factual: damaged | for_parts | bad_condition | scam | sold
          note TEXT NULL, price_at_feedback REAL, created_at, updated_at,
          PRIMARY KEY(user_id, listing_id, author))
 
@@ -743,16 +744,23 @@ Every listing has one feedback action per person: 👍 or 👎, plus optional re
 - too far away
 - not interested (the same as Pass)
 
+**Wrong product for this search** isn't a reason on the listing: it's about the search you're in. A Fenix 5 is the wrong product for "garmin fenix 8", and exactly right for "garmin fenix 5".
+- **Where it's stored:** per search (`search_wrong_products`, through `mark_wrong_product` and `unmark_wrong_product`), like hides.
+- **What it does:** it sinks the listing −40 in that search's results, and nowhere else.
+- **What it doesn't do:** it writes no 👎, no claim and no shared fact. Other searches, wants and friends see nothing.
+- **Where it's offered:** in the 👎 dialog on a search's rows, as "Wrong product for this search". Picked alone, it gives no 👎 elsewhere; picked with other reasons, those count everywhere as usual. The same 👎 again takes both back.
+- **Deleting the search** deletes its marks.
+- **Saying what a listing really is,** everywhere, is a claim ("Say what it is…", `add_claim`).
+
 **Factual reasons** are claims about the listing, so they also inform your friends:
 
 | Reason | Where it goes |
 |---|---|
-| wrong product or wrong category | becomes a model claim (§7.4) |
 | damaged / for parts / bad condition | becomes a condition signal (§7.6) |
 | looks like a scam | a warning on the listing |
 | already sold | triggers an immediate availability check |
 
-**How it's recorded.** New feedback replaces your previous feedback on that listing, along with what it wrote to the shared facts; clearing it removes both. "Wrong product" is a model claim of `none` (or of the right model, if you name it), which makes the listing a mismatch for wants. Claude's factual reasons need a note saying what shows it ("photo 3 shows a cracked bezel").
+**How it's recorded.** New feedback replaces your previous feedback on that listing, along with what it wrote to the shared facts; clearing it removes both. Claude's factual reasons need a note saying what shows it ("photo 3 shows a cracked bezel").
 
 **Sharing between friends:** your own feedback always wins in your view. Friends' factual reasons appear as visible warnings ("flagged damaged by 2 people") and nudge the score slightly (§11). They never hide a listing.
 
@@ -988,7 +996,7 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 | Searches | `list_searches`, `create_search` (saved or scratch), `update_search` (rename, query, params, schedule, archive, promote scratch), `delete_search`, `run_search`, `run_all`, `list_runs` |
 | Results | `get_results` (a search, a want, or neither: the listings you marked, for the Saved view), with filters (`new_only`, `dropped_only`, `hide_passed`, `hide_too_much`, `saved_only`, `include_hidden`, `include_gone`; hidden and gone listings are left out unless asked for), sort (score, price ↑↓, biggest drop), `group_by_product`, `limit`, `cursor`, `fields` |
 | Wants | `list_wants` (each with its match counts by level), `create_want` (model or series plus constraints, or a temporary want with a text filter), `update_want` (constraints, scope, target, status, generated queries, schedule), `delete_want`, `run_want`, `get_want_matches` (by level), `want_from_listing`, `want_from_search` (a scratch search's words become a want; §7.1) |
-| Listings | `get_listing` (history, checks, notes, marks, classification with claims and disputes, condition signals, feedback including friend warnings, want matches, comparable range), `get_listing_details` (fetches if stale), `mark_listing`, `hide_listing` / `unhide_listing`, `add_note`, `delete_note` |
+| Listings | `get_listing` (history, checks, notes, marks, classification with claims and disputes, condition signals, feedback including friend warnings, want matches, comparable range), `get_listing_details` (fetches if stale), `mark_listing`, `hide_listing` / `unhide_listing`, `mark_wrong_product` / `unmark_wrong_product` (per search, §7.5), `add_note`, `delete_note` |
 | Feedback and claims | `give_feedback` (👍/👎 plus reasons), `clear_feedback`, `add_claim` (model or axis value, with evidence), `withdraw_claim`, `resolve_attribute` (owner) |
 | Market knowledge | `add_market_observations` (one or many), `list_market_observations`, `update_market_observation`, `delete_market_observation`, `add_model_note`, `list_model_notes`, `update_model_note`, `retire_model_note`, `record_purchase` ("Bought it"), `list_purchases` |
 | Catalog and comps | `search_catalog`, `get_model` (axes, values, aliases, MPNs, status), `request_catalog_lookup` (mine a phrase now), `find_model` (exact, by brand and name), `add_model` (by hand, when a lookup learned nothing), `list_new_models`, `reject_model` (owner), `merge_models` (owner), `split_model` (owner), `catalog_report` (owner), `get_comparables` (for a listing, want, or model plus constraints: sources, estimated sale price, bounds, suggested offer) |
@@ -1057,7 +1065,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 - relevance to the query (title similarity, model-token match)
 - **price against comparables** (§8): the strongest available source for the listing's model, known axes and condition, from local sales down to the estimated sale price. Without any, compare against the other results in the search, and say so.
 - condition and shipping
-- accessory or model mismatch penalties. A **model mismatch** is a title that's a different model than the query names: it lacks one of the query's model tokens of two or more characters ("4P", "1000XM5"), or it gives a lone digit's name another number ("Fenix 5" or "Fenix 7s" for "fenix 8"). A title with no number for that name ("Garmin Fenix") isn't a mismatch, since it may be the right one. "fenix8" reads as "fenix 8"; years and long numbers after the name aren't model numbers. The penalty is −65, and the base is capped at 35, so a cheap older generation sinks below the model searched for. Marketplaces pad results with similar items (Facebook does this a lot), and this is what keeps those down.
+- accessory or model mismatch penalties. A **model mismatch** is a title that's a different model than the query names. The word right before a model number is its product line ("fenix" in "fenix 8"; only words of three or more letters), and a title without it is a different product ("Instinct 2s", "eTrex 20", "Garmin watch" for "fenix 8"). A title also mismatches when it lacks one of the query's model tokens of two or more characters ("4P", "1000XM5"), or gives a lone digit's name another number ("Fenix 5" or "Fenix 7s" for "fenix 8"). A title with the name but no number ("Garmin Fenix") isn't a mismatch, since it may be the right one. Queries without a model number ("garmin watch") never mismatch. The reason says which: "a different product" or "a different model number". "fenix8" reads as "fenix 8"; years and long numbers after the name aren't model numbers. The penalty is −65, and the base is capped at 35, so a cheap older generation sinks below the model searched for. Marketplaces pad results with similar items (Facebook does this a lot), and this is what keeps those down.
 - **outliers:** far below the comparable range is flagged as a possible scam or broken unit, not rewarded as a great deal
 
 **Adjustments** (starting values, to be tuned with use):
@@ -1070,7 +1078,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 | Passed / not interested | −50 |
 | Your 👍 | +10 |
 | Your 👎 | at least −40: its reasons' own adjustments when they cost more, otherwise topped up to −40. A 👎 only for "too expensive" stops counting once the price meets your target. |
-| Your "wrong product" | becomes a mismatch for your wants; −30 outside a want's view |
+| Your "wrong product for this search" | −40, in that search's results only (§7.5) |
 | Damaged, for parts or bad condition (your feedback, or a condition signal) | −30 |
 | Your "scam" | −60, plus a warning |
 | Each friend's factual reason | −5, capped at −15, plus a warning ("flagged damaged by 2 people") |
