@@ -12,7 +12,9 @@
 #   - creates the `dealscope` system user, and /opt/dealscope (its home folder) owned by it
 #   - copies the executable and the reference files there, writes config.toml and an empty .env
 #   - installs dealscope.service in /etc/systemd/system and enables it
-#   - on a fresh install, asks for the owner's password (`dealscope set-password`)
+#   - on a fresh install in a terminal, asks how Dealscope should be reachable (only this
+#     machine, or one of its network addresses) unless the options below said, and asks for the
+#     owner's password (`dealscope set-password`)
 #   - with --public-url, --proxy or --listen, edits those lines of config.toml's [server] section
 #   - starts (or restarts) Dealscope and checks /health
 #
@@ -37,8 +39,9 @@ Options:
                      public_url). Behind a reverse proxy, OAuth and invite links need it.
   --proxy IP[,IP]    Reverse proxies whose X-Forwarded-* headers are believed
                      (trusted_proxies), e.g. 127.0.0.1 for Caddy or Apache on this machine.
-  --listen ADDR      Listen address (host). Keep 127.0.0.1 with a proxy on this machine; use
-                     this machine's LAN or tunnel address for a proxy on another one.
+  --listen ADDR      Listen address (host), also added to trusted_hosts. Keep 127.0.0.1 with
+                     a proxy on this machine; use this machine's LAN address to open it on
+                     your network, or its tunnel address for a proxy on another machine.
   --version X.Y.Z    Download this release instead of the latest.
   --archive FILE     Install from this release archive instead of downloading one.
   --no-start         Install and enable the service, but don't start it.
@@ -55,6 +58,7 @@ die() {
 public_url=
 proxies=
 listen=
+trust=
 version=
 archive=
 start=1
@@ -97,6 +101,8 @@ case $listen in *[!0-9A-Za-z.:-]*) die "--listen takes one address, e.g. 127.0.0
 [ -z "$archive" ] || [ -f "$archive" ] || die "no such archive: $archive"
 
 have() { command -v "$1" >/dev/null 2>&1; }
+# Whether a person is at a terminal to answer questions (also under `curl … | sh`).
+interactive() { (exec </dev/tty) 2>/dev/null; }
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -172,7 +178,16 @@ if ! out=$("$src/dealscope" --version 2>&1); then
 	esac
 	die "the Dealscope executable doesn't run here: $out$hint"
 fi
-say "Installing $out"
+release_version=$(printf '%s' "$out" | awk '{print $2}')
+
+# Whether version $1 is newer than $2 (x.y.z).
+newer() {
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		split(a, x, "."); split(b, y, ".")
+		for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 > y[i] + 0)
+		exit 1
+	}'
+}
 
 if ! id "$ACCOUNT" >/dev/null 2>&1; then
 	useradd --system --home-dir "$PREFIX" --no-create-home --shell /usr/sbin/nologin "$ACCOUNT"
@@ -181,10 +196,66 @@ fi
 
 fresh=1
 [ -e "$PREFIX/data/dealscope.db" ] && fresh=0
+
+# How people reach it, asked on a fresh install in a terminal unless the options already said.
+# Only this machine is the default: it's what a reverse proxy here needs, and the safe choice.
+ask_listen() {
+	addrs=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -n 5)
+	say ""
+	say "How should Dealscope be reachable?"
+	say "  1) Only on this machine (127.0.0.1): for a reverse proxy here, or an SSH tunnel"
+	n=1
+	for a in $addrs; do
+		n=$((n + 1))
+		say "  $n) On your network at $a (plain http), and on this machine"
+	done
+	other=$((n + 1))
+	say "  $other) Another address"
+	while :; do
+		printf 'Choice [1]: '
+		read -r choice </dev/tty || choice=1
+		case ${choice:-1} in
+		1)
+			listen=
+			return 0
+			;;
+		"$other")
+			printf 'Address to listen on: '
+			read -r listen </dev/tty || listen=
+			case $listen in
+			"" | *[!0-9A-Za-z.:-]*) say "That isn't an address." ;;
+			*) return 0 ;;
+			esac
+			;;
+		*[!0-9]*) say "Type one of the numbers." ;;
+		*)
+			if [ "$choice" -ge 2 ] && [ "$choice" -le "$n" ]; then
+				# All addresses, so 127.0.0.1 keeps answering too (a proxy added here later, curl);
+				# the host check answers only under trusted names: this address and localhost.
+				listen=0.0.0.0
+				trust=$(printf '%s\n' "$addrs" | sed -n "$((choice - 1))p")
+				return 0
+			fi
+			say "Type one of the numbers."
+			;;
+		esac
+	done
+}
 mkdir -p "$PREFIX"
+# Installed means the executable is there. It's kept: upgrades go through `dealscope upgrade`,
+# which checks the download and never downgrades.
 if [ -x "$PREFIX/dealscope" ]; then
-	say "Keeping the Dealscope already in $PREFIX ($("$PREFIX/dealscope" --version 2>&1 || echo "it doesn't run"))."
+	installed=$("$PREFIX/dealscope" --version 2>&1) || installed="dealscope ? (it doesn't run)"
+	installed_version=$(printf '%s' "$installed" | awk '{print $2}')
+	say "Dealscope is already installed in $PREFIX ($installed); keeping it."
+	if newer "$release_version" "$installed_version"; then
+		say ""
+		say "Warning: dealscope $release_version is available, and this keeps $installed_version. To upgrade:"
+		say "  runuser -u $ACCOUNT -- $PREFIX/dealscope upgrade && systemctl restart dealscope"
+		say ""
+	fi
 else
+	say "Installing $out"
 	install -m 755 "$src/dealscope" "$PREFIX/dealscope"
 	for f in $REFERENCE_FILES; do
 		if [ -f "$src/$f" ]; then install -m 644 "$src/$f" "$PREFIX/$f"; fi
@@ -205,7 +276,36 @@ set_server() {
 	fi
 	say "config.toml: $1 = $2"
 }
-if [ -n "$listen" ]; then set_server host "\"$listen\""; fi
+# A listen address other than loopback is how people will reach Dealscope directly, so its Host
+# header must be trusted too. 0.0.0.0 answers under any of the machine's addresses: those are
+# for the owner to list.
+add_trusted_host() {
+	if grep '^trusted_hosts = ' "$cfg" | grep -qF "\"$1\""; then return 0; fi
+	if grep -q '^trusted_hosts = \[ *\]' "$cfg"; then
+		sed -i "s|^trusted_hosts = .*|trusted_hosts = [\"$1\"]|" "$cfg"
+	elif grep -q '^trusted_hosts = \[.*\]' "$cfg"; then
+		sed -i "s|^trusted_hosts = \[\(.*\)\]|trusted_hosts = [\1, \"$1\"]|" "$cfg"
+	else
+		die "config.toml has no trusted_hosts line; add $1 to it by hand in its [server] section"
+	fi
+	say "config.toml: trusted_hosts += \"$1\""
+}
+if [ "$fresh" = 1 ] && [ -z "$listen$proxies$public_url" ] && interactive; then ask_listen; fi
+if [ -n "$listen" ]; then
+	set_server host "\"$listen\""
+	case $listen in
+	127.* | localhost | ::1) ;;
+	0.0.0.0 | ::)
+		if [ -n "$trust" ]; then
+			add_trusted_host "$trust"
+		else
+			say "Note: with $listen, add the names and addresses people use to trusted_hosts in config.toml."
+		fi
+		;;
+	*:*) add_trusted_host "[$listen]" ;;
+	*) add_trusted_host "$listen" ;;
+	esac
+fi
 if [ -n "$proxies" ]; then
 	list=$(printf '%s' "$proxies" | tr -d ' ' | sed 's/,,*/,/g; s/^,//; s/,$//; s/,/", "/g')
 	set_server trusted_proxies "[\"$list\"]"
@@ -225,7 +325,7 @@ say "Installed $UNIT and enabled it."
 password_set=0
 if [ "$fresh" = 0 ]; then
 	password_set=1
-elif (exec </dev/tty) 2>/dev/null; then
+elif interactive; then
 	say ""
 	say "Choose the owner's username and password: the account you'll sign in with."
 	if runuser -u "$ACCOUNT" -- "$PREFIX/dealscope" set-password --home "$PREFIX" </dev/tty; then
@@ -279,7 +379,11 @@ if [ "$start" = 1 ]; then
 		sleep 1
 	done
 	say ""
-	say "Dealscope is running, listening on ${host:-127.0.0.1}:${port:-8780}."
+	case $host in
+	0.0.0.0 | ::) where="all of this machine's addresses, port ${port:-8780}" ;;
+	*) where="${host:-127.0.0.1}:${port:-8780}" ;;
+	esac
+	say "Dealscope is running, listening on $where."
 fi
 
 say ""
@@ -288,9 +392,14 @@ say "Log:      journalctl -u dealscope -f"
 say "Upgrade:  runuser -u $ACCOUNT -- $PREFIX/dealscope upgrade && systemctl restart dealscope"
 say "Password: $set_password_cmd"
 say "eBay:     put your keys in $PREFIX/.env, then systemctl restart dealscope"
-if [ -z "$public_url" ] && ! grep -q '^public_url = ' "$cfg"; then
+if [ "$local_only" = 1 ]; then
+	lan=$(hostname -I 2>/dev/null | awk '{print $1}')
 	say ""
-	say "To reach it from other machines, put HTTPS in front of it (Caddyfile.example or"
-	say "apache.conf.example in the repository's deploy/ folder), then run this again with"
-	say "--public-url and --proxy. The README's \"Running it on a server\" section has the details."
+	say "It listens on ${host:-127.0.0.1} only, so other machines can't reach it yet:"
+	say "  - On your own network, over plain http: sh install.sh --listen ${lan:-<this machine's address>}"
+	say "    then open http://${lan:-<this machine's address>}:${port:-8780}"
+	say "  - From anywhere, and for AI assistants that connect from their maker's servers: put"
+	say "    HTTPS in front of it (Caddyfile.example or apache.conf.example in the repository's"
+	say "    deploy/ folder), then run this again with --proxy and --public-url."
+	say "The README's \"Running it on a server\" section has the details."
 fi

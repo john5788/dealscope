@@ -79,10 +79,16 @@ On Linux with systemd, [`deploy/dealscope.service`](deploy/dealscope.service) ru
 
 - **What it installs:** it downloads the latest release for the machine and checks it against the release's `SHA256SUMS`. Linux release archives include `install.sh` too; run from an extracted archive, it installs that release.
 - **Setup:** it creates the user and folder and installs the unit.
+- **Where it listens:** on a fresh install it asks how Dealscope should be reachable:
+  - **Only on this machine** (127.0.0.1): the default, and what a reverse proxy on the same machine needs.
+  - **On your network:** at one of the machine's addresses, over plain http, so keep it to a network you trust. It listens on all addresses (`0.0.0.0`), so the machine itself still reaches it on 127.0.0.1, and answers only under that address and localhost.
+  - **Another address** you type.
+
+  Later, `# sh install.sh --listen 192.168.1.20` does the same, and trusts that address.
 - **Sign-in:** on a fresh install, it asks for the owner's username and password.
-- **Starting:** it starts Dealscope on `127.0.0.1:8780` and checks that it answers.
-- **Server settings:** `--proxy`, `--public-url` and `--listen` set those lines of `config.toml` (see [Running it on a server](#running-it-on-a-server)), for example `# sh install.sh --proxy 127.0.0.1 --public-url https://deals.example.com`.
-- **Running it again** is safe: it keeps the executable, settings and data.
+- **Starting:** it starts Dealscope and checks that it answers.
+- **From anywhere:** `--proxy` and `--public-url` set those lines of `config.toml` once HTTPS is in front of it (see [Running it on a server](#running-it-on-a-server)), for example `# sh install.sh --proxy 127.0.0.1 --public-url https://deals.example.com`.
+- **Running it again** is safe: it keeps the executable, settings and data. If a newer release is out, it says so and gives the `dealscope upgrade` command; it doesn't upgrade by itself.
 - **Moving from another machine:** copy `config.toml`, `.env` and `data/` into `/opt/dealscope` first. The script then keeps your accounts and fixes the files' owner.
 
 To do it by hand instead, follow the steps in the unit file's comments.
