@@ -160,7 +160,33 @@ describe("search view helpers", () => {
       row({ buying: { formats: ["auction"], currentBid: 10, bids: 1, endsAt: null } }),
       row({ buying: { formats: ["buy_it_now"], currentBid: null, bids: null, endsAt: null } }),
     ]);
-    expect(c).toEqual({ new: 1, droppedThisRun: 1, hidden: 1, tooMuch: 1, auctions: 1 });
+    expect(c).toEqual({
+      new: 1,
+      droppedThisRun: 1,
+      hidden: 1,
+      tooMuch: 1,
+      auctions: 1,
+      bySource: [["facebook", 5]],
+    });
+  });
+
+  test("sources: counted in a fixed order, and any can be left out", () => {
+    const rows = [
+      row({ listingId: 1, source: "ebay" }),
+      row({ listingId: 2, source: "facebook" }),
+      row({ listingId: 3, source: "offerup" }),
+      row({ listingId: 4, source: "ebay", hidden: true }),
+    ];
+    expect(countsOf(rows).bySource).toEqual([
+      ["facebook", 1],
+      ["offerup", 1],
+      ["ebay", 1],
+    ]);
+    const only = (hiddenSources: string[]) =>
+      localFilter(rows, { text: "", droppedThisRun: false, hiddenSources }).map((i) => i.listingId);
+    expect(only(["facebook"])).toEqual([1, 3, 4]);
+    expect(only(["facebook", "craigslist"])).toEqual([1, 3, 4]);
+    expect(only([])).toEqual([1, 2, 3, 4]);
   });
 
   test("auctions ending soon: auctions only, soonest first, unknown ends last", () => {

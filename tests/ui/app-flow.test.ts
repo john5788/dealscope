@@ -340,6 +340,22 @@ describe("eBay among the results", () => {
         ?.querySelector("input"),
     ).click();
     await until(() => rows().length > 1);
+    // Sources: untick Facebook to see only eBay, then tick it again.
+    const sourceBox = (name: string) =>
+      must(
+        [...document.querySelectorAll<HTMLLabelElement>(".source-filter label")]
+          .find((l) => text(l).startsWith(name))
+          ?.querySelector<HTMLInputElement>("input"),
+      );
+    expect([...document.querySelectorAll(".source-filter label")].map((l) => text(l))).toEqual([
+      "Facebook (3)",
+      "eBay (1)",
+    ]);
+    sourceBox("Facebook").click();
+    await until(() => rows().length === 1);
+    expect(text(rows()[0]?.querySelector(".title-line a"))).toBe("Garmin Fenix 8 47mm auction");
+    sourceBox("Facebook").click();
+    await until(() => rows().length > 1);
     must(
       must(rowFor("Garmin Fenix 8 47mm auction")).querySelector<HTMLElement>("td.muted"),
     ).click();

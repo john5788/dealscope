@@ -802,6 +802,7 @@ They come from titles and descriptions (rules), from Claude's reading of details
     - **Buy It Now** and **Best Offer** as badges.
     - **An auction-only listing's price** is its current bid. It's labelled "current bid", and its bid counts toward the score only over its last 24 hours (§11). It's left out of the other results' price baseline.
     - **"Auctions ending soon (N)"** among a search's filters shows only auctions, soonest-ending first.
+- **Sources filter:** with results from more than one site, a search's filter bar has a checkbox per source with its count ("Facebook (12)", "eBay (40)"), all on. Unticked sources are left out of the view; it filters the loaded rows, and is remembered per search while you browse.
     - **Revisit** this if an instance is ever opened to the public.
   - **The catalog stores plain product facts only:** model names, axis values, aliases and MPNs. eBay prices and support counts are used **in memory** during mining (for example, to check whether a title word moves price and so belongs to a product's identity) and never persisted. This is the "facts-only" reading, **decided December 2026**.
   - Mining is statistical voting over facts, not model training. Keep it simple and explainable so it stays clearly on the right side of license §9.10.

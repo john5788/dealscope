@@ -33,6 +33,8 @@ export interface Filters {
   groupByProduct: boolean;
   /** Only auctions, soonest-ending first. */
   auctionsOnly: boolean;
+  /** Sources left out ("facebook", "ebay"…); empty shows every source, including new ones. */
+  hiddenSources: string[];
   text: string;
   sort: ResultSort;
 }
@@ -48,6 +50,7 @@ export const defaultFilters = (): Filters => ({
   includeHidden: false,
   groupByProduct: false,
   auctionsOnly: false,
+  hiddenSources: [],
   text: "",
   sort: "score",
 });
@@ -60,18 +63,23 @@ const endsAt = (i: ResultItem) => {
 };
 
 /**
- * Views of the loaded rows: the free-text filter (title and location), "dropped this run", and
- * "auctions ending soon" (auctions only, soonest-ending first, unknown ends last).
+ * Views of the loaded rows: the free-text filter (title and location), "dropped this run",
+ * "auctions ending soon" (auctions only, soonest-ending first, unknown ends last) and the sources
+ * left out.
  */
 export function localFilter(
   items: readonly ResultItem[],
-  f: Pick<Filters, "text" | "droppedThisRun"> & { auctionsOnly?: boolean },
+  f: Pick<Filters, "text" | "droppedThisRun"> & {
+    auctionsOnly?: boolean;
+    hiddenSources?: readonly string[];
+  },
 ) {
   const t = f.text.trim().toLowerCase();
   const kept = items.filter(
     (i) =>
       (!f.droppedThisRun || i.droppedThisRun) &&
       (!f.auctionsOnly || isAuction(i)) &&
+      !f.hiddenSources?.includes(i.source) &&
       (!t || i.title.toLowerCase().includes(t) || (i.location ?? "").toLowerCase().includes(t)),
   );
   return f.auctionsOnly ? kept.sort((a, b) => endsAt(a) - endsAt(b)) : kept;
@@ -83,7 +91,11 @@ export interface Counts {
   hidden: number;
   tooMuch: number;
   auctions: number;
+  /** Rows per source, in a fixed order: what the source checkboxes show. */
+  bySource: [source: string, count: number][];
 }
+
+const SOURCE_ORDER = ["facebook", "craigslist", "offerup", "ebay"];
 
 export function countsOf(items: readonly ResultItem[]): Counts {
   return {
@@ -92,6 +104,12 @@ export function countsOf(items: readonly ResultItem[]): Counts {
     hidden: items.filter((i) => i.hidden).length,
     tooMuch: items.filter((i) => i.tooMuch && !i.targetMet && !i.hidden).length,
     auctions: items.filter((i) => isAuction(i) && !i.hidden).length,
+    bySource: [...new Set(items.filter((i) => !i.hidden).map((i) => i.source))]
+      .sort((a, b) => {
+        const at = (s: string) => SOURCE_ORDER.indexOf(s) + 1 || 99;
+        return at(a) - at(b) || a.localeCompare(b);
+      })
+      .map((src) => [src, items.filter((i) => i.source === src && !i.hidden).length]),
   };
 }
 
@@ -136,6 +154,32 @@ export function filterToggles(f: Filters, counts: Counts, onChange: () => void):
       counts.auctions > 0 || f.auctionsOnly,
     ),
     toggle("groupByProduct", "Group by model"),
+    // With more than one source, a checkbox each: untick to leave that source out.
+    counts.bySource.length > 1 &&
+      h(
+        "span",
+        { class: "source-filter", role: "group", "aria-label": "Sources" },
+        h("span", { class: "muted small" }, "Sources:"),
+        counts.bySource.map(([src, n]) => {
+          const shown = !f.hiddenSources.includes(src);
+          return h(
+            "label",
+            { class: ["toggle", shown && "on"] },
+            h("input", {
+              type: "checkbox",
+              checked: shown,
+              onchange: (e: Event) => {
+                const on = (e.target as HTMLInputElement).checked;
+                f.hiddenSources = on
+                  ? f.hiddenSources.filter((x) => x !== src)
+                  : [...f.hiddenSources, src];
+                onChange();
+              },
+            }),
+            ` ${sourceLabel(src)} (${n})`,
+          );
+        }),
+      ),
   );
 }
 
@@ -304,7 +348,7 @@ export function searchView(ctx: Ctx, searchId: number): View {
         includeHidden: true,
         includeGone: true,
         limit: 500,
-        fields: ["new", "droppedThisRun", "hidden", "tooMuch", "targetMet", "buying"],
+        fields: ["new", "droppedThisRun", "hidden", "tooMuch", "targetMet", "buying", "source"],
       }),
       ctx.call("get_results", {
         searchId,

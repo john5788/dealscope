@@ -691,6 +691,14 @@ details.panel > summary {
 .filter-toggles {
   display: contents;
 }
+.source-filter {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  padding-left: 0.4rem;
+  border-left: 1px solid var(--line);
+}
 .text-filter {
   margin-left: auto;
   min-width: 12rem;
