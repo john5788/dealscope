@@ -143,3 +143,37 @@ export function modelMismatch(query: string, title: string): ModelMismatch | nul
 export function isModelTokenMismatch(query: string, title: string): boolean {
   return modelMismatch(query, title) !== null;
 }
+
+// ------------------------------------------------------------------ "for" phrasing (accessories)
+
+/** Words that name what an item is for: "band for …", "compatible with …", "fits …". */
+export const FOR_WORDS: ReadonlySet<string> = new Set(["for", "compatible", "fits", "fit"]);
+/** "For parts", "for sale", "for trade": not "for a product". */
+const NOT_A_PRODUCT: ReadonlySet<string> = new Set(["parts", "part", "repair", "sale", "trade"]);
+/** How far after "for" the product's name may start: "band for the new Fenix". */
+export const FOR_REACH = 3;
+
+/** Whether tokens[i] is "for" (or "compatible", "fits") naming what an item is for. */
+export function forWordAt(tokens: readonly string[], i: number): boolean {
+  return FOR_WORDS.has(tokens[i] as string) && !NOT_A_PRODUCT.has(tokens[i + 1] as string);
+}
+
+/**
+ * The search's own word that the title says it's for, or null: "Garmin quickfit 26mm band for
+ * fenix" in a search for "garmin fenix 8" is for "fenix", so it's an accessory for what was
+ * searched. Something must come before "for", and a search word (three or more letters, or a model
+ * number) within a few words after it. "Fenix 8, perfect for hiking" isn't: "hiking" wasn't
+ * searched.
+ */
+export function forTheSearched(query: string, title: string): string | null {
+  const q = new Set(
+    tokens(query).filter((t) => /^[a-z]{3,}$/.test(t) || (/\d/.test(t) && t.length <= 6)),
+  );
+  const t = tokens(title);
+  for (let i = 1; i < t.length; i++) {
+    if (!forWordAt(t, i)) continue;
+    const hit = t.slice(i + 1, i + 1 + FOR_REACH).find((w) => q.has(w));
+    if (hit) return hit;
+  }
+  return null;
+}

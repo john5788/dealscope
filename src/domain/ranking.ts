@@ -10,7 +10,7 @@ import {
   warningTexts,
 } from "./feedback.ts";
 import type { MatchLevel } from "./matching.ts";
-import { modelMismatch, titleSimilarity } from "./text.ts";
+import { forTheSearched, modelMismatch, titleSimilarity } from "./text.ts";
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
@@ -258,9 +258,16 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       kind: "base",
     });
   };
-  if (input.flags.includes("accessory")) {
-    capBy(w.accessoryPenalty, w.accessoryCap, "an accessory");
-    reasons.push("an accessory");
+  // An accessory by its phrasing (classification), or "for" what was searched even when the
+  // catalog doesn't know the product yet ("band for fenix" in a search for "garmin fenix 8").
+  const forSearched =
+    input.query && !input.flags.includes("accessory")
+      ? forTheSearched(input.query, input.title)
+      : null;
+  if (input.flags.includes("accessory") || forSearched) {
+    const why = forSearched ? `an accessory: it's for “${forSearched}”` : "an accessory";
+    capBy(w.accessoryPenalty, w.accessoryCap, why);
+    reasons.push(why);
   }
   const mismatch = input.query ? modelMismatch(input.query, input.title) : null;
   if (mismatch) {

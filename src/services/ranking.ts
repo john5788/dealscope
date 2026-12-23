@@ -14,6 +14,7 @@ import { friendWarnings } from "../domain/feedback.ts";
 import { impossibleCombos, pricedToGo, scamWarnings } from "../domain/market.ts";
 import type { MatchLevel } from "../domain/matching.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
+import { forTheSearched } from "../domain/text.ts";
 import { type Comparables, comparables, conditionGroup } from "./comps.ts";
 import { viewsFor } from "./listing-facts.ts";
 
@@ -64,8 +65,11 @@ export function scoreListings(
     auction.set(id, Number.isNaN(end) ? null : (end - Date.parse(ctx.now)) / 3_600_000);
   }
   // Accessories and auctions' current bids would skew what the others are compared with.
+  const accessory = (id: number) =>
+    !!views.get(id)?.flags.includes("accessory") ||
+    (!!ctx.query && forTheSearched(ctx.query, listings.get(id)?.title ?? "") !== null);
   const peerPrices = listingIds
-    .filter((id) => !views.get(id)?.flags.includes("accessory") && !auction.has(id))
+    .filter((id) => !accessory(id) && !auction.has(id))
     .map((id) => prices.get(id)?.current)
     .filter((p): p is number => typeof p === "number");
 

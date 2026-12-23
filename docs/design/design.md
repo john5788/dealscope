@@ -711,7 +711,8 @@ Two extraction rules keep near-identical models apart:
   - **A title starting with "For":** a product's own listing never does ("For Garmin Fenix 8 screen protector").
   - **A list of the models it fits:** three or more short model numbers in a row ("Fenix 8/7/6/5", "7X 6X 5X", "R5/R6/R7", "iPhone 15/14/13"). A product is one model, not a list of them.
   - **Not "for parts", "for repair", "for sale" or "for trade".**
-  - **Without a catalog model,** the product is the first word with a digit after "for".
+  - **Without a catalog model,** the product is the first word with a digit after "for", or a brand or family the catalog knows within three words after it ("band for fenix, epix").
+  - **For what was searched:** in a search's results, something "for" one of the search's own words is an accessory too, even when the catalog doesn't know the product yet ("Garmin quickfit 26mm band for fenix" in a search for "garmin fenix 8"). "Fenix 8, perfect for hiking" isn't: "hiking" wasn't searched.
 - **What gets through:** accessories titled without that phrasing, like "Garmin Fenix 8 silicone band" or "Garmin Fenix 8 Pro 26mm Quickfit Watch Bands". The search's model-number rules (§11), "Wrong product for this search" (§7.5) and -words handle those. Checked against 600 real eBay results for "garmin fenix 8" in December 2026: no watch was wrongly flagged, and 5 cheap accessories in the price-sorted results got through (13 without the "fits" list rule).
 - **Possible later:** accessory words learned for each product family from eBay's own accessory categories. Mining works them out today but doesn't keep them, and keeping them is a §7.7 decision.
 - An MPN alone identifies the model and fills its axes; an MPN that disagrees with the title is flagged.

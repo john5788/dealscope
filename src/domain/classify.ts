@@ -3,6 +3,7 @@
 // when that's clear), the axis values it states, a confidence and flags. Deterministic over the
 // stored title and description, so a catalog change can simply re-run it.
 import { findPhrase, isUnitToken, normalizeMpns, titleTokens } from "./normalize.ts";
+import { FOR_REACH, forWordAt } from "./text.ts";
 
 /** Where an axis value was learned: an eBay item specific, title words, or a price cluster. */
 export type AxisOrigin = "ebay_field" | "title" | "price_cluster";
@@ -33,6 +34,8 @@ export interface CatalogIndex {
   aliases: { modelId: number; tokens: string[]; length: number }[];
   /** "fenix" → "garmin|fenix", for family-level matches. Ambiguous family words are left out. */
   families: Map<string, string>;
+  /** Brand words of the catalog's models ("garmin", "sony"). */
+  brands: Set<string>;
 }
 
 export type ClassificationFlag =
@@ -76,7 +79,8 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
   for (const [word, owners] of familyOwners) {
     if (owners.size === 1) families.set(word, [...owners][0] as string);
   }
-  return { catalog, byId, aliases, families };
+  const brands = new Set(catalog.models.flatMap((m) => titleTokens(m.brand)));
+  return { catalog, byId, aliases, families, brands };
 }
 
 /** Generic words that name a variant of a model rather than describe one. */
@@ -111,11 +115,6 @@ function modelLike(t: string): boolean {
  * Some get through ("Garmin Fenix 8 silicone band"): the search's model rules, "Wrong product for
  * this search" and -words handle those.
  */
-const FOR_WORDS = new Set(["for", "compatible", "fits", "fit"]);
-/** "For parts", "for sale", "for trade": not "for a product". */
-const NOT_A_PRODUCT = new Set(["parts", "part", "repair", "sale", "trade"]);
-const forWordAt = (tokens: readonly string[], i: number) =>
-  FOR_WORDS.has(tokens[i] as string) && !NOT_A_PRODUCT.has(tokens[i + 1] as string);
 
 /** A short model number: "8", "7x", "r6", "15", "a7r"; not "51mm" or "2024". */
 const SHORT_MODEL = /^[a-z]?\d{1,2}[a-z]?$/;
@@ -143,14 +142,20 @@ function isAccessory(tokens: readonly string[], product: { start: number } | nul
 }
 
 /**
- * Where the product's name is when no catalog model matched: the first word with a digit after
- * "for" ("… Protector For Garmin Fenix 8"). Without that phrasing there's nothing to judge.
+ * Where the product's name is when no catalog model matched, after "for": the first word with a
+ * digit ("… Protector For Garmin Fenix 8"), or a brand or family the catalog knows within the next
+ * few words ("band for fenix, epix"). Without that phrasing there's nothing to judge: "Fenix 8,
+ * perfect for hiking" names nothing after "for".
  */
-function forProduct(tokens: readonly string[]): { start: number } | null {
+function forProduct(tokens: readonly string[], index: CatalogIndex): { start: number } | null {
   const forAt = tokens.findIndex((_, i) => i > 0 && forWordAt(tokens, i));
   if (forAt < 0) return null;
-  const at = tokens.findIndex((t, j) => j > forAt && /\d/.test(t));
-  return at >= 0 ? { start: at } : null;
+  const numbered = tokens.findIndex((t, j) => j > forAt && /\d/.test(t));
+  if (numbered >= 0) return { start: numbered };
+  const known = tokens.findIndex(
+    (t, j) => j > forAt && j <= forAt + FOR_REACH && (index.families.has(t) || index.brands.has(t)),
+  );
+  return known >= 0 ? { start: known } : null;
 }
 
 /** The values each axis takes in these tokens; an axis with two values is a conflict. */
@@ -263,7 +268,8 @@ export function classify(
     if (owners.size === 1) family = [...owners][0] as string;
   }
 
-  if (isAccessory(tokens, match && !tied ? match : forProduct(tokens))) flags.add("accessory");
+  if (isAccessory(tokens, match && !tied ? match : forProduct(tokens, index)))
+    flags.add("accessory");
 
   const alias = match && !tied ? tokens.slice(match.start, match.end).join(" ") : null;
   return {

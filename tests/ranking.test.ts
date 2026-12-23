@@ -211,6 +211,14 @@ describe("adjustments", () => {
     }
   });
 
+  test("an item for what was searched is an accessory, even when the catalog doesn't know it", () => {
+    const band = rank(base({ title: "Garmin quickfit 26mm band for fenix , epix ..", price: 25 }));
+    expect(band.reasons).toContain("an accessory: it's for “fenix”");
+    expect(band.base).toBeLessThanOrEqual(RANKING_WEIGHTS.accessoryCap);
+    const watch = rank(base({ title: "Garmin Fenix 8 47mm, perfect for hiking", price: 480 }));
+    expect(watch.reasons.some((r) => r.startsWith("an accessory"))).toBe(false);
+  });
+
   test("a part says what it was and what it cost", () => {
     const s = rank(
       base({ title: "Garmin Instinct 2s", price: 150, mine: { vote: 1, reasons: [] } }),

@@ -2,6 +2,7 @@
 // Price and text helpers (reference notes §7, with the review decisions in §13).
 import { describe, expect, test } from "bun:test";
 import {
+  forTheSearched,
   isModelTokenMismatch,
   modelMismatch,
   normalizeText,
@@ -123,5 +124,21 @@ describe("isModelTokenMismatch", () => {
   });
   test("tokens split by punctuation still match", () => {
     expect(isModelTokenMismatch("wh-1000xm5", "Sony WH 1000XM5")).toBe(false);
+  });
+});
+
+describe("forTheSearched", () => {
+  test("an item for what was searched", () => {
+    expect(forTheSearched("garmin fenix 8", "Garmin quickfit 26mm band for fenix , epix ..")).toBe(
+      "fenix",
+    );
+    expect(forTheSearched("canon r6", "Battery grip for the Canon R6")).toBe("canon");
+    expect(forTheSearched("garmin fenix 8", "Charging dock compatible with Fenix 8")).toBe("fenix");
+  });
+  test("not when what follows \"for\" wasn't searched, or isn't a product", () => {
+    expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 47mm, perfect for hiking")).toBeNull();
+    expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 for sale")).toBeNull();
+    expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 for parts, fenix 8 47mm")).toBeNull();
+    expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 51mm Sapphire")).toBeNull();
   });
 });

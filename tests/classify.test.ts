@@ -149,6 +149,8 @@ describe("accessories, by how they're phrased", () => {
       "2PCS Tempered Glass Film For DJI Osmo Pocket 4P/4/3 Remote Viewfinder",
       "For DJI Osmo Pocket 4P/4/3 Quick Release Folding Sunshade Sun Hood Shield",
       "Rear rack fits Trek FX 3 hybrid bike",
+      // No number after "for", but a family the catalog knows.
+      "Garmin quickfit 26mm band for fenix , epix ..",
     ]) {
       expect({ t, flags: run(t).flags }).toMatchObject({
         flags: expect.arrayContaining(["accessory"]),
