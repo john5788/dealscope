@@ -688,6 +688,9 @@ details.panel > summary {
 .toggle input {
   margin: 0;
 }
+.filter-toggles {
+  display: contents;
+}
 .text-filter {
   margin-left: auto;
   min-width: 12rem;

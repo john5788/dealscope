@@ -277,6 +277,30 @@ describe("the catalog page", () => {
   });
 });
 
+describe("the text filter", () => {
+  test("keeps the focus while you type and pause, and filters the rows in place", async () => {
+    await boot();
+    await searchFor("garmin fenix");
+    const box = must(document.querySelector<HTMLInputElement>("input.text-filter"));
+    box.focus();
+    box.value = "band";
+    box.dispatchEvent(new Event("input"));
+    await until(() => rows().length === 1);
+    await new Promise((r) => setTimeout(r, 250));
+    expect(document.activeElement).toBe(box);
+    expect(must(document.querySelector<HTMLInputElement>("input.text-filter"))).toBe(box);
+    expect(text(rows()[0]?.querySelector(".title-line a"))).toBe("Garmin Fenix with band");
+    box.value = "fenix b";
+    box.dispatchEvent(new Event("input"));
+    await until(() => text(rows()[0]?.querySelector(".title-line a")) === "Garmin Fenix b");
+    expect(document.activeElement).toBe(box);
+    // Filters are remembered per search for the session: leave none for the next test's search.
+    box.value = "";
+    box.dispatchEvent(new Event("input"));
+    await until(() => rows().length === 3);
+  });
+});
+
 describe("eBay among the results", () => {
   test("an auction shows its format in the row and in the details panel", async () => {
     await boot((w) => {

@@ -80,7 +80,11 @@ export function countsOf(items: readonly ResultItem[]): Counts {
 }
 
 /** The filter toggles; the counted ones appear only when there's something to count. */
-export function filterBar(f: Filters, counts: Counts, onChange: () => void): HTMLElement {
+/**
+ * The filter toggles, redrawn whenever counts change. The text box isn't among them: it's built
+ * once (textFilter) so redrawing never takes the focus from it while you type.
+ */
+export function filterToggles(f: Filters, counts: Counts, onChange: () => void): HTMLElement {
   const toggle = (key: keyof Filters, label: string, show = true) =>
     show &&
     h(
@@ -96,10 +100,9 @@ export function filterBar(f: Filters, counts: Counts, onChange: () => void): HTM
       }),
       ` ${label}`,
     );
-  let timer: ReturnType<typeof setTimeout> | undefined;
   return h(
-    "div",
-    { class: "filters" },
+    "span",
+    { class: "filter-toggles" },
     toggle("droppedOnly", "Price dropped"),
     toggle("hideTooMuch", `Hide too much (${counts.tooMuch})`, counts.tooMuch > 0 || f.hideTooMuch),
     toggle("hidePassed", "Hide passed"),
@@ -112,18 +115,24 @@ export function filterBar(f: Filters, counts: Counts, onChange: () => void): HTM
     ),
     toggle("includeHidden", `Show hidden (${counts.hidden})`, counts.hidden > 0 || f.includeHidden),
     toggle("groupByProduct", "Group by model"),
-    h("input", {
-      type: "search",
-      class: "text-filter",
-      placeholder: "Filter title or location",
-      value: f.text,
-      oninput: (e: Event) => {
-        f.text = (e.target as HTMLInputElement).value;
-        clearTimeout(timer);
-        timer = setTimeout(onChange, 150);
-      },
-    }),
   );
+}
+
+/** "Filter title or location": filters the loaded rows in place, as you type. */
+export function textFilter(f: Filters, onChange: () => void): HTMLInputElement {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return h("input", {
+    type: "search",
+    class: "text-filter",
+    placeholder: "Filter title or location",
+    "aria-label": "Filter title or location",
+    value: f.text,
+    oninput: (e: Event) => {
+      f.text = (e.target as HTMLInputElement).value;
+      clearTimeout(timer);
+      timer = setTimeout(onChange, 150);
+    },
+  }) as HTMLInputElement;
 }
 
 /** Group by model: each group with its count and price range. */
@@ -243,7 +252,14 @@ export function searchView(ctx: Ctx, searchId: number): View {
   let shown: OpOutput<"get_results"> | null = null;
   let running = false;
   const results = h("div", { class: "results-area" });
-  const filtersSlot = h("div");
+  // The toggles are redrawn with the counts; the text box beside them never is.
+  const togglesSlot = h("span", { class: "filter-toggles" });
+  const filtersSlot = h(
+    "div",
+    { class: "filters" },
+    togglesSlot,
+    textFilter(f, () => drawResults()),
+  );
   const selSlot = h("div");
 
   const host: TableHost = {
@@ -289,10 +305,7 @@ export function searchView(ctx: Ctx, searchId: number): View {
   }
 
   function drawResults() {
-    fill(
-      filtersSlot,
-      filterBar(f, countsOf(all), () => void loadResults()),
-    );
+    fill(togglesSlot, ...filterToggles(f, countsOf(all), () => void loadResults()).childNodes);
     fill(
       selSlot,
       selectionBar(host, () => {
