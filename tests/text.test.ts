@@ -2,8 +2,6 @@
 // Price and text helpers (reference notes §7, with the review decisions in §13).
 import { describe, expect, test } from "bun:test";
 import {
-  ACCESSORY_TERMS,
-  isAccessoryMismatch,
   isModelTokenMismatch,
   modelMismatch,
   normalizeText,
@@ -58,47 +56,6 @@ describe("titleSimilarity", () => {
     expect(titleSimilarity("", "x")).toBe(0);
     expect(titleSimilarity("x", "  ")).toBe(0);
   });
-});
-
-describe("accessory terms", () => {
-  test("band is included; kit and lens are not (camera configuration axis)", () => {
-    expect(ACCESSORY_TERMS.has("band")).toBe(true);
-    expect(ACCESSORY_TERMS.has("strap")).toBe(true);
-    for (const t of ["kit", "kits", "lens"]) expect(ACCESSORY_TERMS.has(t)).toBe(false);
-  });
-});
-
-describe("isAccessoryMismatch", () => {
-  const cases: [string, string, boolean][] = [
-    ["Sony WH-1000XM5 headphones", "USB charging cable for Sony WH-1000XM5 headphones", true],
-    ["DJI OSMO Pocket 4P", "Split Filter for DJI Osmo Pocket 4P", true],
-    ["DJI OSMO Pocket 4P", "Genuine Osmo Pocket 4P(Pro) Vlog Combo Accessories", true],
-    [
-      "DJI OSMO Pocket 4P",
-      "2PCS Tempered Glass Film For DJI Osmo Pocket 4P/4/3 Remote Viewfinder",
-      true,
-    ],
-    [
-      "DJI OSMO Pocket 4P",
-      "For DJI Osmo Pocket 4P/4/3 Quick Release Folding Sunshade Sun Hood Shield",
-      true,
-    ],
-    ["garmin fenix 3", "Garmin Fenix 3 replacement band", true],
-    ["Sony WH-1000XM5 headphones", "Sony WH-1000XM5 wireless noise canceling headphones", false],
-    // The camera kit is the product, not an accessory.
-    ["sony a7 iii", "Sony a7 III kit with 28-70mm lens", false],
-    // "for sale" is not "for <product>".
-    ["garmin fenix 8", "Garmin Fenix 8 for sale", false],
-    // An accessory term the query itself asks for is fine.
-    ["fenix 8 band", "Garmin Fenix 8 silicone band", false],
-    // ...unless the title says it's for something else.
-    ["garmin band", "Silicone band compatible with Garmin Fenix 8", true],
-  ];
-  for (const [query, title, expected] of cases) {
-    test(`${expected ? "accessory" : "product"}: ${title}`, () => {
-      expect(isAccessoryMismatch(query, title)).toBe(expected);
-    });
-  }
 });
 
 describe("isModelTokenMismatch", () => {

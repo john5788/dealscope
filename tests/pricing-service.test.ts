@@ -81,7 +81,7 @@ const ASKING = [
   })),
   { title: "Garmin Fenix 8 47mm", price: 500 },
   { title: "Garmin Fenix 8 47mm", price: 520 },
-  { title: "Garmin Fenix 8 silicone band", price: 30 },
+  { title: "Silicone band for Garmin Fenix 8", price: 30 },
   { title: "Garmin Fenix 8 51mm Sapphire for parts", price: 100 },
 ];
 const askingDeps = () => {
@@ -117,7 +117,7 @@ describe("real sales", () => {
       [500, 510, 520, 530, 540].map((p) => fenix(p)),
     );
     const [band, parts, disputed] = await observe(me, [
-      fenix(30, "Garmin Fenix 8 51mm Sapphire band"),
+      fenix(30, "Sapphire band for Garmin Fenix 8 51mm"),
       fenix(90, "Garmin Fenix 8 51mm Sapphire for parts"),
       fenix(300),
     ]);

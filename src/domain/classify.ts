@@ -2,9 +2,7 @@
 // Classifying a listing against the catalog (design §7.3): its model (or unknown, with the family
 // when that's clear), the axis values it states, a confidence and flags. Deterministic over the
 // stored title and description, so a catalog change can simply re-run it.
-import { extractConditionSignals } from "./conditions.ts";
 import { findPhrase, isUnitToken, normalizeMpns, titleTokens } from "./normalize.ts";
-import { ACCESSORY_TERMS } from "./text.ts";
 
 /** Where an axis value was learned: an eBay item specific, title words, or a price cluster. */
 export type AxisOrigin = "ebay_field" | "title" | "price_cluster";
@@ -104,48 +102,55 @@ function modelLike(t: string): boolean {
   return /^[a-z0-9]{2,6}$/.test(t) && /\d/.test(t) && /[a-z]/.test(t) && !isUnitToken(t);
 }
 
-/** After the model, these only mean "accessory" before it ("case for…"), never after ("titanium case"). */
-const AMBIGUOUS_AFTER = new Set([
-  "case",
-  "glass",
-  "cover",
-  "stand",
-  "mount",
-  "grip",
-  "handle",
-  "shield",
-]);
-const BUNDLE_WORDS = new Set([
-  "with",
-  "w",
-  "plus",
-  "and",
-  "extra",
-  "includes",
-  "included",
-  "comes",
-  "spare",
-]);
-const PARTS_WORDS = new Set(["part", "parts", "repair"]);
+/**
+ * Accessories are judged by how listings are phrased, never by product words: a list of accessory
+ * words can't know every kind of product, and misreads a product described with its parts ("…
+ * Smartwatch - Black Silicone Band"). An accessory names the product it's for after "for",
+ * "compatible" or "fits": "Silicone Band for Garmin Fenix 8", "Case compatible with Canon R6". It
+ * may instead list the models it fits: "Garmin Fenix 8/7/6/5 Charger Dock".
+ * Some get through ("Garmin Fenix 8 silicone band"): the search's model rules, "Wrong product for
+ * this search" and -words handle those.
+ */
 const FOR_WORDS = new Set(["for", "compatible", "fits", "fit"]);
+/** "For parts", "for sale", "for trade": not "for a product". */
+const NOT_A_PRODUCT = new Set(["parts", "part", "repair", "sale", "trade"]);
+const forWordAt = (tokens: readonly string[], i: number) =>
+  FOR_WORDS.has(tokens[i] as string) && !NOT_A_PRODUCT.has(tokens[i + 1] as string);
 
-function isAccessory(
-  tokens: readonly string[],
-  match: { start: number; end: number } | null,
-  forParts: boolean,
-): boolean {
-  const start = match?.start ?? tokens.length;
-  const end = match?.end ?? tokens.length;
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i] as string;
-    if (i < start && FOR_WORDS.has(t) && match) return true;
-    if (!ACCESSORY_TERMS.has(t) || (forParts && PARTS_WORDS.has(t))) continue;
-    if (i < start) return true;
-    if (i < end || AMBIGUOUS_AFTER.has(t)) continue;
-    const before = tokens.slice(Math.max(end, i - 3), i);
-    if (!before.some((b) => BUNDLE_WORDS.has(b) || ACCESSORY_TERMS.has(b))) return true;
+/** A short model number: "8", "7x", "r6", "15", "a7r"; not "51mm" or "2024". */
+const SHORT_MODEL = /^[a-z]?\d{1,2}[a-z]?$/;
+/** Three or more in a row list what an item fits: "Fenix 8/7/6/5", "7X 6X 5X", "R5/R6/R7". */
+const FITS_SEVERAL = 3;
+
+function fitsSeveral(tokens: readonly string[]): boolean {
+  let run = 0;
+  for (const t of tokens) {
+    run = SHORT_MODEL.test(t) ? run + 1 : 0;
+    if (run >= FITS_SEVERAL) return true;
   }
   return false;
+}
+
+function isAccessory(tokens: readonly string[], product: { start: number } | null): boolean {
+  // "For Garmin Fenix 8 screen protector": a product's own listing never starts with "for".
+  if (forWordAt(tokens, 0)) return true;
+  // "22mm Band Garmin Fenix 8/7/6/5": a product is one model, not a list of them.
+  if (fitsSeveral(tokens)) return true;
+  if (!product) return false;
+  // Something comes first (the accessory), then "for" (or "compatible"), then the product.
+  for (let i = 1; i < product.start; i++) if (forWordAt(tokens, i)) return true;
+  return false;
+}
+
+/**
+ * Where the product's name is when no catalog model matched: the first word with a digit after
+ * "for" ("… Protector For Garmin Fenix 8"). Without that phrasing there's nothing to judge.
+ */
+function forProduct(tokens: readonly string[]): { start: number } | null {
+  const forAt = tokens.findIndex((_, i) => i > 0 && forWordAt(tokens, i));
+  if (forAt < 0) return null;
+  const at = tokens.findIndex((t, j) => j > forAt && /\d/.test(t));
+  return at >= 0 ? { start: at } : null;
 }
 
 /** The values each axis takes in these tokens; an axis with two values is a conflict. */
@@ -181,12 +186,6 @@ export function classify(
 ): Classification {
   const tokens = titleTokens(listing.title);
   const flags = new Set<ClassificationFlag>();
-  const forParts = extractConditionSignals({
-    title: listing.title,
-    description: null,
-    condition: listing.condition,
-  }).some((s) => s.signal === "for_parts");
-
   // Longest alias wins; two models tying at that length is ambiguous.
   let match: { modelId: number; start: number; end: number; length: number } | null = null;
   let tied = false;
@@ -264,8 +263,7 @@ export function classify(
     if (owners.size === 1) family = [...owners][0] as string;
   }
 
-  const span = match && !tied ? match : null;
-  if (isAccessory(tokens, span, forParts)) flags.add("accessory");
+  if (isAccessory(tokens, match && !tied ? match : forProduct(tokens))) flags.add("accessory");
 
   const alias = match && !tied ? tokens.slice(match.start, match.end).join(" ") : null;
   return {

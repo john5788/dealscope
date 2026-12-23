@@ -706,7 +706,14 @@ Every listing, whichever search found it, is classified **once, for everyone**:
 Two extraction rules keep near-identical models apart:
 - **Longest alias match wins.** "fenix 8 pro" is tried before "fenix 8".
 - **Leftover model-like words lower confidence.** If "fenix 8 pro" matches but "2" follows it, the listing is marked uncertain, not confidently a Fenix 8 Pro. Model-like means a one- or two-digit number, a short letter-and-digit code, or a generic variant word (pro, plus, max, ultra, mini…); sizes, years and part numbers aren't.
-- **Accessories** are flagged when an accessory word comes before the model ("band for Fenix 8"), "for" or "compatible" does, or a clear accessory word follows it ("Fenix 8 replacement strap"). Words after the model that are often part of the product ("titanium case", "sapphire glass") don't count there, nor do extras ("with extra band"), nor "for parts".
+- **Accessories** are judged by how listings are phrased, never by a list of product words. A word list can't know every kind of product people search for, and it misreads a product described with its parts ("… GPS Smartwatch - Black/Pebble Gray Silicone Band"). What counts:
+  - **An item for a product:** something, then "for", "compatible" or "fits", then the product: "Silicone Band for Garmin Fenix 8", "Rear rack fits Trek FX 3".
+  - **A title starting with "For":** a product's own listing never does ("For Garmin Fenix 8 screen protector").
+  - **A list of the models it fits:** three or more short model numbers in a row ("Fenix 8/7/6/5", "7X 6X 5X", "R5/R6/R7", "iPhone 15/14/13"). A product is one model, not a list of them.
+  - **Not "for parts", "for repair", "for sale" or "for trade".**
+  - **Without a catalog model,** the product is the first word with a digit after "for".
+- **What gets through:** accessories titled without that phrasing, like "Garmin Fenix 8 silicone band" or "Garmin Fenix 8 Pro 26mm Quickfit Watch Bands". The search's model-number rules (§11), "Wrong product for this search" (§7.5) and -words handle those. Checked against 600 real eBay results for "garmin fenix 8" in December 2026: no watch was wrongly flagged, and 5 cheap accessories in the price-sorted results got through (13 without the "fits" list rule).
+- **Possible later:** accessory words learned for each product family from eBay's own accessory categories. Mining works them out today but doesn't keep them, and keeping them is a §7.7 decision.
 - An MPN alone identifies the model and fills its axes; an MPN that disagrees with the title is flagged.
 
 **Partial specs are not products.** "Fenix 8 51mm" is the Fenix 8 model with `size = 51` and the other axes open. "Fenix 8 51mm AMOLED" is the same model with a narrower constraint, so everything it matches also matches the broader want. "Fenix 8 Pro 51mm" is a different model. A want can widen to a **series** (all Fenix 8 models) or a whole family.

@@ -179,7 +179,7 @@ describe("matches", () => {
     const exact = listing("Garmin Fenix 8 51mm sapphire");
     const lensUnknown = listing("Garmin Fenix 8 51mm");
     const small = listing("Garmin Fenix 8 47mm sapphire");
-    const band = listing("Garmin Fenix 8 silicone band");
+    const band = listing("Silicone band for Garmin Fenix 8");
     const w = createWant(db, me, { spec: "Fenix 8 51mm sapphire", createdBy: "user" }, T0);
     expect(wantMatches(db, me, w.wantId)).toEqual([
       { listingId: exact, level: "match", reasons: [] },

@@ -153,7 +153,7 @@ test("milestone 4: catalog, classification and wants", async () => {
     page(
       item("g1", 580, "Garmin Fenix 8 51mm Sapphire AMOLED - like new"),
       item("g2", 520, "Garmin Fenix 8 47mm sapphire"),
-      item("g3", 25, "Garmin Fenix 8 silicone band 22mm"),
+      item("g3", 25, "Silicone band 22mm for Garmin Fenix 8"),
       item("g4", 199, "Garmin Instinct 2"),
     ),
   ];

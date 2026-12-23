@@ -136,24 +136,66 @@ describe("MPNs", () => {
   });
 });
 
-describe("accessories and condition", () => {
-  test("accessories for the model are flagged", () => {
+describe("accessories, by how they're phrased", () => {
+  test("an item for a product is an accessory, whatever it is", () => {
     for (const t of [
       "Silicone band for Garmin Fenix 8",
       "For Garmin Fenix 8 screen protector",
-      "Garmin Fenix 8 replacement strap 22mm",
-      "Garmin Fenix 8 charger cable",
+      "22mm Quickfit Watch Bands for Garmin Fenix 8 47mm",
+      "Black And Red 51MM ISABAKE TPU Case Cover For Garmin Fenix 8 Solar",
+      "Silicone band compatible with Garmin Fenix 8",
+      // Products the catalog doesn't know: the product is named after "for".
+      "USB charging cable for Sony WH-1000XM5 headphones",
+      "2PCS Tempered Glass Film For DJI Osmo Pocket 4P/4/3 Remote Viewfinder",
+      "For DJI Osmo Pocket 4P/4/3 Quick Release Folding Sunshade Sun Hood Shield",
+      "Rear rack fits Trek FX 3 hybrid bike",
     ]) {
-      expect(run(t).flags).toContain("accessory");
+      expect({ t, flags: run(t).flags }).toMatchObject({
+        flags: expect.arrayContaining(["accessory"]),
+      });
     }
   });
-  test("the product with extras, a watch case or for parts is not an accessory", () => {
+  test("a product described with its parts, extras or condition is not", () => {
     for (const t of [
+      "Garmin Fenix 8 51 mm AMOLED GPS Smartwatch - Black/Pebble Gray Silicone Band",
+      "Garmin Fenix 8 Pro AMOLED Edition 47mm Gray (GPS) Green Black Magnetic Band",
       "Garmin Fenix 8 51mm with extra band and charger",
       "Garmin Fenix 8 51mm titanium case sapphire",
       "Garmin Fenix 8 for parts or repair",
+      "Garmin Fenix 8 for sale, 47mm",
+      "Sony a7 III kit with 28-70mm lens",
+      "Trek FX 3 hybrid bike with rear rack and fenders",
     ]) {
-      expect(run(t).flags).not.toContain("accessory");
+      expect({ t, flags: run(t).flags }).not.toMatchObject({
+        flags: expect.arrayContaining(["accessory"]),
+      });
     }
+  });
+  test("a list of the models it fits is an accessory", () => {
+    for (const t of [
+      "BEFIA 22mm Garmin Fenix 8/7/6/5 Epix Instinct Band Mint Gray",
+      "Garmin Fenix 8 7 6 Black and Grey 22mm Quickfit Nylon Bands",
+      "Garmin Fenix 8/7/6/5 Series & Venu, Vivoactive, Instinct Charger Dock",
+      "EKINGEEK Band Dark Blue 26mm Garmin Fenix 9 8 51mm 7X 6X 5X",
+      "Battery grip Canon R5/R6/R7",
+      "Clear case iPhone 15/14/13",
+    ]) {
+      expect({ t, flags: run(t).flags }).toMatchObject({
+        flags: expect.arrayContaining(["accessory"]),
+      });
+    }
+    for (const t of [
+      "Garmin Fenix 8 47mm AMOLED, 2 bands",
+      "Sony a7 III kit with 28-70mm lens",
+      "DJI Mini 4 Pro Fly More Combo",
+    ]) {
+      expect({ t, flags: run(t).flags }).not.toMatchObject({
+        flags: expect.arrayContaining(["accessory"]),
+      });
+    }
+  });
+  test("without that phrasing, nothing is guessed from words", () => {
+    // Some accessories get through; the search's own rules and the person's marks handle them.
+    expect(run("Garmin Fenix 8 silicone band").flags).not.toContain("accessory");
   });
 });
