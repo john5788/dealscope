@@ -432,6 +432,15 @@ ul.plain li {
   background: var(--row-open);
   font-weight: 600;
 }
+/* A sidebar action that looks like its links ("Sign out"). */
+.nav-button {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
 .nav-name {
   flex: 1;
   min-width: 0;

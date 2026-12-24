@@ -23,7 +23,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-async function boot(prepare?: (w: OpsWorld) => void) {
+async function boot(prepare?: (w: OpsWorld) => void, me?: Record<string, unknown>) {
   const w = opsWorld({ sources: [] });
   w.env.sources = [w.facebook];
   w.facebook.script = [
@@ -48,7 +48,9 @@ async function boot(prepare?: (w: OpsWorld) => void) {
   document.body.appendChild(root);
   history.replaceState(null, "", "/");
   const { start } = await import("../../src/ui/main.ts");
-  stop = start(root, JSON.parse(json));
+  const data = JSON.parse(json);
+  if (me) data.me = { ...data.me, ...me };
+  stop = start(root, data);
   return { w, root };
 }
 
@@ -586,5 +588,32 @@ describe("the admin page's server log", () => {
     pick.value = "error";
     pick.dispatchEvent(new Event("change"));
     await until(() => text(box) === "No lines match.");
+  });
+});
+
+describe("signing out", () => {
+  const signOutButton = () =>
+    [...document.querySelectorAll<HTMLButtonElement>(".sidebar button")].find(
+      (b) => text(b) === "Sign out",
+    );
+
+  test("on this computer before sign-in is set up, there's nothing to sign out of", async () => {
+    await boot();
+    await until(() => document.querySelector(".sidebar .pages"));
+    expect(signOutButton()).toBeUndefined();
+  });
+
+  test("signed in, the sidebar's Sign out ends the session", async () => {
+    await boot(undefined, { local: false, signInEnabled: true, username: "sam" });
+    const b = await until(signOutButton);
+    expect(b.title).toBe("Signed in as sam");
+    const posted: string[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") posted.push(String(url));
+      return real(url, init);
+    }) as typeof fetch;
+    b.click();
+    await until(() => posted.includes("/auth/signout"));
   });
 });

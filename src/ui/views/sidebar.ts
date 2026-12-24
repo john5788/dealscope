@@ -2,6 +2,7 @@
 // The sidebar (design §13): wants first (match counts, "created by your assistant"), saved searches,
 // the assistant's scratch searches collapsed with Promote, ★ Saved (N), comparisons, and the pages.
 import type { OpOutput } from "../api.ts";
+import { signOut } from "../auth.ts";
 import { brand } from "../brand.ts";
 import type { Ctx } from "../context.ts";
 import { ask, fill, h, toast } from "../dom.ts";
@@ -214,6 +215,22 @@ export function renderSidebar(ctx: Ctx, el: HTMLElement, d: SidebarData, route: 
       link("#/settings", route, "Settings"),
       link("#/account", route, "Account"),
       ctx.owner && link("#/admin", route, "Admin"),
+      // Only with a session: on this computer before sign-in is set up, there's nothing to leave.
+      !ctx.me.local &&
+        h(
+          "button",
+          {
+            type: "button",
+            class: "nav-link nav-button",
+            title: ctx.me.username ? `Signed in as ${ctx.me.username}` : undefined,
+            onclick: async () => {
+              await signOut().catch(() => undefined);
+              location.hash = "#/";
+              location.reload();
+            },
+          },
+          "Sign out",
+        ),
     ),
   );
 }
