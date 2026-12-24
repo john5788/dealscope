@@ -38,7 +38,7 @@ import {
 } from "../domain/matching.ts";
 import { titleTokens } from "../domain/normalize.ts";
 import { parseQuery } from "../domain/query-syntax.ts";
-import type { RankingWeights, ScorePart } from "../domain/ranking.ts";
+import { byExactScore, type RankingWeights, type ScorePart } from "../domain/ranking.ts";
 import { wantDue } from "../domain/schedule.ts";
 import { type SearchParams, SearchParamsSchema } from "../domain/source-settings.ts";
 import { viewsFor } from "./listing-facts.ts";
@@ -356,6 +356,23 @@ function poolFor(
   return [...ids].sort((a, b) => a - b);
 }
 
+/**
+ * Over the want's max price: hidden everywhere the want shows its listings (design §7.1). A max
+ * means nothing higher. Judged on the current price, so a listing that drops under it appears;
+ * an unknown price isn't over anything.
+ */
+function overMax(
+  db: Database,
+  want: Pick<WantRow, "maxPrice">,
+  listingId: number,
+  price?: number | null,
+): boolean {
+  if (want.maxPrice === null) return false;
+  const p =
+    price !== undefined ? price : (listingObservations(db, listingId).at(-1)?.price ?? null);
+  return p !== null && p > want.maxPrice;
+}
+
 /** Levels for every listing in the want's pool, for its own user. Matches first. */
 export function wantMatches(db: Database, userId: number, wantId: number): WantMatch[] {
   const want = getWant(db, userId, wantId);
@@ -375,6 +392,7 @@ export function wantMatches(db: Database, userId: number, wantId: number): WantM
   const own = new Set(wantObservedListings(db, userId, wantId));
   return out
     .filter((m) => m.level !== "mismatch" || own.has(m.listingId))
+    .filter((m) => !overMax(db, want, m.listingId))
     .sort((a, b) => order[a.level] - order[b.level] || a.listingId - b.listingId);
 }
 
@@ -435,7 +453,11 @@ export function wantResults(
       };
     })
     .sort(
-      (a, b) => order[a.level] - order[b.level] || b.score - a.score || a.listingId - b.listingId,
+      (a, b) =>
+        order[a.level] - order[b.level] ||
+        b.score - a.score ||
+        byExactScore(a, b) ||
+        a.listingId - b.listingId,
     );
 }
 
@@ -469,6 +491,8 @@ export function noteWantMatches(
     for (const v of views.values()) {
       const { level } = matchLevel(spec, v, scope);
       if (level === "mismatch" || wantMatchNoted(db, want.userId, want.id, v.listingId)) continue;
+      // Over the max: not a match yet. Once a run sees it under, it's noted then.
+      if (overMax(db, want, v.listingId, opts.prices?.get(v.listingId))) continue;
       insertChange(db, {
         userId: want.userId,
         searchId: null,
@@ -519,7 +543,7 @@ export function wantLevelsForListing(
     if (want.status !== "active") continue;
     const spec = liveSpec(db, want);
     const r = matchLevel(spec, view, scopeModels(spec, catalog.models));
-    if (r.level !== "mismatch")
+    if (r.level !== "mismatch" && !overMax(db, want, listingId))
       out.push({ wantId: want.id, name: want.name, level: r.level, reasons: r.reasons });
   }
   return out;

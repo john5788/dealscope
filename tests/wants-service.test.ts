@@ -6,7 +6,8 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
 import { getModelByKey } from "../src/db/repo/catalog.ts";
 import { listChanges } from "../src/db/repo/changes.ts";
-import { upsertListing } from "../src/db/repo/listings.ts";
+import { insertObservation, upsertListing } from "../src/db/repo/listings.ts";
+import { finishRun, startRun } from "../src/db/repo/runs.ts";
 import { getSearch, listSearches } from "../src/db/repo/searches.ts";
 import { getWant } from "../src/db/repo/wants.ts";
 import { applyMining } from "../src/services/catalog.ts";
@@ -211,6 +212,35 @@ describe("matches", () => {
       [w.wantId, someFenix],
     ]);
     expect(listChanges(db, friend)).toEqual([]);
+  });
+
+  test("a max price hides what's over it everywhere the want shows; under it again, it's back", () => {
+    const cheap = listing("Garmin Fenix 8 51mm AMOLED");
+    const dear = listing("Garmin Fenix 8 51mm AMOLED Sapphire edition");
+    const s = createSearch(
+      db,
+      me,
+      { query: "garmin fenix 8", kind: "saved", createdBy: "user" },
+      T0,
+    );
+    const priced = (id: number, price: number) => {
+      const run = startRun(db, s.id, "ui", T1);
+      insertObservation(db, { runId: run.id, listingId: id, price, shipping: null, position: 0 });
+      finishRun(db, run.id, "ok", [], T1);
+    };
+    priced(cheap, 520);
+    priced(dear, 1099);
+    const w = createWant(db, me, { productIds: [f51], maxPrice: 600, createdBy: "user" }, T1);
+    expect(wantMatches(db, me, w.wantId).map((m) => m.listingId)).toEqual([cheap]);
+    // Not noted as a new match while it's over.
+    const noted = () =>
+      listChanges(db, me)
+        .filter((c) => c.kind === "want_match")
+        .map((c) => c.listingId);
+    expect(noted()).toEqual([cheap]);
+    // Its price drops under the max: it's in the want.
+    priced(dear, 579);
+    expect(wantMatches(db, me, w.wantId).map((m) => m.listingId)).toEqual([cheap, dear]);
   });
 
   test("your claim settles which product it is, and is noted as a new match", () => {

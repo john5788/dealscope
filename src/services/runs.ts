@@ -219,6 +219,12 @@ async function runSource(
     result.error = configured.reason ?? `${source.displayName} is not configured`;
     return { result, listings: [] };
   }
+  const ready = source.ready?.({ location: eff.location, settings: eff.options });
+  if (ready && !ready.ok) {
+    result.status = "not_configured";
+    result.error = `${source.displayName}: ${ready.reason ?? "not set up"}`;
+    return { result, listings: [] };
+  }
   if (budget) {
     result.status = "skipped";
     result.error = budget;

@@ -161,6 +161,8 @@ export const offerup: Source<OfferUpSettings> = {
   capabilities: new Set(["search"]),
   settings: offerupSettings,
   configured: () => ({ ok: true }),
+  ready: (q) =>
+    q.location ? { ok: true } : { ok: false, reason: "set your search location in Settings" },
 
   async search(q: SourceQuery<OfferUpSettings>, ctx: SourceContext): Promise<SourcePage> {
     const { url, cookie } = searchRequest(q);

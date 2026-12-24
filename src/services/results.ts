@@ -15,7 +15,7 @@ import { hiddenListings, wrongInSearch } from "../db/repo/searches.ts";
 import { getWant } from "../db/repo/wants.ts";
 import { type Buying, buyingOf } from "../domain/buying.ts";
 import { isGone, priceState, targetMet } from "../domain/derive.ts";
-import type { RankingWeights, ScorePart } from "../domain/ranking.ts";
+import { byExactScore, type RankingWeights, type ScorePart } from "../domain/ranking.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { scoreListings } from "./ranking.ts";
 import { searchResults } from "./search-results.ts";
@@ -263,7 +263,8 @@ export function results(
   const drop = (i: ResultItem) =>
     i.price !== null && i.firstPrice !== null ? i.firstPrice - i.price : Number.NEGATIVE_INFINITY;
   const sorts: Record<ResultSort, (a: ResultItem, b: ResultItem) => number> = {
-    score: (a, b) => b.score - a.score,
+    score: (a, b) =>
+      b.score - a.score || byExactScore({ parts: a.scoreParts }, { parts: b.scoreParts }),
     price_asc: (a, b) => price(a, 1) - price(b, 1),
     price_desc: (a, b) => price(a, -1) - price(b, -1),
     biggest_drop: (a, b) => drop(b) - drop(a),

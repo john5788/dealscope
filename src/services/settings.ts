@@ -22,7 +22,7 @@ import { sourceHold } from "../domain/schedule.ts";
 import { type SourceLayer, SourceLayerSchema } from "../domain/source-settings.ts";
 import { type CraigslistRegion, fetchRegions } from "../sources/craigslist.ts";
 import { isSourceName } from "../sources/registry.ts";
-import { failureFields, type SourceName } from "../sources/types.ts";
+import { failureFields, type Source, type SourceName } from "../sources/types.ts";
 import type { Env } from "./env.ts";
 import { effectiveFor, PAGE_SIZE } from "./runs.ts";
 import { ServiceError } from "./service-error.ts";
@@ -187,6 +187,7 @@ export interface SourceInfo {
   capabilities: string[];
   /** The owner has it on for this instance. */
   ownerEnabled: boolean;
+  /** Set up to search for you: the instance's keys, then your settings (a location, a region). */
   configured: { ok: boolean; reason: string | null };
   health: {
     status: string;
@@ -202,18 +203,45 @@ export interface SourceInfo {
   yours: { enabled: boolean; settings: Omit<SourceLayer, "enabled"> };
 }
 
+/**
+ * Whether a source can search for you: the instance's part (keys, doc_id), then yours (a location,
+ * a region), as a run would find it.
+ */
+export function sourceReadiness(
+  env: Env,
+  userId: number,
+  s: Source<unknown>,
+): { ok: boolean; reason: string | null } {
+  const keys = s.configured(env.contextFor(s.name).env);
+  if (!keys.ok) return { ok: false, reason: keys.reason ?? "not set up" };
+  if (!s.ready) return { ok: true, reason: null };
+  try {
+    const eff = effectiveFor(
+      s,
+      { owner: env.ownerLimits() },
+      getUserSettings(env.db, userId),
+      getUserSourceLayers(env.db, userId).get(s.name),
+      {},
+    );
+    const r = s.ready({ location: eff.location, settings: eff.options });
+    return { ok: r.ok, reason: r.ok ? null : (r.reason ?? "not set up") };
+  } catch (err) {
+    return { ok: false, reason: `invalid settings: ${String(err)}` };
+  }
+}
+
 export function listSources(env: Env, userId: number): SourceInfo[] {
   const owner = env.ownerLimits();
   const mine = getSettings(env, userId).sources;
   return env.sources.map((s) => {
-    const ready = s.configured(env.contextFor(s.name).env);
+    const ready = sourceReadiness(env, userId, s);
     const h = getSourceHealth(env.db, s.name);
     return {
       name: s.name,
       displayName: s.displayName,
       capabilities: [...s.capabilities].sort(),
       ownerEnabled: owner[s.name].enabled,
-      configured: { ok: ready.ok, reason: ready.reason ?? null },
+      configured: ready,
       health: h
         ? {
             status: h.status,
@@ -280,6 +308,9 @@ export async function testSource(
   const ctx = env.contextFor(src.name);
   const ready = src.configured(ctx.env);
   if (!ready.ok) return { ...out, status: "not_configured", error: ready.reason ?? "not set up" };
+  const yours = src.ready?.({ location: eff.location, settings: eff.options });
+  if (yours && !yours.ok)
+    return { ...out, status: "not_configured", error: yours.reason ?? "not set up" };
   try {
     const page = await src.search(
       {

@@ -123,6 +123,18 @@ export interface Score {
   typical?: { price: number; label: string };
 }
 
+/**
+ * Order by the score before rounding: its parts add up to it. A listing $115 under its comparable
+ * (59.8) ranks above one $130 under the other results' middle (59.6), though both show 60.
+ */
+export function byExactScore(
+  a: { parts: readonly ScorePart[] },
+  b: { parts: readonly ScorePart[] },
+) {
+  const sum = (x: { parts: readonly ScorePart[] }) => x.parts.reduce((t, p) => t + p.points, 0);
+  return sum(b) - sum(a);
+}
+
 /** How much an auction's bid counts toward its price score: 0 far out, 1 at the end. */
 export function auctionPriceWeight(hoursLeft: number | null, rampHours: number): number {
   if (hoursLeft === null || rampHours <= 0) return hoursLeft !== null && hoursLeft <= 0 ? 1 : 0;

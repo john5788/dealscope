@@ -549,6 +549,7 @@ interface Source {
   settings: z.ZodType<SourceSettings>;   // this source's options, with defaults and labels (§6.3)
 
   configured(cfg: InstanceConfig): { ok: boolean; reason?: string };
+  ready?(q: { location, settings }): { ok: boolean; reason?: string }; // your part: a location, a region
   search(q: SourceQuery): Promise<SourcePage>;                        // one page
   check?(listing: ListingRef): Promise<Availability>;                 // "live" | "gone" | "unknown"
   details?(listing: ListingRef): Promise<ListingDetails | null>;
@@ -577,6 +578,7 @@ type SourcePage = {
 - Rate limits: one concurrent request per source, at least 1–2 s between pages, and exponential backoff on errors. After 3 blocked runs in a row, set the source to `blocked` and stop scheduling it until a manual source test succeeds (the Sources page's "test now").
 - **Health backoff for scheduled runs:** a failing (`degraded`) source is left out of scheduled runs for 1 h after its last error, doubling with each failure in a row, up to 24 h; a `blocked` one is left out until a test succeeds. The run reports it as `skipped`, which, like a source that's off, doesn't make the run partial and doesn't touch health. Runs someone asks for (UI, Claude) still try every source, and any success clears the record. The Sources page says when scheduled runs will try a source again. When no source is usable at all, the scheduler queues nothing.
 - **Each user's home location** and radius live in their user settings (§6.3). There are no built-in defaults for anyone's location. Each source maps the location to its own format: coordinates for Facebook, a location cookie for OfferUp, regions and a ZIP for Craigslist, a ZIP for eBay shipping.
+- **A source that can't search for you yet says so.** `configured` covers the instance's part (keys, Facebook's `doc_id`); `ready` covers yours (a location for Facebook and OfferUp, a region for Craigslist). `list_sources` reports both as `configured`, the assistant's context reports `not_configured` with the reason, and a run marks the source `not_configured` without trying it. Like a source that's off, that doesn't make the run partial.
 
 ### 6.2 Source notes
 
@@ -635,6 +637,7 @@ The effective settings are the merge, clamped to the owner's limits. Each run re
 | Results | ranked, optionally **grouped by catalog product** (Fenix 7 47mm: 5 listings, $250–400; unidentified: 12) | classified as **match**, **likely** or **mismatch** |
 | Draws from | its own runs | **the whole shared listing pool**: every listing that is one of its products, could be one, or (for a line want) is in its line, whoever's search found it |
 | Target price | per listing ("too much") | on the want, applying to every matching listing |
+| Max price | — | on the want, a hard ceiling: listings priced over it are hidden from the want everywhere (its page, counts, new-match alerts, the assistant), until their price drops under it |
 
 - **"New for you" is per user.** A listing is new in your want the first time it matches *for you*, even if a friend's search found it last week. A friend's search query is never shown to you; only the public listing enters the pool.
 - **Scratch searches** are searches with `kind = scratch` and an expiry date (default 7 days). The agent uses them to explore wording without cluttering your sidebar. You or the agent can promote one to a saved search, or turn it into a want (from its words; the scratch search is archived). A saved search can be turned into a want the same way, and stays.

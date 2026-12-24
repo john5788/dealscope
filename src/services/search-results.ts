@@ -12,7 +12,7 @@ import { listRuns } from "../db/repo/runs.ts";
 import { getSearch, wrongInSearch } from "../db/repo/searches.ts";
 import { isGone, latestRun, priceState, searchListingStates, targetMet } from "../domain/derive.ts";
 import { scoringText } from "../domain/query-syntax.ts";
-import type { RankingWeights, ScorePart } from "../domain/ranking.ts";
+import { byExactScore, type RankingWeights, type ScorePart } from "../domain/ranking.ts";
 import { scoreListings } from "./ranking.ts";
 import { SearchNotFoundError } from "./runs.ts";
 
@@ -124,6 +124,8 @@ export function searchResults(
     }),
   };
   if (opts.sort === "score")
-    out.listings.sort((a, b) => b.score - a.score || a.listingId - b.listingId);
+    out.listings.sort(
+      (a, b) => b.score - a.score || byExactScore(a, b) || a.listingId - b.listingId,
+    );
   return out;
 }

@@ -59,6 +59,23 @@ describe("reading the server log", () => {
     expect(last.more).toBe(true);
   });
 
+  test("a message with line breaks stays one entry, with its time and level", async () => {
+    const file = logWith([
+      [
+        "error",
+        "the database's schema doesn't match:\n  - table wants differs\n  - table searches differs",
+      ],
+    ]);
+    const r = await readServerLog(file, { level: "error" });
+    expect(r.lines).toEqual([
+      {
+        at: "2026-12-22T10:00:01.000Z",
+        level: "error",
+        text: "the database's schema doesn't match: | - table wants differs | - table searches differs",
+      },
+    ]);
+  });
+
   test("no file yet, or no log at all, is an empty log", async () => {
     expect(await readServerLog(join(makeTempDir("log"), "dealscope.log"))).toEqual({
       lines: [],

@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   auctionPriceWeight,
+  byExactScore,
   RANKING_WEIGHTS,
   type RankInput,
   rank,
@@ -362,5 +363,14 @@ describe("scenarios from the old scorer", () => {
     const right = rank(base({ ...q, title: "Garmin Fenix 8 47mm AMOLED", price: 600 }));
     expect(other.reasons).toContain("a different product: the title doesn't say “fenix”");
     expect(other.value).toBeLessThan(right.value);
+  });
+});
+
+describe("ordering", () => {
+  test("two scores that both show 60 order by their exact sum", () => {
+    const part = (points: number) => ({ label: "x", points, kind: "base" as const });
+    const under = { parts: [part(20), part(35.8), part(4)] }; // 59.8
+    const peers = { parts: [part(20), part(35.6), part(4)] }; // 59.6
+    expect([peers, under].sort(byExactScore)).toEqual([under, peers]);
   });
 });

@@ -13,6 +13,7 @@ import { listWants } from "../db/repo/wants.ts";
 import { targetMet } from "../domain/derive.ts";
 import type { Env } from "./env.ts";
 import { type SearchSummary, searchSummaries } from "./searches.ts";
+import { sourceReadiness } from "./settings.ts";
 import { wantResults, wantTargets } from "./wants.ts";
 
 const price = (db: Database, listingId: number) =>
@@ -52,7 +53,8 @@ export interface ContextView {
     notes: string[];
   }[];
   searches: Pick<SearchSummary, "id" | "kind" | "name" | "query" | "latestRun" | "counts">[];
-  sources: { name: string; status: string; ownerEnabled: boolean }[];
+  /** status is "not_configured" when it can't search for you yet, with the reason (a location). */
+  sources: { name: string; status: string; ownerEnabled: boolean; reason: string | null }[];
   suggestions: { id: number; body: string; rationale: string | null }[];
   /** The newest change-log id: pass it to whats_changed later to hear only what's new. */
   changesCursor: number;
@@ -128,11 +130,15 @@ export function getContext(env: Env, userId: number, now: string): ContextView {
         latestRun,
         counts,
       })),
-    sources: env.sources.map((s) => ({
-      name: s.name,
-      status: getSourceHealth(db, s.name)?.status ?? "ok",
-      ownerEnabled: owner[s.name].enabled,
-    })),
+    sources: env.sources.map((s) => {
+      const ready = sourceReadiness(env, userId, s);
+      return {
+        name: s.name,
+        status: ready.ok ? (getSourceHealth(db, s.name)?.status ?? "ok") : "not_configured",
+        ownerEnabled: owner[s.name].enabled,
+        reason: ready.reason,
+      };
+    }),
     suggestions: listSuggestions(db, userId, "pending").map((s) => ({
       id: s.id,
       body: s.body,

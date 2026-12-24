@@ -331,6 +331,10 @@ export const craigslist: Source<CraigslistSettings> = {
   capabilities: new Set(["search", "paging", "availability", "details"]),
   settings: craigslistSettings,
   configured: () => ({ ok: true }),
+  ready: (q) =>
+    q.settings.regions.length
+      ? { ok: true }
+      : { ok: false, reason: "pick at least one Craigslist region on the Sources page" },
 
   async search(q: SourceQuery<CraigslistSettings>, ctx: SourceContext): Promise<SourcePage> {
     const regions = q.settings.regions;

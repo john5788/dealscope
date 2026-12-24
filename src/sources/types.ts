@@ -117,6 +117,11 @@ export interface Source<S = unknown> {
   /** This source's own options, with defaults and labels (design §6.3). */
   settings: z.ZodType<S>;
   configured(env: SourceEnv): { ok: boolean; reason?: string };
+  /**
+   * Whether your settings let it search: a location, a region. Checked before a run and shown on
+   * the Sources page and in the assistant's context, so a source that can't run doesn't say "ok".
+   */
+  ready?(q: Pick<SourceQuery<S>, "location" | "settings">): { ok: boolean; reason?: string };
   search(q: SourceQuery<S>, ctx: SourceContext): Promise<SourcePage>;
   check?(listing: ListingRef, ctx: SourceContext): Promise<Availability>;
   details?(listing: ListingRef, ctx: SourceContext): Promise<ListingDetails | null>;

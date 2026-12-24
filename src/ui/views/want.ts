@@ -255,7 +255,12 @@ export function wantView(ctx: Ctx, wantId: number): View {
             },
           },
           h("label", { class: "inline" }, "Target ", target),
-          h("label", { class: "inline" }, "Max ", max),
+          h(
+            "label",
+            { class: "inline", title: "Listings priced over this are hidden from this want" },
+            "Max ",
+            max,
+          ),
           h(
             "label",
             { class: "inline" },

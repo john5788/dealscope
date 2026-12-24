@@ -35,7 +35,10 @@ export function createLogger(
   const now = opts.now ?? (() => new Date());
   const write = (level: LogLevel, msg: string, fields?: Record<string, unknown>) => {
     const extra = fields && Object.keys(fields).length ? ` ${JSON.stringify(fields)}` : "";
-    const line = `${now().toISOString()} ${level.toUpperCase()} ${msg}${extra}`;
+    // One entry, one line: a message with line breaks (a schema mismatch lists what differs) would
+    // leave lines with no time or level, which the Admin page's log reader can't place or filter.
+    const text = msg.replace(/\s*\r?\n\s*/g, " | ");
+    const line = `${now().toISOString()} ${level.toUpperCase()} ${text}${extra}`;
     if (opts.stdout !== false)
       (level === "error" || level === "warn" ? console.error : console.log)(line);
     if (file) appendFileSync(file, `${line}\n`);

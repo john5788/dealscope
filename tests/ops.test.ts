@@ -4,6 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { activityFor } from "../src/services/activity.ts";
 import { addProductByHand } from "../src/services/catalog.ts";
+import { craigslist } from "../src/sources/craigslist.ts";
 import { SourceError } from "../src/sources/types.ts";
 import { item, page } from "./helpers/fake-source.ts";
 import { opsWorld, refusal } from "./helpers/ops.ts";
@@ -306,5 +307,24 @@ describe("ids", () => {
     await w.call("delete_search", w.owner, { searchId: first.id });
     const next = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
     expect(next.id).toBeGreaterThan(first.id);
+  });
+});
+
+describe("sources that can't search for you yet", () => {
+  test("say so in list_sources and get_context, with what's missing", async () => {
+    const w = opsWorld({ sources: [craigslist] });
+    const list = await w.call<{ sources: { name: string; configured: unknown }[] }>(
+      "list_sources",
+      w.owner,
+    );
+    expect(list.sources[0]?.configured).toEqual({
+      ok: false,
+      reason: "pick at least one Craigslist region on the Sources page",
+    });
+    const ctx = await w.call<{ sources: { status: string; reason: string | null }[] }>(
+      "get_context",
+      w.owner,
+    );
+    expect(ctx.sources[0]).toMatchObject({ status: "not_configured", reason: expect.any(String) });
   });
 });

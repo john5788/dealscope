@@ -304,6 +304,8 @@ export const facebook: Source<FacebookSettings> = {
     env.facebook.docId
       ? { ok: true }
       : { ok: false, reason: "the Facebook search doc_id is not set" },
+  ready: (q) =>
+    q.location ? { ok: true } : { ok: false, reason: "set your search location in Settings" },
 
   async search(q: SourceQuery<FacebookSettings>, ctx: SourceContext): Promise<SourcePage> {
     if (!q.location) throw new SourceNotConfigured("facebook: set a search location");

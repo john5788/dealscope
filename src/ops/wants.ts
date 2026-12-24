@@ -95,6 +95,7 @@ const undoCreate = (ctx: UndoContext, e: { after: unknown }) => {
 const WantFields = {
   name: z.string().optional(),
   targetPrice: Money.nullable().optional(),
+  /** A hard ceiling: listings priced over it are left out of the want's matches entirely. */
   maxPrice: Money.nullable().optional(),
   condition: z.enum(["new", "used"]).nullable().optional(),
   params: SearchParamsSchema.optional(),
