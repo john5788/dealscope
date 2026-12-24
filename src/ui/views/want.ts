@@ -49,7 +49,7 @@ export function comparablesBox(c: Comparables | null): HTMLElement {
           "p",
           null,
           h("b", null, `${money(r.low)}–${money(r.high)}`),
-          `, median ${money(r.median)} · ${RANGE_LABEL[r.source] ?? r.source}, ${r.count} points, ${r.confidence} confidence`,
+          `, ${r.source === "estimated" ? "estimate" : "median"} ${money(r.typical)} · ${RANGE_LABEL[r.source] ?? r.source}, ${r.count} points, ${r.confidence} confidence`,
           r.line !== null && h("span", { class: "muted" }, ` · ${r.note}`),
         )
       : h("p", { class: "muted" }, "Not enough data for a range yet."),

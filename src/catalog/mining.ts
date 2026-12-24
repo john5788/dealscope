@@ -2,9 +2,11 @@
 // Learning specific products from an eBay sample (design §7.2). A product is one item you could buy
 // new by its part number: "Milwaukee 48-11-1865 M18 HIGH OUTPUT XC6.0 battery", "Sony a7 IV body".
 //   1. Keep listings in the sample's product categories, and not phrased as accessories.
-//   2. Group listings that share a part number, a barcode or an eBay product (ePID).
-//   3. Pull in listings without details whose title has a group's part number.
-//   4. Merge groups that differ only by colour (eBay's Color field, or colour words).
+//   2. Group listings that share a part number, a barcode or an eBay product (ePID). A code only one
+//      listing in a big group carries is a seller's typo, not the product's.
+//   3. Pull in listings, and groups linked only by an ePID, whose titles have a group's part number.
+//   4. Merge groups that differ only by colour: same brand and sizes, and no word one's titles use
+//      that the other's lack, apart from colours (words listings also put in their Color fields).
 //   5. Keep groups with enough listings, or one with eBay product data and a part number.
 //   6. Learn each product's line (eBay's Model field), its name and the phrases that set it apart.
 // Nothing about prices is kept (design §7.7).
@@ -63,12 +65,11 @@ export interface MiningOptions {
 }
 
 const DEFAULTS: MiningOptions = { minSupport: 3 };
+/** A code on one listing, in a group whose main code is on this many times as many, is a typo. */
+const TYPO_RATIO = 5;
 
 /** Category leaves that hold accessories and parts rather than products. */
 const ACCESSORY_LEAF = /accessor|parts|band|strap|case|cover|charger|cable|protector/i;
-/** Fields that are the item's identity, or generic: never what sets a product apart. */
-const IDENTITY_ASPECT =
-  /^(brand|model|mpn|manufacturer part number|upc|ean|isbn|gtin|type|department|features?|country.*|region.*|.*included|unit (type|quantity)|number of items.*|set includes|california prop.*|custom bundle|bundle description|modified item|non domestic product|product line|series|year manufactured|release year|(manufacturer )?warranty|item (weight|height|width|length|depth)|.*dimensions)$/;
 /** Looks, not identity: products that differ only here are one product. */
 const COSMETIC_ASPECT = /colou?r|finish|pattern|theme/i;
 /** Words that describe a listing, never a product: kept out of names. */
@@ -231,11 +232,35 @@ export function mineSample(
     });
   }
 
-  // A "part number" that just spells the model ("Fenix 8" → FENIX8) isn't one.
+  // How each brand is written, sample-wide: one seller's "garmin" doesn't name a line.
+  const spellings = new Map<string, string[]>();
+  for (const it of sample) {
+    const raw = (it.aspects.Brand ?? it.aspects.brand ?? "").trim();
+    if (raw) spellings.set(norm(raw), [...(spellings.get(norm(raw)) ?? []), raw]);
+  }
+  const brandShown = (brand: string) => mostCommon(spellings.get(brand) ?? []) ?? "";
+  // Listings without details have no Brand field: a sample brand their title names stands in.
+  const knownBrands = [...spellings.keys()]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length || a.localeCompare(b));
+  for (const x of items)
+    if (!x.brand) x.brand = knownBrands.find((b) => findPhrase(x.tokens, b.split(" "))) ?? "";
+
+  // A "part number" that just spells the model ("Fenix 8" → FENIX8, "A04809") isn't one; a Model
+  // field that is itself a part number, written like one ("010-03199-10"), is.
   for (const x of items) {
+    const raw = x.aspects.get("model") ?? "";
+    if (/[-/]/.test(raw) && codesIn(raw).length > 0) continue;
     const model = (x.aspects.get("model") ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
     const brandModel = `${(x.aspects.get("brand") ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "")}${model}`;
     x.codes = x.codes.filter((c) => c !== model && c !== brandModel);
+  }
+  // A listing whose part numbers are two different products ("010-03198-00, 010-02904-10": a
+  // Pro and a plain watch) can't say which it is: none of its codes count.
+  for (const x of items) {
+    const parts = x.codes.filter((c) => !/^G\d+$/.test(c));
+    if (parts.some((a) => parts.some((b) => a !== b && !a.startsWith(b) && !b.startsWith(a))))
+      x.codes = [];
   }
   // A code or ePID that links listings with three or more different part numbers is a family,
   // not one product: eBay products like "Fenix 8 … 43mm 47mm 51mm", or a model name typed as an MPN.
@@ -250,12 +275,26 @@ export function mineSample(
     }
   }
   const tooBroad = (id: string) => (partNumbers.get(id)?.size ?? 0) >= 3;
+  // An eBay product or barcode that links two part numbers, each on two or more listings and
+  // neither a variant of the other ("ILCE7M4" and "ILCE7M4B" are), lumps two products together:
+  // sellers attach the wrong edition's eBay product. It doesn't link groups; their part numbers do.
+  const onListings = new Map<string, number>();
+  for (const x of items)
+    for (const c of new Set(x.codes))
+      if (!c.startsWith("G")) onListings.set(c, (onListings.get(c) ?? 0) + 1);
+  const lumps = (id: string) => {
+    if (!/^[EG]\d+$/.test(id)) return false;
+    const strong = [...(partNumbers.get(id) ?? [])].filter((m) => (onListings.get(m) ?? 0) >= 2);
+    return strong.some((a) => strong.some((b) => a !== b && !a.startsWith(b) && !b.startsWith(a)));
+  };
 
   // --- 2. Group by shared part number, barcode or ePID.
   const groups = new Groups(items.length);
   const owner = new Map<string, number>();
   items.forEach((x, i) => {
-    const ids = [...x.codes, ...(x.it.epid ? [`E${x.it.epid}`] : [])].filter((id) => !tooBroad(id));
+    const ids = [...x.codes, ...(x.it.epid ? [`E${x.it.epid}`] : [])].filter(
+      (id) => !tooBroad(id) && !lumps(id),
+    );
     for (const id of ids) {
       const o = owner.get(id);
       if (o === undefined) owner.set(id, i);
@@ -263,21 +302,62 @@ export function mineSample(
     }
   });
 
+  // A code only one listing in its group carries, while the group's main code has five times as
+  // many, is a seller's typo: a 47mm part number typed on a 51mm watch that has the 51mm's barcode.
+  const perGroup = new Map<number, Map<string, number>>();
+  items.forEach((x, i) => {
+    const counts = perGroup.get(groups.find(i)) ?? new Map<string, number>();
+    for (const c of x.codes) counts.set(c, (counts.get(c) ?? 0) + 1);
+    perGroup.set(groups.find(i), counts);
+  });
+  const typos = new Set<string>();
+  for (const counts of perGroup.values()) {
+    const most = Math.max(0, ...counts.values());
+    for (const [c, n] of counts) if (n < 2 && n * TYPO_RATIO < most) typos.add(c);
+  }
+
   // --- 3. Listings without codes join a group whose part number their title has.
   const codeOwner = new Map<string, number>();
   items.forEach((x, i) => {
-    for (const c of x.codes) codeOwner.set(c, i);
+    for (const c of x.codes) if (!typos.has(c)) codeOwner.set(c, i);
   });
+  const ownerIn = (title: string) => {
+    for (const c of codesIn(title)) {
+      const o = codeOwner.get(c);
+      if (o !== undefined) return o;
+    }
+    return undefined;
+  };
   items.forEach((x, i) => {
     if (x.codes.length || x.it.epid) return;
-    for (const c of codesIn(x.it.title)) {
-      const o = codeOwner.get(c);
-      if (o !== undefined) {
-        groups.union(o, i);
-        break;
-      }
-    }
+    const o = ownerIn(x.it.title);
+    if (o !== undefined) groups.union(o, i);
   });
+  // A group without a part number of its own joins the group whose part number its titles carry:
+  // one linked only by an eBay product ID (no details fetched) on any title's say, one with just a
+  // barcode when most of its titles agree.
+  const size = new Map<number, number>();
+  const hasCode = new Set<number>();
+  const hasPart = new Set<number>();
+  items.forEach((x, i) => {
+    const r = groups.find(i);
+    size.set(r, (size.get(r) ?? 0) + 1);
+    if (x.codes.length) hasCode.add(r);
+    if (x.codes.some((c) => !c.startsWith("G") && !typos.has(c))) hasPart.add(r);
+  });
+  const votes = new Map<number, number[]>();
+  items.forEach((x, i) => {
+    const r = groups.find(i);
+    if (hasPart.has(r)) return;
+    const o = ownerIn(x.it.title);
+    if (o !== undefined && groups.find(o) !== r)
+      votes.set(r, [...(votes.get(r) ?? []), groups.find(o)]);
+  });
+  for (const [r, owners] of votes) {
+    const top = mostCommon(owners) as number;
+    const n = owners.filter((o) => o === top).length;
+    if (!hasCode.has(r) || n * 2 >= (size.get(r) ?? 0)) groups.union(top, r);
+  }
 
   // A group needs at least one listing with a part number, barcode or ePID; a listing on its own
   // with none of those isn't a product.
@@ -288,22 +368,27 @@ export function mineSample(
   });
   for (const [r, g] of byRoot) if (!g.some((x) => x.codes.length || x.it.epid)) byRoot.delete(r);
 
-  // Colour words, from eBay's colour fields across the sample: kept out of names and signatures.
-  const colourWords = new Set<string>();
-  for (const x of items)
-    for (const [k, v] of x.aspects)
-      if (COSMETIC_ASPECT.test(k)) for (const t of titleTokens(v)) colourWords.add(t);
-
   // --- 4. Merge groups that differ only by colour.
-  const clusters = [...byRoot.values()].map((g) => describe(g, colourWords));
+  const colourWords = colourWordsOf(items);
+  const clusters = [...byRoot.values()].map((g) => describe(g, typos));
+  // Each new group is compared with every group already merged, not with the merged whole: one
+  // seller's confused title mustn't let the next group in.
   const merged: Cluster[] = [];
+  const parts = new Map<Cluster, Cluster[]>();
   for (const c of clusters) {
-    const same = merged.find((m) => sameButColour(m, c));
+    const same = merged.find((m) =>
+      (parts.get(m) ?? [m]).every((p) => sameButColour(p, c, colourWords)),
+    );
     if (same) {
+      parts.set(same, [...(parts.get(same) ?? []), { ...c }]);
       same.items.push(...c.items);
       for (const code of c.codes) if (!same.codes.includes(code)) same.codes.push(code);
       same.productTitles.push(...c.productTitles);
-    } else merged.push(c);
+      same.rows.push(...c.rows);
+    } else {
+      merged.push(c);
+      parts.set(c, [{ ...c, items: [...c.items], codes: [...c.codes], rows: [...c.rows] }]);
+    }
   }
 
   // --- 5. Enough support.
@@ -325,18 +410,28 @@ export function mineSample(
   // --- 6. Line, name and distinguishing phrases.
   const brandOf = (c: Cluster) => mostCommon(c.items.map((x) => x.brand).filter(Boolean)) ?? "";
   const lines = new Map<Cluster, MinedProduct["line"]>();
-  for (const c of kept) {
-    const shown =
-      mostCommon(c.items.map((x) => x.aspects.get("brand") ?? "").filter(Boolean)) ?? "";
-    lines.set(c, lineOf(c, brandOf(c), shown));
-  }
+  for (const c of kept) lines.set(c, lineOf(c, brandOf(c), brandShown(brandOf(c))));
+  // One name per line: the one most of its products give.
+  const lineNames = new Map<string, string[]>();
+  for (const l of lines.values())
+    if (l) lineNames.set(l.key, [...(lineNames.get(l.key) ?? []), l.name]);
+  for (const [c, l] of lines)
+    if (l) lines.set(c, { key: l.key, name: mostCommon(lineNames.get(l.key) ?? []) ?? l.name });
   // A product without a Model field takes a line its brand's products have, when its titles name it.
+  // So does one whose line no other product has, from an odd Model field ("A04809"), when its
+  // titles name a shared one.
+  const holders = new Map<string, number>();
+  for (const l of lines.values()) if (l) holders.set(l.key, (holders.get(l.key) ?? 0) + 1);
   const known = [...new Map([...lines.values()].filter((l) => l).map((l) => [l?.key, l])).values()];
+  const shared = known.filter((l) => (holders.get(l?.key ?? "") ?? 0) > 1);
   for (const c of kept) {
-    if (lines.get(c)) continue;
+    const own = lines.get(c);
+    if (own && (holders.get(own.key) ?? 0) > 1) continue;
+    const pool = own ? shared : known;
     const brand = brandOf(c);
-    const fits = known
-      .filter((l): l is NonNullable<typeof l> => !!l && l.key.startsWith(`${brand}|`))
+    const fits = pool
+      .filter((l): l is NonNullable<typeof l> => !!l && l.key !== own?.key)
+      .filter((l) => l.key.startsWith(`${brand}|`))
       .filter((l) => {
         const words = (l.key.split("|")[1] ?? "").split(" ");
         return c.items.filter((x) => findPhrase(x.tokens, words)).length * 2 >= c.items.length;
@@ -347,10 +442,8 @@ export function mineSample(
   const products: MinedProduct[] = [];
   for (const c of kept) {
     const brand = brandOf(c);
-    const brandShown =
-      mostCommon(c.items.map((x) => x.aspects.get("brand") ?? "").filter(Boolean)) ?? "";
     const line = lines.get(c) ?? null;
-    const displayName = nameOf(c, colourWords, brandShown);
+    const displayName = nameOf(c, colourWords, brandShown(brand));
     const others = kept.filter((o) => o !== c).flatMap((o) => o.items.map((x) => x.tokens));
     const aliases = distinctive(
       c.items.map((x) => x.tokens),
@@ -383,58 +476,117 @@ interface Cluster {
   items: Item[];
   codes: string[];
   productTitles: string[];
-  /** Brand, Model field and the identity fields' values, plus measured title words: without colour. */
-  signature: string;
+  brand: string;
+  /** Sizes most of its titles give ("51mm", "6ah"), sorted and joined. */
+  sizes: string;
+  /** Each title's words without part numbers: what the colour merge compares. */
+  rows: Set<string>[];
 }
 
-function describe(items: Item[], colourWords: ReadonlySet<string>): Cluster {
-  const codes = [...new Set(items.flatMap((x) => x.codes))];
+function describe(items: Item[], typos: ReadonlySet<string>): Cluster {
+  const codes = [...new Set(items.flatMap((x) => x.codes))].filter((c) => !typos.has(c));
   const productTitles = items
     .map((x) => x.it.product?.title ?? null)
     .filter((t): t is string => !!t);
-  const fields = new Map<string, string[]>();
-  for (const x of items)
-    for (const [k, v] of x.aspects) {
-      if (IDENTITY_ASPECT.test(k) || COSMETIC_ASPECT.test(k)) continue;
-      fields.set(k, [...(fields.get(k) ?? []), norm(v)]);
-    }
-  const parts: string[] = [];
-  for (const [k, vs] of [...fields.entries()].sort((a, b) => a[0].localeCompare(b[0])))
-    parts.push(`${k}=${mostCommon(vs)}`);
-  // Sizes in titles ("51mm", "6ah"), in at least half of them.
   const units = new Map<string, number>();
   for (const x of items)
     for (const t of new Set(x.tokens)) if (isUnitToken(t)) units.set(t, (units.get(t) ?? 0) + 1);
   const sizes = [...units]
     .filter(([, n]) => n * 2 >= items.length)
     .map(([t]) => t)
-    .sort();
-  const brand = mostCommon(items.map((x) => x.brand)) ?? "";
-  // The Model field without brand words or sizes: sellers write "Fenix 8", "Garmin Fenix 8" and
-  // "Fenix 8 47mm" for one product, and sizes are compared on their own.
-  const brandTokens = new Set(brand.split(" "));
-  const modelOf = (x: Item) =>
-    titleTokens(x.aspects.get("model") ?? "")
-      .filter((t) => !brandTokens.has(t) && !isUnitToken(t))
-      .join(" ");
-  const model = mostCommon(items.map(modelOf)) ?? "";
-  const named = productTitles.length
-    ? titleTokens(mostCommon(productTitles) ?? "")
-        .filter((t) => !colourWords.has(t))
-        .join(" ")
-    : "";
+    .sort()
+    .join(" ");
+  const rows = items.map(
+    (x) =>
+      new Set(
+        x.it.title
+          .split(/\s+/)
+          .filter((w) => codesIn(w).length === 0)
+          .flatMap((w) => titleTokens(w)),
+      ),
+  );
   return {
     items,
     codes,
     productTitles,
-    signature:
-      parts.length + sizes.length > 0 ? JSON.stringify([brand, model, parts, sizes, named]) : "",
+    brand: mostCommon(items.map((x) => x.brand).filter(Boolean)) ?? "",
+    sizes,
+    rows,
   };
 }
 
-/** Same product but for colour: same brand, Model field, identity fields and sizes. */
-function sameButColour(a: Cluster, b: Cluster): boolean {
-  return a.signature !== "" && a.signature === b.signature;
+/** A word right before a colour this share of the time is part of the colour's name. */
+const MODIFIER_SHARE = 0.8;
+
+/**
+ * Colour words (design §7.2): a title word most listings also give in their colour fields when they
+ * use it ("orange", "gray"; not "sapphire", which one seller put in Color), and a word that nearly
+ * always comes right before one ("spark" orange, "slate" gray; not "sapphire" in "Sapphire Red").
+ */
+function colourWordsOf(items: readonly Item[]): Set<string> {
+  const inTitle = new Map<string, number>();
+  const inBoth = new Map<string, number>();
+  for (const x of items) {
+    const colour = new Set(
+      [...x.aspects].filter(([k]) => COSMETIC_ASPECT.test(k)).flatMap(([, v]) => titleTokens(v)),
+    );
+    if (colour.size === 0) continue;
+    for (const w of new Set(x.tokens)) {
+      inTitle.set(w, (inTitle.get(w) ?? 0) + 1);
+      if (colour.has(w)) inBoth.set(w, (inBoth.get(w) ?? 0) + 1);
+    }
+  }
+  const words = new Set(
+    [...inBoth].filter(([w, n]) => n * 2 >= (inTitle.get(w) ?? 0)).map(([w]) => w),
+  );
+  const before = new Map<string, { n: number; k: number }>();
+  for (const x of items)
+    x.tokens.forEach((t, i) => {
+      if (words.has(t) || /\d/.test(t)) return;
+      const e = before.get(t) ?? { n: 0, k: 0 };
+      e.n++;
+      if (words.has(x.tokens[i + 1] ?? "")) e.k++;
+      before.set(t, e);
+    });
+  for (const [w, e] of before) if (e.k >= MODIFIER_SHARE * e.n) words.add(w);
+  return words;
+}
+
+/** A word in this share of a product's titles is part of what it is… */
+const CORE_SHARE = 0.8;
+/** …and a product whose titles mostly lack it (under this share) is something else. */
+const ABSENT_SHARE = 0.2;
+/** A word in this share of one's titles and in none of the other's is a difference too… */
+const NOTABLE_SHARE = 0.4;
+/** …when at least this many of its titles use it: one seller's word isn't a difference. */
+const NOTABLE_TITLES = 2;
+
+/**
+ * Same product but for colour (design §7.2): same brand and sizes, and nothing in one's titles that
+ * the other's lack: no word nearly all of one's titles use that few of the other's do, and none in
+ * 40% of one's (two titles at least) that none of the other's has. Colours, the brand, listing words and
+ * part numbers don't count. "Sapphire", "Pro" or "Solar" keeps two apart; "Spark Orange" vs
+ * "Carbon Gray" doesn't.
+ */
+function sameButColour(a: Cluster, b: Cluster, colourWords: ReadonlySet<string>): boolean {
+  if (!a.brand || a.brand !== b.brand || a.sizes !== b.sizes) return false;
+  return covers(a, b, colourWords) && covers(b, a, colourWords);
+}
+
+function covers(a: Cluster, b: Cluster, colourWords: ReadonlySet<string>): boolean {
+  const share = (c: Cluster, w: string) => c.rows.filter((r) => r.has(w)).length / c.rows.length;
+  const skip = new Set(a.brand.split(" "));
+  const words = new Set(a.rows.flatMap((r) => [...r]));
+  for (const w of words) {
+    if (skip.has(w) || colourWords.has(w) || LISTING_WORDS.has(w) || FILLER_WORDS.has(w)) continue;
+    if (isUnitToken(w)) continue;
+    const mine = share(a, w);
+    const theirs = share(b, w);
+    if (mine >= CORE_SHARE && theirs < ABSENT_SHARE) return false;
+    if (mine >= NOTABLE_SHARE && theirs === 0 && mine * a.rows.length >= NOTABLE_TITLES)
+      return false;
+  }
+  return true;
 }
 
 /** A model number, and the short generation numbers that may follow it ("a7 4", "fenix 8"). */
@@ -493,7 +645,10 @@ function lineCut(tokens: readonly string[]): number {
 
 /** eBay's product title when there is one, else the most common listing title; tidied. */
 function nameOf(c: Cluster, colourWords: ReadonlySet<string>, brandShown: string): string {
-  const source = mostCommon(c.productTitles) ?? mostCommon(c.items.map((x) => x.it.title)) ?? "";
+  // Not a title that names another product's part number: a seller's mislabelled listing.
+  const titles = c.items.map((x) => x.it.title);
+  const own = titles.filter((t) => codesIn(t).every((code) => c.codes.includes(code)));
+  const source = mostCommon(c.productTitles) ?? mostCommon(own.length ? own : titles) ?? "";
   const kept = source
     .replace(/\s+/g, " ")
     .split(" ")
@@ -552,14 +707,19 @@ function distinctive(
     }
     for (const p of seen) counts.set(p, (counts.get(p) ?? 0) + 1);
   }
-  const shareIn = (rows: readonly string[][], phrase: string) => {
+  // In the others' titles as words in any order, so "amoled 51mm sapphire" isn't a Solar watch's
+  // name just because the AMOLED watches' titles say "51mm amoled sapphire".
+  const otherSets = others.map((r) => new Set(r));
+  const shareInOthers = (phrase: string) => {
     const words = phrase.split(" ");
-    return rows.length ? rows.filter((r) => findPhrase(r, words)).length / rows.length : 0;
+    return otherSets.length
+      ? otherSets.filter((r) => words.every((w) => r.has(w))).length / otherSets.length
+      : 0;
   };
   const picked: string[] = [];
   const ranked = [...counts.entries()]
     .filter(([p, n]) => n / own.length >= NAME_SHARE && isUsableAlias(p.split(" ")))
-    .filter(([p]) => shareIn(others, p) <= SIBLING_SHARE)
+    .filter(([p]) => shareInOthers(p) <= SIBLING_SHARE)
     .sort(
       (a, b) =>
         b[0].split(" ").length - a[0].split(" ").length || b[1] - a[1] || a[0].localeCompare(b[0]),

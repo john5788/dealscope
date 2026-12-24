@@ -76,7 +76,7 @@ export interface RankInput {
   condition: string | null;
   firstPrice: number | null;
   /** The comparable range in use (design §8), or null. */
-  comparable: { median: number; low: number; high: number; count: number; label: string } | null;
+  comparable: { typical: number; low: number; high: number; count: number; label: string } | null;
   /** Other results' prices (accessories left out), for when there are no comparables. */
   peerPrices: readonly number[];
   outlier: boolean;
@@ -174,15 +174,15 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     const total = input.price + (input.shipping ?? 0);
     const what = input.shipping ? `shipped total ${money(total)} is ` : "";
     if (input.comparable)
-      typical = { price: input.comparable.median, label: input.comparable.label };
+      typical = { price: input.comparable.typical, label: input.comparable.label };
     const against = input.comparable
       ? {
-          median: input.comparable.median,
-          text: `${input.comparable.label} (${money(input.comparable.median)}, ${input.comparable.count} points)`,
+          price: input.comparable.typical,
+          text: `${input.comparable.label} (${money(input.comparable.typical)}, ${input.comparable.count} points)`,
         }
       : input.peerPrices.length >= 2
         ? {
-            median: [...input.peerPrices].sort((a, b) => a - b)[
+            price: [...input.peerPrices].sort((a, b) => a - b)[
               Math.floor(input.peerPrices.length / 2)
             ] as number,
             text: null,
@@ -193,10 +193,10 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       pricePoints = w.outlierPrice;
       priceWarnings.push("far below the comparable range: possible scam or broken unit");
     } else if (against) {
-      const ratio = total / against.median;
+      const ratio = total / against.price;
       pricePoints = clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);
       if (against.text) {
-        const diff = against.median - total;
+        const diff = against.price - total;
         priceReasons.push(
           `${what}${money(Math.abs(diff))} ${diff >= 0 ? "under" : "over"} ${against.text}`,
         );

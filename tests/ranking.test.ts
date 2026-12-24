@@ -16,7 +16,7 @@ const base = (over: Partial<RankInput> = {}): RankInput => ({
   shipping: null,
   condition: "used",
   firstPrice: 520,
-  comparable: { median: 520, low: 480, high: 560, count: 18, label: "the estimated sale price" },
+  comparable: { typical: 520, low: 480, high: 560, count: 18, label: "the estimated sale price" },
   peerPrices: [],
   outlier: false,
   flags: [],
@@ -328,7 +328,7 @@ describe("scenarios from the old scorer", () => {
   test("a lower shipped total beats a lower item price, and the reason says shipped total", () => {
     const q = { query: "dji osmo pocket 4p", title: "DJI Osmo Pocket 4P Creator Combo" };
     const comparable = {
-      median: 850,
+      typical: 850,
       low: 800,
       high: 900,
       count: 9,

@@ -55,7 +55,8 @@ export function weightedQuantile(
 }
 
 export interface Range {
-  median: number;
+  /** The typical price: the median of real sales, or for an estimate the estimate itself. */
+  typical: number;
   low: number;
   high: number;
   /** Data points behind it. */
@@ -79,7 +80,7 @@ function rangeOf(points: readonly CompPoint[]): Range {
   }));
   const ages = points.map((p) => ({ value: p.ageDays, weight: 1 }));
   return {
-    median: Math.round(weightedQuantile(weighted, 0.5)),
+    typical: Math.round(weightedQuantile(weighted, 0.5)),
     low: Math.min(...points.map((p) => p.price)),
     high: Math.max(...points.map((p) => p.price)),
     count: points.reduce((a, p) => a + (p.n ?? 1), 0),
@@ -239,7 +240,7 @@ export function estimateFromAsking(
       ? "high"
       : "medium";
   const basis = `${s.count} eBay asking prices, ${cal.calibrated ? `calibration from ${cal.points} sales` : "uncalibrated: no sales recorded yet"}`;
-  return { value, median: value, low, high, count: s.count, ageDays: 0, confidence, basis };
+  return { value, typical: value, low, high, count: s.count, ageDays: 0, confidence, basis };
 }
 
 export interface CalibrationPair {
@@ -320,7 +321,7 @@ export function suggestOffer(input: {
 /** Far below the comparable range: a possible scam or broken unit, unless a reported low covers it. */
 export function isOutlier(
   price: number,
-  range: Pick<Range, "median" | "low" | "high">,
+  range: Pick<Range, "typical" | "low" | "high">,
   reportedLow: number | null,
 ): boolean {
   if (reportedLow !== null && price >= reportedLow) return false;

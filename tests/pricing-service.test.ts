@@ -146,7 +146,7 @@ describe("real sales", () => {
     expect(c?.range).toMatchObject({
       source: "local_sold",
       count: 5,
-      median: 520,
+      typical: 520,
       low: 500,
       high: 540,
       line: null,
@@ -191,7 +191,7 @@ describe("real sales", () => {
     expect(comparables(db, me, target, NOW)?.range).toBeNull();
     expect(comparables(db, friend, target, NOW)?.range).toMatchObject({
       source: "reported_sold",
-      median: 550,
+      typical: 550,
     });
   });
 

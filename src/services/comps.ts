@@ -426,7 +426,7 @@ export function listingPricing(
   );
   const notes = visibleModelNotes(db, userId, { modelIds: [model.id] });
   const obs = visibleObservations(db, userId, { modelIds: [model.id] });
-  const comparable = comps?.range?.median ?? comps?.estimate?.value ?? null;
+  const comparable = comps?.range?.typical ?? comps?.estimate?.value ?? null;
   return {
     comparables: comps,
     price,
@@ -464,7 +464,7 @@ export function wantPricing(
     now,
   );
   if (!comps) return null;
-  const comparable = comps.range?.median ?? comps.estimate?.value ?? null;
+  const comparable = comps.range?.typical ?? comps.estimate?.value ?? null;
   const typical = comps.asking?.summary.median ?? comparable;
   return {
     comparables: comps,

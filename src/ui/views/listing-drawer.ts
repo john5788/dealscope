@@ -86,7 +86,7 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
             "div",
             null,
             h("b", null, "Comparable range "),
-            `${money(r.low)}–${money(r.high)}, median ${money(r.median)}`,
+            `${money(r.low)}–${money(r.high)}, ${r.source === "estimated" ? "estimate" : "median"} ${money(r.typical)}`,
           ),
           h(
             "div",

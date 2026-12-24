@@ -101,7 +101,7 @@ export function scoreListings(
     const est = comps?.estimate ?? null;
     const comparable = range
       ? {
-          median: range.median,
+          typical: range.typical,
           low: range.low,
           high: range.high,
           count: range.count,
@@ -114,7 +114,7 @@ export function scoreListings(
         }
       : est
         ? {
-            median: est.value,
+            typical: est.value,
             low: est.low,
             high: est.high,
             count: est.count,

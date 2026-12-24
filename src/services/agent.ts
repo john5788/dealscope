@@ -61,7 +61,8 @@ export interface DealCandidate {
   comparable: {
     kind: "local sold" | "reported sold" | "estimated from asking prices";
     low: number;
-    median: number;
+    /** The median of real sales, or the estimate itself. */
+    typical: number;
     high: number;
     count: number;
     note: string;
@@ -280,7 +281,7 @@ export async function findDeals(
       ? {
           kind: KIND_LABEL[range.source],
           low: range.low,
-          median: range.median,
+          typical: range.typical,
           high: range.high,
           count: range.count,
           note: range.note,
@@ -289,7 +290,7 @@ export async function findDeals(
         ? {
             kind: KIND_LABEL.estimated,
             low: est.low,
-            median: est.value,
+            typical: est.value,
             high: est.high,
             count: est.count,
             note: est.basis,

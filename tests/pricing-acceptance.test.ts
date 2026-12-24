@@ -81,11 +81,11 @@ test("milestone 5: pasted sold prices change a want's range and offer, and calib
   expect(after?.comparables.range).toMatchObject({
     source: "reported_sold",
     count: 6,
-    median: 543,
+    typical: 543,
     low: 520,
     high: 560,
   });
-  expect(after?.comparables.range?.median).not.toBe(before?.comparables.range?.median);
+  expect(after?.comparables.range?.typical).not.toBe(before?.comparables.range?.typical);
   expect(after?.offer?.offer).not.toBe(before?.offer?.offer);
   expect(after?.offer?.reason).toContain("sell around $543");
 

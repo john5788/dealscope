@@ -339,7 +339,10 @@ const WATCH_BANDS: Category = {
   path: "Jewelry & Watches|Watches, Parts & Accessories|Watch Accessories|Watch Bands",
 };
 
-/** One Fenix 8 size and display, in two colours with their own part numbers. */
+/**
+ * One Fenix 8 size and display, in two colours with their own part numbers. Both colours' sellers
+ * use both title styles, and some name the listing's own colour, as in its Color field.
+ */
 function fenix8(
   size: string,
   display: "AMOLED" | "Solar",
@@ -349,17 +352,17 @@ function fenix8(
   epids: [string, string],
 ): Row {
   const colours = ["Slate Gray", "Black"];
+  const watch = `Garmin Fenix 8 ${size}mm ${display} GPS Watch`;
+  const smart = `Garmin fēnix 8 - ${size} mm, ${display}, smartwatch`;
+  const plain = `FENIX 8 ${size}MM ${display.toUpperCase()} multisport watch`;
   return {
     n,
     bare: Math.floor(n / 5),
     brand: "Garmin",
-    titles: [
-      `Garmin Fenix 8 ${size}mm ${display} GPS Watch`,
-      `Garmin fēnix 8 - ${size} mm, ${display}, smartwatch`,
-      `FENIX 8 ${size}MM ${display.toUpperCase()} multisport watch`,
-    ],
+    // Cycled with the part numbers below: colour 1, colour 2, no part number.
+    titles: [`${watch} - ${colours[0]}`, smart, plain, smart, `${watch} - ${colours[1]}`, plain],
     models: ["Fenix 8", "Garmin Fenix 8", "fēnix 8", `Fenix 8 ${size}mm`],
-    cycle: { Color: colours, "Case Size": [`${size} mm`, ""] },
+    cycle: { Color: [...colours, ""], "Case Size": [`${size} mm`, ""] },
     mpns: [mpns[0], mpns[1], null],
     epids: [epids[0], epids[1], null],
     products: {

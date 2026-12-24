@@ -9,8 +9,12 @@ December 2026, not their data, which is never committed (design §7.7):
 - **cameras** ("sony a7 iv"): the body under two ePIDs, two part number spellings and one barcode;
   the kit with its own part number; the a7 III that comes up too; batteries phrased "for Sony"
 - **watches** ("garmin fenix 8"): sizes and displays as separate products, each in two colours
-  with their own part numbers and colour-named eBay product titles; varied Model fields ("Fenix
-  8", "Garmin Fenix 8", "Fenix 8 47mm"); the Fenix 7; bands in their own category
+  with their own part numbers and colour-named eBay product titles; both colours' sellers use
+  both title styles, some naming the listing's own colour; varied Model fields ("Fenix 8",
+  "Garmin Fenix 8", "Fenix 8 47mm"); the Fenix 7; bands in their own category
+- seller mistakes, built inline in `tests/mining.test.ts`: a typo'd part number beside the
+  product's barcode, an eBay product attached to two editions, an MPN field naming two products,
+  listings eBay links only by product ID, noisy item specifics, a word one seller put in Color
 - only the first items of each product carry item details (item specifics, barcode, eBay product
   data); the rest are summaries, as in a real sample
 

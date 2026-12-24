@@ -62,7 +62,7 @@ describe("choosing a comparable range", () => {
     expect(r).toMatchObject({
       source: "reported_sold",
       count: 5,
-      median: 510,
+      typical: 510,
       low: 480,
       high: 560,
       line: null,
@@ -70,9 +70,9 @@ describe("choosing a comparable range", () => {
   });
 
   test("the estimate stands in when real sales are thin", () => {
-    const est = { median: 515, low: 490, high: 545, count: 18, ageDays: 0 };
+    const est = { typical: 515, low: 490, high: 545, count: 18, ageDays: 0 };
     const r = chooseRange(own([point(500), point(520)], est));
-    expect(r).toMatchObject({ source: "estimated", median: 515, count: 18, line: null });
+    expect(r).toMatchObject({ source: "estimated", typical: 515, count: 18, line: null });
   });
 
   test("a thin product falls back to its whole line, and says so", () => {
@@ -91,7 +91,7 @@ describe("choosing a comparable range", () => {
   });
 
   test("the product's own estimate comes before its line's sales", () => {
-    const est = { median: 515, low: 490, high: 545, count: 18, ageDays: 0 };
+    const est = { typical: 515, low: 490, high: 545, count: 18, ageDays: 0 };
     const line = {
       name: "Garmin Fenix 8",
       points: [1, 2, 3, 4, 5].map(() => point(400)),
@@ -225,7 +225,7 @@ describe("suggested offers", () => {
 });
 
 describe("outliers", () => {
-  const range = { median: 520, low: 480, high: 560 };
+  const range = { typical: 520, low: 480, high: 560 };
   test("far below the range is flagged, unless a reported low covers it", () => {
     expect(isOutlier(250, range, null)).toBe(true);
     expect(isOutlier(450, range, null)).toBe(false);

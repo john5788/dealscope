@@ -171,3 +171,118 @@ describe("small cases", () => {
     expect(aliases.some((a) => /\b(48|11|1000)\b/.test(a))).toBe(false);
   });
 });
+
+// What live lookups turned up (December 2026): sellers' typos, eBay products attached to the wrong
+// edition, listings eBay links only by product ID, and item specifics too noisy to compare.
+describe("messy seller data", () => {
+  const item = (title: string, extra: Partial<SampleItem> = {}): SampleItem => ({
+    title,
+    price: 100,
+    condition: "used",
+    categoryId: "1",
+    categoryPath: "Things",
+    mpn: null,
+    ...extra,
+    aspects: { Brand: "Acme", ...(extra.aspects ?? {}) },
+  });
+  /** A listing the sample fetched no details for: title and ePID only. */
+  const bare = (title: string, epid: string): SampleItem => ({ ...item(title), aspects: {}, epid });
+  const times = (n: number, make: (k: number) => SampleItem) =>
+    Array.from({ length: n }, (_, k) => make(k));
+  /** The Zap 8 51mm Sapphire in red: noisy item specifics, one seller's "Carbon Sapphire" colour. */
+  const red = times(6, (k) =>
+    item(k % 2 ? "Acme Zap 8 51mm Sapphire Red" : "Acme Zap 8 51mm Sapphire", {
+      mpn: "ZP-5100",
+      gtins: ["012345678905"],
+      aspects: { Color: k === 0 ? "Carbon Sapphire" : "Red", Sensors: `GPS ${k}`, "FCC ID": "X1" },
+    }),
+  );
+  /** The same watch in blue, with its own part number and different noise. */
+  const blue = times(3, (k) =>
+    item(k ? "Acme Zap 8 51mm Sapphire Blue" : "Acme Zap 8 51mm Sapphire smartwatch", {
+      mpn: "ZP-5110",
+      aspects: { Color: "Blue", "Display Size": "1.4 in" },
+    }),
+  );
+
+  test("colours merge despite noisy item specifics; a word one seller put in Color stays", () => {
+    const r = mineSample([...red, ...blue]);
+    expect(r.products.map((p) => p.codes)).toEqual([["G12345678905", "ZP5100", "ZP5110"]]);
+    expect(r.products[0]?.displayName).toContain("Sapphire");
+    expect(r.products[0]?.displayName).not.toContain("Red");
+  });
+
+  test("a word some of one's titles use and none of the other's keeps them apart", () => {
+    // Sellers call the Solar a Sapphire too, but only it is ever called Solar.
+    const solar = times(5, (k) =>
+      item(k < 2 ? "Acme Zap 8 51mm Solar" : "Acme Zap 8 51mm Sapphire", { mpn: "ZP-5200" }),
+    );
+    const r = mineSample([...red, ...solar]);
+    expect(r.products.map((p) => p.codes.filter((c) => !c.startsWith("G"))).sort()).toEqual([
+      ["ZP5100"],
+      ["ZP5200"],
+    ]);
+  });
+
+  test("a part number only one listing gives, beside the product's barcode, is a typo", () => {
+    const typo = item("Acme Zap 8 43mm 47mm 51mm Sapphire", {
+      mpn: "ZP-4100",
+      gtins: ["012345678905"],
+    });
+    const r = mineSample([...red, typo]);
+    expect(r.products.map((p) => p.codes)).toEqual([["G12345678905", "ZP5100"]]);
+    expect(r.products[0]?.support).toBe(7);
+  });
+
+  test("listings eBay links only by product ID join the part number their titles give", () => {
+    const linked = [
+      bare("Acme Zap 8 51mm Sapphire ZP-5100", "77"),
+      bare("acme zap 8 51mm sapphire watch", "77"),
+      bare("Acme Zap 8 Sapphire 51mm", "77"),
+    ];
+    const r = mineSample([...red, ...linked]);
+    expect(r.products).toHaveLength(1);
+    expect(r.products[0]?.support).toBe(9);
+  });
+
+  const pro = times(3, () => item("Acme Zap 8 Pro 47mm", { mpn: "ZP-6000", epid: "5" }));
+  const plain = times(3, () => item("Acme Zap 8 47mm", { mpn: "ZP-7000", epid: "6" }));
+
+  test("a listing that gives two editions' part numbers links nothing", () => {
+    const both = item("Acme Zap 8 47mm", { mpn: "ZP-6000, ZP-7000" });
+    const r = mineSample([...pro, ...plain, both]);
+    expect(r.products.map((p) => p.codes).sort()).toEqual([["ZP6000"], ["ZP7000"]]);
+  });
+
+  test("an eBay product or barcode attached to two editions links nothing", () => {
+    const mixed = [
+      ...pro.map((x) => ({ ...x, epid: "9", gtins: ["098765432109"] })),
+      ...plain.map((x) => ({ ...x, epid: "9", gtins: ["098765432109"] })),
+    ];
+    const r = mineSample(mixed);
+    expect(r.products.map((p) => p.codes.filter((c) => !c.startsWith("G"))).sort()).toEqual([
+      ["ZP6000"],
+      ["ZP7000"],
+    ]);
+  });
+
+  test("a Model field written as a part number is the part number", () => {
+    const r = mineSample(
+      times(3, () =>
+        item("Acme Zap 8 43mm ZP-5300", { mpn: "ZP-5300", aspects: { Model: "ZP-5300" } }),
+      ),
+    );
+    expect(r.products.map((p) => p.codes)).toEqual([["ZP5300"]]);
+  });
+
+  test("a line is named the way most of the sample writes its brand", () => {
+    const lower = times(3, () =>
+      item("acme zap 8 47mm", { mpn: "ZP-7000", aspects: { Brand: "acme", Model: "Zap 8" } }),
+    );
+    const usual = times(4, () =>
+      item("Acme Zap 8 Pro 47mm", { mpn: "ZP-6000", aspects: { Model: "Zap 8" } }),
+    );
+    const r = mineSample([...lower, ...usual]);
+    expect(r.products.map((p) => p.line?.name)).toEqual(["Acme Zap 8", "Acme Zap 8"]);
+  });
+});
