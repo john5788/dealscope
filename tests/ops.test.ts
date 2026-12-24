@@ -3,6 +3,7 @@
 // compact lists, and a search from creation to ranked results.
 import { describe, expect, test } from "bun:test";
 import { activityFor } from "../src/services/activity.ts";
+import { addProductByHand } from "../src/services/catalog.ts";
 import { SourceError } from "../src/sources/types.ts";
 import { item, page } from "./helpers/fake-source.ts";
 import { opsWorld, refusal } from "./helpers/ops.ts";
@@ -276,5 +277,34 @@ describe("a search, end to end through the operations", () => {
       w.owner,
     );
     expect(settings.rankingWeights).toMatchObject({ thumbsUp: 30, version: 4 });
+  });
+});
+
+describe("comparables without enough data", () => {
+  test("the note says what there is and what it takes, line fallback included", async () => {
+    const w = opsWorld();
+    const p = addProductByHand(
+      w.db,
+      { brand: "Acme", name: "Zap 8 51mm", line: "Zap 8" },
+      new Date().toISOString(),
+    );
+    const r = await w.call<{ comparables: { range: unknown } | null; note: string | null }>(
+      "get_comparables",
+      w.owner,
+      { modelId: p.modelId },
+    );
+    expect(r.comparables?.range).toBeNull();
+    expect(r.note).toContain("Not enough data for a price range yet: 0 eBay asking prices");
+    expect(r.note).toContain("Acme Zap 8 line's real sales stand in");
+  });
+});
+
+describe("ids", () => {
+  test("a deleted row's id is never handed out again, so old activity stays unambiguous", async () => {
+    const w = opsWorld();
+    const first = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
+    await w.call("delete_search", w.owner, { searchId: first.id });
+    const next = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
+    expect(next.id).toBeGreaterThan(first.id);
   });
 });

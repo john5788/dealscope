@@ -3,6 +3,7 @@
 // asking prices are fetched when the 6-hour summary is missing and eBay is set up.
 import { getAsking } from "../db/repo/comps.ts";
 import { getWant } from "../db/repo/wants.ts";
+import { MIN_POINTS } from "../domain/estimate.ts";
 import {
   type Comparables,
   type CompCondition,
@@ -27,6 +28,22 @@ export interface ComparablesView {
   /** Whether live eBay asking prices were fetched for this answer. */
   refreshedAsking: boolean;
   note: string | null;
+}
+
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/**
+ * Why there's no range yet (design §8.1): what there is, and what it takes. The line fallback uses
+ * real sales only, never the other products' asking prices.
+ */
+function noRangeNote(c: Comparables | null): string | null {
+  if (!c || c.range) return null;
+  const asks = c.asking?.summary.count ?? 0;
+  const sales = c.sales.local + c.sales.reported;
+  const line = c.line
+    ? ` The ${c.line.name} line's real sales stand in when a product has too few, and there aren't ${MIN_POINTS} of those either.`
+    : "";
+  return `Not enough data for a price range yet: ${plural(asks, "eBay asking price")} and ${plural(sales, "sale")} of this product, where ${MIN_POINTS} of one kind are needed.${line} Reporting sales adds them.`;
 }
 
 export async function comparablesFor(
@@ -90,7 +107,7 @@ export async function comparablesFor(
       comparables: p?.comparables ?? null,
       offer: p?.offer ?? null,
       refreshedAsking: refreshed,
-      note: null,
+      note: noRangeNote(p?.comparables ?? null),
     };
   }
   const c = comparables(db, userId, tg, now());
@@ -99,6 +116,9 @@ export async function comparablesFor(
     comparables: c,
     offer: null,
     refreshedAsking: refreshed,
-    note: ebay ? null : "eBay isn't set up, so there are no live asking prices.",
+    note:
+      [ebay ? null : "eBay isn't set up, so there are no live asking prices.", noRangeNote(c)]
+        .filter(Boolean)
+        .join(" ") || null,
   };
 }

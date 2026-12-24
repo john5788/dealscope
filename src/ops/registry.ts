@@ -2,7 +2,7 @@
 // The operation registry (design §9): every user-facing capability, declared once. The REST
 // adapter (api/) and the MCP adapter (mcp/) are both built from this list.
 import { z } from "zod";
-import { activityFor, markActivityUndone, undoable } from "../services/activity.ts";
+import { activityFor, blockedByLater, markActivityUndone, undoable } from "../services/activity.ts";
 import { ServiceError } from "../services/errors.ts";
 import { ACCOUNT_OPS } from "./account.ts";
 import { ADMIN_OPS } from "./admin.ts";
@@ -25,7 +25,8 @@ const ActivityOut = z.object({
   after: z.unknown(),
   undoneAt: z.string().nullable(),
   createdAt: z.string(),
-  /** Whether undo can take it back (some writes, like deleting a search, can't be). */
+  /** Whether undo can take it back now (some writes, like deleting a search, can't be; a change
+   * a later one touched waits until that's undone). */
   undoable: z.boolean(),
 });
 
@@ -44,8 +45,11 @@ export const listActivityOp = op({
   mcp: { tool: "activity", action: "list" },
   permission: "member",
   writes: false,
-  handler: (ctx, i) =>
-    page(
+  handler: (ctx, i) => {
+    // As undo would refuse it: a later change to the same thing (deleting the want it created)
+    // has to be undone first.
+    const blocked = blockedByLater(ctx.env.db, ctx.caller.userId);
+    return page(
       activityFor(ctx.env.db, ctx.caller.userId, {
         ...(i.actor ? { actor: i.actor } : {}),
         ...(i.op ? { op: i.op } : {}),
@@ -58,10 +62,11 @@ export const listActivityOp = op({
         after: a.after,
         undoneAt: a.undoneAt,
         createdAt: a.createdAt,
-        undoable: !a.undoneAt && typeof byName.get(a.op)?.undo === "function",
+        undoable: !a.undoneAt && typeof byName.get(a.op)?.undo === "function" && !blocked.has(a.id),
       })),
       i,
-    ),
+    );
+  },
 });
 
 export const undoOp = op({

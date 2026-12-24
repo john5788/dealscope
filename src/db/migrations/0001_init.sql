@@ -7,7 +7,7 @@
 -- People -----------------------------------------------------------------------------------------
 
 CREATE TABLE users (
-  id            INTEGER PRIMARY KEY,
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
   username      TEXT    NOT NULL UNIQUE,
   display_name  TEXT    NOT NULL,
   password_hash TEXT,                                   -- NULL until sign-in is set up
@@ -21,7 +21,7 @@ CREATE TABLE users (
 CREATE UNIQUE INDEX users_one_owner ON users (role) WHERE role = 'owner';
 
 CREATE TABLE invites (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
   token_hash TEXT    NOT NULL UNIQUE,
   role       TEXT    NOT NULL CHECK (role IN ('member')),
   created_by INTEGER NOT NULL REFERENCES users (id),
@@ -32,7 +32,7 @@ CREATE TABLE invites (
 ) STRICT;
 
 CREATE TABLE sessions (
-  id           INTEGER PRIMARY KEY,
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   token_hash   TEXT    NOT NULL UNIQUE,
   created_at   TEXT    NOT NULL,
@@ -42,7 +42,7 @@ CREATE TABLE sessions (
 CREATE INDEX sessions_user ON sessions (user_id);
 
 CREATE TABLE api_tokens (
-  id           INTEGER PRIMARY KEY,
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   name         TEXT    NOT NULL,
   token_hash   TEXT    NOT NULL UNIQUE,
@@ -54,7 +54,7 @@ CREATE INDEX api_tokens_user ON api_tokens (user_id);
 
 -- Password-reset links the owner issues (design §4.5): one use, short-lived.
 CREATE TABLE password_resets (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
   token_hash TEXT    NOT NULL UNIQUE,
   user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   created_by INTEGER NOT NULL REFERENCES users (id),
@@ -90,7 +90,7 @@ CREATE TABLE oauth_codes (
 ) STRICT;
 
 CREATE TABLE oauth_grants (
-  id                 INTEGER PRIMARY KEY,
+  id                 INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id            INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   client_id          TEXT    NOT NULL REFERENCES oauth_clients (id) ON DELETE CASCADE,
   scope              TEXT    NOT NULL,
@@ -158,7 +158,7 @@ CREATE TABLE source_reference (
 -- Listings (shared facts) ------------------------------------------------------------------------
 
 CREATE TABLE listings (
-  id                INTEGER PRIMARY KEY,
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
   source            TEXT    NOT NULL,
   source_listing_id TEXT    NOT NULL,
   url               TEXT    NOT NULL,
@@ -188,7 +188,7 @@ CREATE TABLE listing_details (
 -- Wants and searches (personal) ------------------------------------------------------------------
 
 CREATE TABLE wants (
-  id               INTEGER PRIMARY KEY,
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   name             TEXT    NOT NULL,
   -- A whole product line ("any Fenix 8"), by key; the want's specific products are in want_products.
@@ -216,7 +216,7 @@ CREATE INDEX want_products_model ON want_products (model_id);
 CREATE INDEX wants_user ON wants (user_id);
 
 CREATE TABLE searches (
-  id               INTEGER PRIMARY KEY,
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   kind             TEXT    NOT NULL CHECK (kind IN ('saved', 'scratch', 'want')),
   want_id          INTEGER REFERENCES wants (id) ON DELETE CASCADE,
@@ -234,7 +234,7 @@ CREATE INDEX searches_user ON searches (user_id);
 CREATE INDEX searches_want ON searches (want_id);
 
 CREATE TABLE runs (
-  id                  INTEGER PRIMARY KEY,
+  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
   search_id           INTEGER NOT NULL REFERENCES searches (id) ON DELETE CASCADE,
   seq                 INTEGER NOT NULL,
   trigger             TEXT    NOT NULL CHECK (trigger IN ('schedule', 'ui', 'agent')),
@@ -258,7 +258,7 @@ CREATE TABLE observations (
 CREATE INDEX observations_listing ON observations (listing_id, run_id);
 
 CREATE TABLE availability_checks (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
   listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
   checked_at TEXT    NOT NULL,
   result     TEXT    NOT NULL CHECK (result IN ('live', 'gone', 'unknown')),
@@ -275,7 +275,7 @@ CREATE INDEX availability_checks_listing ON availability_checks (listing_id, id)
 -- Specific products (design §7.2): one item you could buy new by its part number. Grouped into
 -- lines ("Milwaukee M18", "Garmin Fenix 8") for browsing and line wants.
 CREATE TABLE catalog_models (
-  id            INTEGER PRIMARY KEY,
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
   canonical_key TEXT    NOT NULL UNIQUE,
   brand         TEXT    NOT NULL,
   line_key      TEXT,
@@ -309,7 +309,7 @@ CREATE TABLE catalog_state (
 INSERT INTO catalog_state (id, version, updated_at) VALUES (1, 1, '1970-01-01T00:00:00.000Z');
 
 CREATE TABLE catalog_samples (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
   query      TEXT    NOT NULL,
   fetched_at TEXT    NOT NULL,
   items      INTEGER NOT NULL,
@@ -332,7 +332,7 @@ CREATE TABLE classifications (
 CREATE INDEX classifications_model ON classifications (model_id);
 
 CREATE TABLE claims (
-  id           INTEGER PRIMARY KEY,
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
   listing_id   INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
   attr         TEXT    NOT NULL,
   value        TEXT    NOT NULL,
@@ -348,7 +348,7 @@ CREATE TABLE claims (
 CREATE INDEX claims_listing ON claims (listing_id, attr);
 
 CREATE TABLE condition_signals (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
   listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
   signal     TEXT    NOT NULL CHECK (signal IN
                ('for_parts', 'damaged', 'bad_condition', 'shutter_count', 'battery', 'bundle', 'scam')),
@@ -363,7 +363,7 @@ CREATE INDEX condition_signals_listing ON condition_signals (listing_id);
 -- Market knowledge (design §7.9); shared unless marked private -----------------------------------
 
 CREATE TABLE market_observations (
-  id               INTEGER PRIMARY KEY,
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
   reported_by      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   kind             TEXT    NOT NULL CHECK (kind IN ('sold', 'offer_accepted', 'retail', 'asking_elsewhere',
                      'trade_in', 'bound', 'velocity', 'supply', 'event', 'regional')),
@@ -388,7 +388,7 @@ CREATE TABLE market_observations (
 CREATE INDEX market_observations_model ON market_observations (model_id);
 
 CREATE TABLE model_notes (
-  id              INTEGER PRIMARY KEY,
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,
   reported_by     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   model_id        INTEGER NOT NULL REFERENCES catalog_models (id),
   scope           TEXT,
@@ -405,7 +405,7 @@ CREATE TABLE model_notes (
 CREATE INDEX model_notes_model ON model_notes (model_id);
 
 CREATE TABLE purchases (
-  id               INTEGER PRIMARY KEY,
+  id               INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   listing_id       INTEGER REFERENCES listings (id) ON DELETE SET NULL,
   model_id         INTEGER REFERENCES catalog_models (id),
@@ -471,7 +471,7 @@ CREATE TABLE listing_marks (
 ) STRICT;
 
 CREATE TABLE notes (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
   author     TEXT    NOT NULL CHECK (author IN ('user', 'agent')),
@@ -489,7 +489,7 @@ CREATE TABLE preferences (
 ) STRICT;
 
 CREATE TABLE preference_suggestions (
-  id          INTEGER PRIMARY KEY,
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   body        TEXT    NOT NULL,
   rationale   TEXT,
@@ -503,7 +503,7 @@ CREATE TABLE preference_suggestions (
 CREATE INDEX preference_suggestions_user ON preference_suggestions (user_id);
 
 CREATE TABLE comparisons (
-  id         INTEGER PRIMARY KEY,
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   name       TEXT    NOT NULL,
   created_at TEXT    NOT NULL
@@ -545,7 +545,7 @@ CREATE TABLE agent_state (
 ) STRICT;
 
 CREATE TABLE activity (
-  id          INTEGER PRIMARY KEY,
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id     INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
   actor       TEXT    NOT NULL CHECK (actor IN ('user', 'agent')),
   via         TEXT,

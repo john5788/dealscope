@@ -524,6 +524,9 @@ describe("owner tools", () => {
         .map((m) => m.key)
         .sort(),
     ).toEqual([HO, XC, TWO, KIT].sort());
+    // Words in any order, one cut short as it's typed.
+    expect(searchCatalog(db, "pk outp").map((m) => m.key)).toEqual([TWO]);
+    expect(searchCatalog(db, "outp pk").map((m) => m.key)).toEqual([TWO]);
     // No text: every product that isn't rejected, by line, then name.
     const all = searchCatalog(db).map((m) => m.displayName);
     expect(all).toEqual([...all].sort((a, b) => a.localeCompare(b)));

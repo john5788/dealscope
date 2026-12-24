@@ -66,7 +66,7 @@ export interface MiningOptions {
 
 const DEFAULTS: MiningOptions = { minSupport: 3 };
 /** A code on one listing, in a group whose main code is on this many times as many, is a typo. */
-const TYPO_RATIO = 5;
+const TYPO_RATIO = 3;
 
 /** Category leaves that hold accessories and parts rather than products. */
 const ACCESSORY_LEAF = /accessor|parts|band|strap|case|cover|charger|cable|protector/i;
@@ -110,6 +110,8 @@ const LISTING_WORDS = new Set([
 ]);
 /** A phrase in this share of a product's titles is one of its names… */
 const NAME_SHARE = 0.4;
+/** …and in at least this many of them: two sellers' wording isn't a name. */
+const NAME_TITLES = 3;
 /** …unless it's in more than this share of the other products' titles. */
 const SIBLING_SHARE = 0.1;
 const MAX_ALIASES = 3;
@@ -302,7 +304,7 @@ export function mineSample(
     }
   });
 
-  // A code only one listing in its group carries, while the group's main code has five times as
+  // A code only one listing in its group carries, while the group's main code has three times as
   // many, is a seller's typo: a 47mm part number typed on a 51mm watch that has the 51mm's barcode.
   const perGroup = new Map<number, Map<string, number>>();
   items.forEach((x, i) => {
@@ -313,7 +315,7 @@ export function mineSample(
   const typos = new Set<string>();
   for (const counts of perGroup.values()) {
     const most = Math.max(0, ...counts.values());
-    for (const [c, n] of counts) if (n < 2 && n * TYPO_RATIO < most) typos.add(c);
+    for (const [c, n] of counts) if (n < 2 && n * TYPO_RATIO <= most) typos.add(c);
   }
 
   // --- 3. Listings without codes join a group whose part number their title has.
@@ -439,16 +441,18 @@ export function mineSample(
       .sort((a, b) => b.key.length - a.key.length);
     if (fits[0]) lines.set(c, fits[0]);
   }
+  const filler = fillerWords(kept);
   const products: MinedProduct[] = [];
   for (const c of kept) {
     const brand = brandOf(c);
     const line = lines.get(c) ?? null;
-    const displayName = nameOf(c, colourWords, brandShown(brand));
+    const displayName = nameOf(c, colourWords, filler, brandShown(brand));
     const others = kept.filter((o) => o !== c).flatMap((o) => o.items.map((x) => x.tokens));
     const aliases = distinctive(
       c.items.map((x) => x.tokens),
       others,
       colourWords,
+      filler,
       brand,
       line,
     );
@@ -589,6 +593,31 @@ function covers(a: Cluster, b: Cluster, colourWords: ReadonlySet<string>): boole
   return true;
 }
 
+/** A word in between these shares of a product's titles is neither its own nor absent from it… */
+const SPREAD_LOW = 0.15;
+const SPREAD_HIGH = 0.6;
+
+/**
+ * Words sellers sprinkle over every product ("gps", "smartwatch", "watch"): in between, neither in
+ * nearly all of a product's titles nor in almost none, for half the products with 3 or more titles
+ * (two at least). Words that tell products apart ("pro", "solar", "high output") are all or
+ * nothing. Seller names made of filler aren't names: one seller's "Multisport GPS Smartwatch".
+ */
+function fillerWords(clusters: readonly Cluster[]): Set<string> {
+  const big = clusters.filter((c) => c.rows.length >= 3);
+  const words = new Set(big.flatMap((c) => c.rows.flatMap((r) => [...r])));
+  const out = new Set<string>();
+  for (const w of words) {
+    if (/\d/.test(w)) continue;
+    const between = big.filter((c) => {
+      const share = c.rows.filter((r) => r.has(w)).length / c.rows.length;
+      return share > SPREAD_LOW && share < SPREAD_HIGH;
+    }).length;
+    if (between >= 2 && between * 2 >= big.length) out.add(w);
+  }
+  return out;
+}
+
 /** A model number, and the short generation numbers that may follow it ("a7 4", "fenix 8"). */
 const SHORT_NUMBER = /^\d{1,2}[a-z]?$/;
 
@@ -644,23 +673,34 @@ function lineCut(tokens: readonly string[]): number {
 }
 
 /** eBay's product title when there is one, else the most common listing title; tidied. */
-function nameOf(c: Cluster, colourWords: ReadonlySet<string>, brandShown: string): string {
+function nameOf(
+  c: Cluster,
+  colourWords: ReadonlySet<string>,
+  filler: ReadonlySet<string>,
+  brandShown: string,
+): string {
   // Not a title that names another product's part number: a seller's mislabelled listing.
   const titles = c.items.map((x) => x.it.title);
   const own = titles.filter((t) => codesIn(t).every((code) => c.codes.includes(code)));
-  const source = mostCommon(c.productTitles) ?? mostCommon(own.length ? own : titles) ?? "";
+  const catalogued = mostCommon(c.productTitles);
+  const source = catalogued ?? mostCommon(own.length ? own : titles) ?? "";
+  // A seller's title carries their filler ("Multisport GPS Watch"); eBay's product title doesn't.
+  const drop = catalogued ? colourWords : new Set([...colourWords, ...filler]);
   const kept = source
     .replace(/\s+/g, " ")
     .split(" ")
     .filter((w) => {
       const t = titleTokens(w);
       if (t.length === 0) return /[a-z0-9]/i.test(w);
-      return !t.every((x) => LISTING_WORDS.has(x) || colourWords.has(x));
+      return !t.every((x) => LISTING_WORDS.has(x) || drop.has(x));
     });
   let name = kept
     .join(" ")
     .replace(/[\s\-–,/|!]+$/g, "")
     .replace(/\(\s*\)/g, "")
+    // A bracket whose other half went with a dropped word: "(Adventure Watch)" → "Adventure".
+    .replace(/\(([^()]*)$/, "$1")
+    .replace(/^([^()]*)\)/, "$1")
     .replace(/\s{2,}/g, " ")
     .trim();
   // The brand once, first: "Milwaukee 2 Pack Milwaukee M18 …" reads as "Milwaukee 2 Pack M18 …".
@@ -683,6 +723,7 @@ function distinctive(
   own: readonly string[][],
   others: readonly string[][],
   colourWords: ReadonlySet<string>,
+  filler: ReadonlySet<string>,
   brand: string,
   line: MinedProduct["line"],
 ): string[] {
@@ -702,6 +743,7 @@ function distinctive(
         if (words.every((w) => LISTING_WORDS.has(w) || colourWords.has(w) || skip.has(w))) continue;
         // Part numbers are matched as codes, not as phrases.
         if (words.some((w) => /^\d{2,}$/.test(w))) continue;
+        if (words.some((w) => filler.has(w))) continue;
         seen.add(words.join(" "));
       }
     }
@@ -718,7 +760,9 @@ function distinctive(
   };
   const picked: string[] = [];
   const ranked = [...counts.entries()]
-    .filter(([p, n]) => n / own.length >= NAME_SHARE && isUsableAlias(p.split(" ")))
+    .filter(
+      ([p, n]) => n >= NAME_TITLES && n / own.length >= NAME_SHARE && isUsableAlias(p.split(" ")),
+    )
     .filter(([p]) => shareInOthers(p) <= SIBLING_SHARE)
     .sort(
       (a, b) =>

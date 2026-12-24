@@ -102,21 +102,23 @@ export function searchCatalog(db: Database, text?: string): ModelRow[] {
         (a.line?.name ?? "~").localeCompare(b.line?.name ?? "~") ||
         a.displayName.localeCompare(b.displayName),
     );
-  const q = titleTokens(text).join(" ");
-  if (!q) return [];
+  const words = titleTokens(text);
+  if (words.length === 0) return [];
   const byCode = new Set(
     normalizeMpns(text)
       .map((c) => modelByCode(db, c))
       .filter((id): id is number => id !== null)
       .map((id) => resolveModelId(db, id)),
   );
-  return live.filter(
-    (m) =>
-      byCode.has(m.id) ||
-      titleTokens(m.displayName).join(" ").includes(q) ||
-      (m.line !== null && titleTokens(m.line.name).join(" ").includes(q)) ||
-      aliasesOf(db, m.id).some((a) => a.includes(q)),
-  );
+  // Every word somewhere in its name, line or seller names, in any order: "fenix 8 amoled 51mm"
+  // finds "Fenix 8 51mm AMOLED". A word may be cut short as it's typed ("fen").
+  return live.filter((m) => {
+    if (byCode.has(m.id)) return true;
+    const text = [m.displayName, m.line?.name ?? "", ...aliasesOf(db, m.id)]
+      .flatMap((t) => titleTokens(t))
+      .join(" ");
+    return words.every((w) => text.includes(w));
+  });
 }
 
 /** Recent provisional models, newest first, with a few example listing titles. */

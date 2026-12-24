@@ -59,6 +59,11 @@ describe("undo", () => {
     const blocked = await refusal(undo(first));
     expect(blocked?.status).toBe(409);
     expect(blocked?.message).toContain("undo that first");
+    // The log says so before you try: only the later one can be undone now.
+    expect((await activity()).map((a) => [a.id, a.undoable])).toEqual([
+      [second, true],
+      [first, false],
+    ]);
 
     await undo(second);
     expect(mark()).toEqual({ verdict: "saved", target: null });

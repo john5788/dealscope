@@ -53,6 +53,21 @@ export function undoable(db: Database, userId: number, id: number): ActivityRow 
   return row;
 }
 
+/**
+ * The rows a later change to the same thing blocks from undo, as undoable() would refuse them:
+ * one pass over the whole log, newest first.
+ */
+export function blockedByLater(db: Database, userId: number): Set<number> {
+  const blocked = new Set<number>();
+  const touched = new Set<string>();
+  for (const a of listActivity(db, userId, {})) {
+    if (!a.target) continue;
+    if (touched.has(a.target)) blocked.add(a.id);
+    if (!a.undoneAt && a.op !== "undo") touched.add(a.target);
+  }
+  return blocked;
+}
+
 export function markActivityUndone(db: Database, userId: number, id: number, at: string): void {
   if (!markUndone(db, userId, id, at))
     throw new ServiceError("That was already undone.", "conflict");

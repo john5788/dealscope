@@ -275,6 +275,20 @@ describe("messy seller data", () => {
     expect(r.products.map((p) => p.codes)).toEqual([["ZP5300"]]);
   });
 
+  test("words sellers sprinkle over every product are no product's name", () => {
+    // "GPS Smartwatch" turns up in some titles of every product; "Pro" and "Solar" all or nothing.
+    const watch = (k: number, edition: string, mpn: string) =>
+      item(`Acme Zap 8 ${edition}47mm${k % 2 ? " GPS Smartwatch" : ""}`, { mpn });
+    const r = mineSample([
+      ...times(4, (k) => watch(k, "Pro ", "ZP-6000")),
+      ...times(4, (k) => watch(k, "", "ZP-7000")),
+      ...times(4, (k) => watch(k + 1, "Solar ", "ZP-8000")),
+    ]);
+    const names = r.products.flatMap((p) => p.aliases);
+    expect(names.some((a) => /gps|smartwatch/.test(a))).toBe(false);
+    for (const p of r.products) expect(p.displayName).not.toMatch(/GPS|Smartwatch/);
+  });
+
   test("a line is named the way most of the sample writes its brand", () => {
     const lower = times(3, () =>
       item("acme zap 8 47mm", { mpn: "ZP-7000", aspects: { Brand: "acme", Model: "Zap 8" } }),
