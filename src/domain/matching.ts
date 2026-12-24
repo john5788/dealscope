@@ -121,6 +121,17 @@ export function scopeModels(want: WantSpec, models: readonly CatalogModel[]): Se
   return out;
 }
 
+/**
+ * The lines a want covers: its line, and its products' lines. A listing whose product isn't known
+ * is only worth a look when its title names one of these.
+ */
+export function scopeLines(want: WantSpec, models: readonly CatalogModel[]): Set<string> {
+  const out = new Set<string>(want.line ? [want.line] : []);
+  const ids = new Set(want.productIds);
+  for (const m of models) if (ids.has(m.id) && m.line) out.add(m.line.key);
+  return out;
+}
+
 function textFilterPasses(filter: string, title: string, everyWord: boolean): boolean {
   let q: ReturnType<typeof parseQuery>;
   try {
@@ -146,6 +157,7 @@ export function matchLevel(
   want: WantSpec,
   view: ListingView,
   scope: ReadonlySet<number>,
+  lines: ReadonlySet<string>,
 ): { level: MatchLevel; reasons: string[] } {
   if (isTemporary(want)) {
     return want.textFilter && textFilterPasses(want.textFilter, view.title, true)
@@ -160,6 +172,15 @@ export function matchLevel(
   const wanted = view.candidates.filter((id) => scope.has(id));
   if (view.modelId === null && view.candidates.length > 0 && wanted.length === 0)
     return { level: "mismatch", reasons: ["a different product"] };
+  // Nothing known about the product: a search's stray results (another line, or nothing the
+  // catalog knows) aren't worth a look. Only a title naming one of the want's lines is.
+  const unknown =
+    view.modelId === null && view.candidates.length === 0 && !view.disputed.includes("model");
+  if (unknown && !(view.line && lines.has(view.line)))
+    return {
+      level: "mismatch",
+      reasons: [view.line ? "another product line" : "doesn't name the product or its line"],
+    };
   if (want.textFilter && !textFilterPasses(want.textFilter, view.title, false))
     return { level: "mismatch", reasons: ["the text filter excludes it"] };
 

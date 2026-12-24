@@ -173,7 +173,7 @@ function base(
   return {
     latestRun: null,
     runId: undefined,
-    rows: wantResults(db, userId, wantId, now, weights).map((w) => ({
+    rows: wantResults(db, userId, wantId, now, weights, { includeGone: true }).map((w) => ({
       listingId: w.listingId,
       new: false,
       missing: false,

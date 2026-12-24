@@ -156,7 +156,13 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
     h(
       "p",
       { class: "muted small" },
-      `Calibration factor ${c.calibration.factor.toFixed(2)}${c.calibration.calibrated ? ` from ${c.calibration.points} sales` : " (default)"}.`,
+      `Calibration factor ${c.calibration.factor.toFixed(2)}${
+        c.calibration.calibrated
+          ? ` from ${c.calibration.points} sales`
+          : c.calibration.points > 0
+            ? ` (default until there are more sales: ${c.calibration.points} so far)`
+            : " (default)"
+      }.`,
     ),
     refresh,
   );

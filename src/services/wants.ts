@@ -33,6 +33,7 @@ import {
   isTemporary,
   type MatchLevel,
   matchLevel,
+  scopeLines,
   scopeModels,
   type WantSpec,
 } from "../domain/matching.ts";
@@ -380,11 +381,12 @@ export function wantMatches(db: Database, userId: number, wantId: number): WantM
   const catalog = loadCatalog(db);
   const spec = liveSpec(db, want);
   const scope = scopeModels(spec, catalog.models);
+  const lines = scopeLines(spec, catalog.models);
   const views = viewsFor(db, userId, poolFor(db, want, spec, scope), catalog);
   const order: Record<MatchLevel, number> = { match: 0, likely: 1, mismatch: 2 };
   const out: WantMatch[] = [];
   for (const v of views.values()) {
-    const r = matchLevel(spec, v, scope);
+    const r = matchLevel(spec, v, scope, lines);
     out.push({ listingId: v.listingId, ...r });
   }
   // Mismatches are kept for transparency, but only those the want's own searches found: a
@@ -422,15 +424,23 @@ export function wantMatchCounts(
   return out;
 }
 
-/** The want's matches, ranked in its own view (design §11: want level counts here), matches first. */
+/**
+ * The want's matches, ranked in its own view (design §11: want level counts here), matches first.
+ * Gone listings are left out, as in the counts, unless includeGone (get_results filters them itself).
+ */
 export function wantResults(
   db: Database,
   userId: number,
   wantId: number,
   now: string,
   weights?: RankingWeights,
+  opts: { includeGone?: boolean } = {},
 ): WantResult[] {
-  const matches = wantMatches(db, userId, wantId);
+  const matches = wantMatches(db, userId, wantId).filter(
+    (m) =>
+      opts.includeGone ||
+      !isGone(listingChecks(db, m.listingId), listingObservations(db, m.listingId)),
+  );
   const levels = new Map(matches.map((m) => [m.listingId, { level: m.level, reasons: m.reasons }]));
   const scores = scoreListings(
     db,
@@ -484,12 +494,13 @@ export function noteWantMatches(
   for (const want of wants) {
     const spec = liveSpec(db, want);
     const scope = scopeModels(spec, catalog.models);
+    const lines = scopeLines(spec, catalog.models);
     let pool = poolFor(db, want, spec, scope);
     if (only) pool = pool.filter((id) => only.has(id));
     if (pool.length === 0) continue;
     const views = viewsFor(db, want.userId, pool, catalog);
     for (const v of views.values()) {
-      const { level } = matchLevel(spec, v, scope);
+      const { level } = matchLevel(spec, v, scope, lines);
       if (level === "mismatch" || wantMatchNoted(db, want.userId, want.id, v.listingId)) continue;
       // Over the max: not a match yet. Once a run sees it under, it's noted then.
       if (overMax(db, want, v.listingId, opts.prices?.get(v.listingId))) continue;
@@ -542,7 +553,12 @@ export function wantLevelsForListing(
   for (const want of listWants(db, userId)) {
     if (want.status !== "active") continue;
     const spec = liveSpec(db, want);
-    const r = matchLevel(spec, view, scopeModels(spec, catalog.models));
+    const r = matchLevel(
+      spec,
+      view,
+      scopeModels(spec, catalog.models),
+      scopeLines(spec, catalog.models),
+    );
     if (r.level !== "mismatch" && !overMax(db, want, listingId))
       out.push({ wantId: want.id, name: want.name, level: r.level, reasons: r.reasons });
   }

@@ -240,6 +240,16 @@ describe("calibration", () => {
     expect(comparables(db, me, target, NOW)?.estimate?.basis).toContain("calibration from 6 sales");
   });
 
+  test("one sale isn't enough: the factor stays 1 and the estimate says how many there are", async () => {
+    await refreshAsking(askingDeps(), target);
+    addMarketObservations(db, me, [{ kind: "sold", modelId: f51, price: 400 }], NOW);
+    expect(recalibrate(db, NOW).all.points).toBe(1);
+    expect(calibrationFor(db, null, "used")).toEqual({ factor: 1, points: 1, calibrated: false });
+    const e = comparables(db, me, target, NOW)?.estimate;
+    expect(e?.confidence).toBe("low");
+    expect(e?.basis).toContain("uncalibrated: 1 sale so far, 5 needed");
+  });
+
   test("private observations never calibrate the instance", async () => {
     await refreshAsking(askingDeps(), target);
     addMarketObservations(

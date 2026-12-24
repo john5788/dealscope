@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
 import { getModelByKey } from "../src/db/repo/catalog.ts";
 import { listChanges } from "../src/db/repo/changes.ts";
-import { insertObservation, upsertListing } from "../src/db/repo/listings.ts";
+import { insertCheck, insertObservation, upsertListing } from "../src/db/repo/listings.ts";
 import { finishRun, startRun } from "../src/db/repo/runs.ts";
 import { getSearch, listSearches } from "../src/db/repo/searches.ts";
 import { getWant } from "../src/db/repo/wants.ts";
@@ -26,6 +26,7 @@ import {
   WantError,
   wantFromListing,
   wantMatches,
+  wantResults,
 } from "../src/services/wants.ts";
 import { garminSample } from "./fixtures/catalog/samples.ts";
 import { T0, testDb } from "./helpers/db.ts";
@@ -241,6 +242,23 @@ describe("matches", () => {
     // Its price drops under the max: it's in the want.
     priced(dear, 579);
     expect(wantMatches(db, me, w.wantId).map((m) => m.listingId)).toEqual([cheap, dear]);
+  });
+
+  test("a gone listing leaves the want's results, as it leaves the counts", () => {
+    const up = listing("Garmin Fenix 8 51mm AMOLED");
+    const sold = listing("Garmin Fenix 8 51mm AMOLED");
+    const w = createWant(db, me, { productIds: [f51], createdBy: "user" }, T0);
+    insertCheck(db, {
+      listingId: sold,
+      checkedAt: T1,
+      result: "gone",
+      method: "page",
+      detail: null,
+      afterRunId: null,
+    });
+    expect(wantResults(db, me, w.wantId, T1).map((r) => r.listingId)).toEqual([up]);
+    const all = wantResults(db, me, w.wantId, T1, undefined, { includeGone: true });
+    expect(all.map((r) => r.listingId).sort()).toEqual([up, sold].sort());
   });
 
   test("your claim settles which product it is, and is noted as a new match", () => {

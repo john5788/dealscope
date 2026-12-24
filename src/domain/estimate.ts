@@ -10,6 +10,8 @@ export const HALF_LIFE_DAYS = 60;
 export const STALE_AFTER_DAYS = 240;
 /** Asking prices younger than this count fully; older ones fade (design §8.2). */
 export const FRESH_ASKING_DAYS = 30;
+/** Sales the instance needs before its calibration factor is used: one sale isn't a pattern. */
+export const MIN_CALIBRATION_SALES = MIN_POINTS;
 /** Sales a category needs before it gets its own calibration factor. */
 export const CATEGORY_SPLIT_AT = 20;
 /** The gap assumed between asking and accepted prices until there's data. */
@@ -239,7 +241,11 @@ export function estimateFromAsking(
     : s.count >= 20 && cal.points >= CATEGORY_SPLIT_AT
       ? "high"
       : "medium";
-  const basis = `${s.count} eBay asking prices, ${cal.calibrated ? `calibration from ${cal.points} sales` : "uncalibrated: no sales recorded yet"}`;
+  const uncalibrated =
+    cal.points > 0
+      ? `uncalibrated: ${cal.points} ${cal.points === 1 ? "sale" : "sales"} so far, ${MIN_CALIBRATION_SALES} needed`
+      : "uncalibrated: no sales recorded yet";
+  const basis = `${s.count} eBay asking prices, ${cal.calibrated ? `calibration from ${cal.points} sales` : uncalibrated}`;
   return { value, typical: value, low, high, count: s.count, ageDays: 0, confidence, basis };
 }
 

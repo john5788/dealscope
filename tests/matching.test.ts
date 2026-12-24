@@ -8,6 +8,7 @@ import {
   generateQueries,
   type ListingFacts,
   matchLevel,
+  scopeLines,
   scopeModels,
   sellerName,
   viewFor,
@@ -77,7 +78,7 @@ const want = (over: Partial<WantSpec> = {}): WantSpec => ({
 });
 const view = (f: ListingFacts, userId = ME) => viewFor(f, userId, statusOf, (id) => id, lineOf);
 const level = (w: WantSpec, f: ListingFacts, userId = ME) =>
-  matchLevel(w, view(f, userId), scopeModels(w, MODELS));
+  matchLevel(w, view(f, userId), scopeModels(w, MODELS), scopeLines(w, MODELS));
 
 describe("match levels", () => {
   test("match: the listing is one of the want's products", () => {
@@ -114,12 +115,35 @@ describe("match levels", () => {
       level: "likely",
       reasons: ["the product isn't known"],
     });
+    const line = want({ productIds: [], line: FENIX8.key });
+    expect(level(line, facts({ modelId: null })).level).toBe("likely");
     const zap = facts({ modelId: 6, line: null }, { title: "Acme Zap 4" });
     expect(level(want({ productIds: [6] }), zap)).toEqual({
       level: "likely",
       reasons: ["the product is still being learned"],
     });
     expect(level(want(), facts({}, { signals: ["for_parts"] })).level).toBe("likely");
+  });
+
+  test("an unknown product outside the want's lines is a mismatch: a search's stray results", () => {
+    const line = want({ productIds: [], line: FENIX8.key });
+    // A drone, a wrestling figure: the title names no line the catalog knows.
+    const stray = facts({ modelId: null, line: null }, { title: "Rey Fenix wrestling figure" });
+    expect(level(line, stray)).toEqual({
+      level: "mismatch",
+      reasons: ["doesn't name the product or its line"],
+    });
+    expect(level(want(), stray).level).toBe("mismatch");
+    expect(level(line, facts({ modelId: null, line: FENIX7.key }))).toEqual({
+      level: "mismatch",
+      reasons: ["another product line"],
+    });
+    // Someone disputes which product it is: still worth a look.
+    const disputed = facts(
+      { modelId: null, line: null },
+      { claims: [claim("1", SAM), claim("4", 3)] },
+    );
+    expect(level(line, disputed).level).toBe("likely");
   });
 
   test("mismatch: an accessory", () => {

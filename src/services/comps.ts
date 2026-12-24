@@ -30,6 +30,7 @@ import {
   type Estimate,
   estimateFromAsking,
   isOutlier,
+  MIN_CALIBRATION_SALES,
   type OfferGap,
   offerGap,
   suggestOffer,
@@ -171,7 +172,11 @@ function reportedSold(
     });
 }
 
-/** The calibration factor for a category and condition: the category's own once it has enough sales. */
+/**
+ * The calibration factor for a category and condition: the category's own once it has enough
+ * sales. Under MIN_CALIBRATION_SALES the factor stays 1: a sale or two (or a listing that ended
+ * unsold) would move every estimate on the instance.
+ */
 export function calibrationFor(
   db: Database,
   category: string | null,
@@ -180,9 +185,9 @@ export function calibrationFor(
   const own = category ? getCalibrationRow(db, category, condition) : null;
   const row =
     own && own.points >= CATEGORY_SPLIT_AT ? own : getCalibrationRow(db, "all", condition);
-  return row && row.points > 0
-    ? { factor: row.factor, points: row.points, calibrated: true }
-    : { factor: 1, points: 0, calibrated: false };
+  if (row && row.points >= MIN_CALIBRATION_SALES)
+    return { factor: row.factor, points: row.points, calibrated: true };
+  return { factor: 1, points: row?.points ?? 0, calibrated: false };
 }
 
 /** The usual gap between asking and accepted prices for this model (design §8.3). */
