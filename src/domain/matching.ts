@@ -209,6 +209,15 @@ export function sellerName(m: CatalogModel): string {
 }
 
 /**
+ * A whole line's search: its name without the brand ("fenix 8"), unless that leaves a single word
+ * ("m18"), which on its own finds all sorts of things; then the brand stays ("milwaukee m18").
+ */
+function wholeLineQuery(name: string, brand: string): string {
+  const q = lineQuery(name, brand);
+  return q.includes(" ") ? q : name.trim().toLowerCase();
+}
+
+/**
  * The queries a want runs (design §7.3): each wanted product's search, or the line's name, plus
  * the first one with its line written without spaces ("fenix8 47mm amoled"), as many sellers do.
  * At most five, to stay polite.
@@ -218,10 +227,11 @@ export function generateQueries(want: WantSpec, models: readonly CatalogModel[])
   const out: { q: string; line: string | null }[] = [];
   if (want.line) {
     const m = models.find((x) => x.line?.key === want.line);
-    if (m?.line) {
-      const q = lineQuery(m.line.name, m.brand);
-      out.push({ q, line: q });
-    }
+    if (m?.line)
+      out.push({
+        q: wholeLineQuery(m.line.name, m.brand),
+        line: lineQuery(m.line.name, m.brand),
+      });
   }
   for (const id of want.productIds) {
     const m = models.find((x) => x.id === id);

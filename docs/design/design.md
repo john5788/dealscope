@@ -739,7 +739,7 @@ Every listing, whichever search found it, is classified **once, for everyone**:
 
 A want's pool is its own searches' listings, listings sorted into its products or claimed as them, listings that could be one of them, and for a line want, listings in the line whose product isn't known yet. A new match or likely writes a `want_match` row to that user's change log, once per want and listing. Match levels themselves are derived, never stored: that row is the record that the user has been told. Mismatches are listed only when the want's own searches found them.
 
-**Query generation for wants:** for each product, its line's name without the brand and what sets it apart ("fenix 8 51mm amoled", "m18 high output xc6.0"); for a line want, the line's name ("fenix 8"); plus the first one with its line written without spaces ("fenix8 51mm amoled"). Marketplaces search on words, so part numbers (stored normalized, without the hyphens sellers type) aren't queries. At most 5 per want, to stay polite. You or the agent can edit the list; replaced queries' searches are archived.
+**Query generation for wants:** for each product, its line's name without the brand and what sets it apart ("fenix 8 51mm amoled", "m18 high output xc6.0"); for a line want, the line's name ("fenix 8"), keeping the brand when the rest is a single word ("milwaukee m18", since "m18" alone finds all sorts of things); plus the first one with its line written without spaces ("fenix8 51mm amoled"). Marketplaces search on words, so part numbers (stored normalized, without the hyphens sellers type) aren't queries. At most 5 per want, to stay polite. You or the agent can edit the list; replaced queries' searches are archived.
 
 ### 7.4 Claims and disputes: when people disagree about a listing
 

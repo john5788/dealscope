@@ -196,6 +196,11 @@ describe("query generation", () => {
     ]);
     expect(generateQueries(want({ productIds: [5] }), MODELS)).toEqual(["m18 high output xc6.0"]);
   });
+  test("a one-word line keeps its brand, and isn't run together", () => {
+    expect(generateQueries(want({ productIds: [], line: M18.key }), MODELS)).toEqual([
+      "milwaukee m18",
+    ]);
+  });
   test("a product without a line searches its name without the brand", () => {
     expect(sellerName(ZAP)).toBe("zap 4 drill");
     expect(generateQueries(want({ productIds: [6] }), MODELS)).toEqual([
