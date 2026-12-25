@@ -214,28 +214,23 @@ describe("accessories, by how they're phrased", () => {
       });
     }
   });
-  test("a list of the models it fits is an accessory", () => {
+  test("numbers that line up aren't read as a list of models it fits", () => {
+    // Real products, with their model and part numbers side by side.
     for (const t of [
-      "BEFIA 22mm Garmin Fenix 8/7/6/5 Epix Instinct Band Mint Gray",
-      "Garmin Fenix 8 7 6 Black and Grey 22mm Quickfit Nylon Bands",
-      "Garmin Fenix 8/7/6/5 Series & Venu, Vivoactive, Instinct Charger Dock",
-      "EKINGEEK Band Dark Blue 26mm Garmin Fenix 9 8 51mm 7X 6X 5X",
-      "Battery grip Canon R5/R6/R7",
-      "Clear case iPhone 15/14/13",
-    ]) {
-      expect({ t, flags: run(t).flags }).toMatchObject({
-        flags: expect.arrayContaining(["accessory"]),
-      });
-    }
-    for (const t of [
+      "Sony Alpha a7 IV a7IV 33MP Mirrorless Camera Body",
+      "Sony a7 IV 4K 60p Touchscreen LCD Full-Frame Mirrorless Camera",
+      "Milwaukee M18 High Output Li-Ion Battery Pack, 6.0Ah 18V, 48-11-1865",
       "Garmin Fenix 8 47mm AMOLED, 2 bands",
-      "Sony a7 III kit with 28-70mm lens",
       "DJI Mini 4 Pro Fly More Combo",
     ]) {
       expect({ t, flags: run(t).flags }).not.toMatchObject({
         flags: expect.arrayContaining(["accessory"]),
       });
     }
+    // An accessory phrased only as a list gets through: people and the assistant prune those.
+    expect(run("Garmin Fenix 8/7/6/5 Series Charger Dock").flags).not.toContain("accessory");
+    // Phrased with "for", it's still an accessory.
+    expect(run("Charger Dock for Garmin Fenix 8/7/6/5").flags).toContain("accessory");
   });
   test("without that phrasing, nothing is guessed from words", () => {
     // Some accessories get through; the search's own rules and the person's marks handle them.

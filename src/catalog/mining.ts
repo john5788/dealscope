@@ -16,6 +16,7 @@ import {
   findPhrase,
   isUnitToken,
   isUsableAlias,
+  LISTING_WORDS,
   normalizeMpns,
   titleTokens,
 } from "../domain/normalize.ts";
@@ -68,46 +69,14 @@ const DEFAULTS: MiningOptions = { minSupport: 3 };
 /** A code on one listing, in a group whose main code is on this many times as many, is a typo. */
 const TYPO_RATIO = 3;
 
-/** Category leaves that hold accessories and parts rather than products. */
-const ACCESSORY_LEAF = /accessor|parts|band|strap|case|cover|charger|cable|protector/i;
+/**
+ * Category leaves that hold accessories and parts rather than products, by eBay's own taxonomy
+ * words ("Watch Accessories", "Camera Parts"), not product words: "Tool Batteries & Chargers"
+ * holds batteries.
+ */
+const ACCESSORY_LEAF = /accessor|parts/i;
 /** Looks, not identity: products that differ only here are one product. */
 const COSMETIC_ASPECT = /colou?r|finish|pattern|theme/i;
-/** Words that describe a listing, never a product: kept out of names. */
-const LISTING_WORDS = new Set([
-  "new",
-  "brand",
-  "sealed",
-  "nib",
-  "nwt",
-  "nwob",
-  "used",
-  "open",
-  "box",
-  "boxed",
-  "genuine",
-  "authentic",
-  "original",
-  "oem",
-  "good",
-  "great",
-  "excellent",
-  "mint",
-  "condition",
-  "tested",
-  "working",
-  "works",
-  "free",
-  "fast",
-  "shipping",
-  "ship",
-  "read",
-  "description",
-  "pre",
-  "owned",
-  "preowned",
-  "refurbished",
-  "lot",
-]);
 /** A phrase in this share of a product's titles is one of its names… */
 const NAME_SHARE = 0.4;
 /** …and in at least this many of them: two sellers' wording isn't a name. */

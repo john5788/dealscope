@@ -205,6 +205,52 @@ export function normalizeMpns(raw: string | null | undefined): string[] {
   return out;
 }
 
+/**
+ * Words that describe a listing, never a product: condition, packaging, sales talk. Kept out of
+ * products' names and words, in catalog learning and in classifying.
+ */
+export const LISTING_WORDS: ReadonlySet<string> = new Set([
+  "new",
+  "brand",
+  "sealed",
+  "nib",
+  "nwt",
+  "nwob",
+  "used",
+  "open",
+  "box",
+  "boxed",
+  "genuine",
+  "authentic",
+  "original",
+  "oem",
+  "good",
+  "great",
+  "excellent",
+  "mint",
+  "condition",
+  "tested",
+  "working",
+  "works",
+  "free",
+  "fast",
+  "shipping",
+  "ship",
+  "read",
+  "description",
+  "pre",
+  "owned",
+  "preowned",
+  "refurbished",
+  "lot",
+]);
+
+/** A code ending in a unit is a size, not a part number: "47MM", "61MP", "2870MM" ("28-70mm"). */
+export const ENDS_IN_UNIT = new RegExp(
+  `\\d(${[...new Set(Object.values(UNIT_ALIASES))].sort((a, b) => b.length - a.length).join("|")}|k)$`,
+  "i",
+);
+
 /** Words that never name anything on their own ("for", "the", "with"). */
 export const FILLER_WORDS: ReadonlySet<string> = new Set([
   "a",

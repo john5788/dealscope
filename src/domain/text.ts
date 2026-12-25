@@ -136,9 +136,11 @@ function decimalStates(title: readonly string[], n: number): boolean {
  *     without it is a different product. Only a word of three or more letters counts ("wh" in
  *     "wh 1000xm5" doesn't). Queries without a model number ("garmin watch") never mismatch.
  *   - A model token of two or more characters ("4p", "m18", "1000xm5") conflicts when the title
- *     gives its name another number ("Pocket 4" for "pocket 4p") or has a code of the same shape
- *     ("m12" for "m18", "1000xm4" for "1000xm5"). A title that just doesn't give it leaves it
- *     unstated.
+ *     has a code of the same shape ("m12" for "m18", "1000xm4" for "1000xm5"), the same code with
+ *     letters after it ("x100f" for "x100", "a7r" for "a7"), or, for one that
+ *     starts with a number, gives its name another short number ("Pocket 4" for "pocket 4p"). A
+ *     title that just doesn't give it leaves it unstated: "Milwaukee 48-11-1865 6Ah" or
+ *     "Milwaukee 8.0" for "milwaukee m18".
  *   - A lone digit ("fenix 8") is a model number only next to its name or a model code ("a7 4"
  *     for "a7 IV", "1000x 5" for "1000xm5"): the title conflicts when it gives that another number
  *     ("Fenix 5", "Fenix 7s", "a7 III", "1000XM4"), and leaves it unstated when it gives none
@@ -181,11 +183,17 @@ export function modelCheck(query: string, title: string): ModelCheck {
     }
     if (tSet.has(tok)) continue;
     if (tok.length >= 2) {
-      const next = named ? afterName(name, tok).others : [];
+      // A model that starts with a number ("4p") is told apart by the number after its name
+      // ("Pocket 4"); a code that starts with letters ("m18") by a code of its shape ("m12"), not
+      // by whatever number follows the word before it ("Milwaukee 48-11-1865", "Milwaukee 8.0").
+      const next = named && /^\d/.test(tok) ? afterName(name, tok).others : [];
       const shape = shapeOf(tok);
+      // A sibling: the same code with letters after it ("x100f" for "x100", "a7r" for "a7").
+      const sibling = (x: string) => x.startsWith(tok) && /^[a-z]+$/.test(x.slice(tok.length));
       const conflict =
-        next.some((x) => /\d/.test(x) && !unitOf(x)) ||
-        (shape !== "#" && t.some((x) => /\d/.test(x) && shapeOf(x) === shape));
+        next.some((x) => SHORT_NUMBER.test(x)) ||
+        (shape !== "#" && t.some((x) => /\d/.test(x) && shapeOf(x) === shape)) ||
+        t.some(sibling);
       if (conflict) return done({ kind: "number" });
       unstated.model = true;
       continue;

@@ -8,10 +8,12 @@
 //      words the title has. One clearly ahead is the product; several close are candidates.
 //   3. Accessories by how they're phrased ("… for Garmin Fenix 8"), never by product words.
 import {
+  ENDS_IN_UNIT,
   FILLER_WORDS,
   findPhrase,
   isUnitToken,
   isUsableAlias,
+  LISTING_WORDS,
   normalizeMpns,
   titleTokens,
   trimFiller,
@@ -24,7 +26,7 @@ import { FOR_REACH, forWordAt } from "./text.ts";
  * whenever a change would sort a listing differently: at startup, listings classified under older
  * rules are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 3;
+export const CLASSIFY_RULES = 4;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -144,37 +146,8 @@ export interface Classification {
   matched: string | null;
 }
 
-/** Words that describe a listing, never a product: condition, packaging, sales talk. */
-const NOT_PRODUCT_WORDS = new Set([
-  ...FILLER_WORDS,
-  "new",
-  "used",
-  "brand",
-  "sealed",
-  "open",
-  "box",
-  "boxed",
-  "nib",
-  "nwt",
-  "genuine",
-  "authentic",
-  "original",
-  "oem",
-  "good",
-  "great",
-  "excellent",
-  "mint",
-  "condition",
-  "tested",
-  "working",
-  "works",
-  "free",
-  "shipping",
-  "fast",
-  "read",
-  "description",
-  "lot",
-]);
+/** Words that describe a listing, never a product, and words that name nothing on their own. */
+const NOT_PRODUCT_WORDS: ReadonlySet<string> = new Set([...FILLER_WORDS, ...LISTING_WORDS]);
 
 /** Decimal numbers in words: 6 in "6.0", "xc6.0" and "6.0ah"; not 6 in "6ah". */
 function decimalsOf(words: readonly string[]): number[] {
@@ -190,9 +163,6 @@ const CLOSE = 0.25;
 const MIN_SCORE = 0.25;
 const MAX_CANDIDATES = 4;
 
-/** A size or range, not a part number: "47MM", "61MP", "2870MM" (from "28-70mm"). */
-const MEASURE_CODE = /\d(MM|CM|IN|MP|GB|TB|MB|MAH|AH|V|W|WH|OZ|LB|K)$/;
-
 /**
  * Whether a code read from free text looks like a part number: three or more digits ("48-11-1865",
  * "010-02904-20"), or a hyphen or slash in how it was written ("ILCE-7M4/B"), and not a size.
@@ -200,7 +170,7 @@ const MEASURE_CODE = /\d(MM|CM|IN|MP|GB|TB|MB|MAH|AH|V|W|WH|OZ|LB|K)$/;
  */
 function looksLikePartNumber(raw: string, code: string): boolean {
   const digits = code.replace(/\D/g, "").length;
-  if (digits === 0 || MEASURE_CODE.test(code)) return false;
+  if (digits === 0 || ENDS_IN_UNIT.test(code)) return false;
   return digits >= 3 || (/[-/]/.test(raw) && code.length >= 5);
 }
 
@@ -486,45 +456,32 @@ function productStart(tokens: readonly string[], m: CatalogModel): { start: numb
   return span ? { start: span.start } : null;
 }
 
-/** A short model number: "8", "7x", "r6", "15", "a7r"; not "51mm" or "2024". */
-const SHORT_MODEL = /^[a-z]?\d{1,2}[a-z]?$/;
-/** Three or more in a row list what an item fits: "Fenix 8/7/6/5", "7X 6X 5X", "R5/R6/R7". */
-const FITS_SEVERAL = 3;
-
-function fitsSeveral(tokens: readonly string[]): boolean {
-  let run = 0;
-  for (const t of tokens) {
-    run = SHORT_MODEL.test(t) ? run + 1 : 0;
-    if (run >= FITS_SEVERAL) return true;
-  }
-  return false;
-}
-
 /**
  * Accessories are judged by how listings are phrased, never by product words: a list of accessory
  * words can't know every kind of product, and misreads a product described with its parts ("…
  * Smartwatch - Black Silicone Band"). An accessory names the product it's for after "for",
- * "compatible" or "fits" ("Silicone Band for Garmin Fenix 8"), starts with "For", or lists the
- * models it fits ("Garmin Fenix 8/7/6/5 Charger Dock").
+ * "compatible" or "fits" ("Silicone Band for Garmin Fenix 8"), or starts with "For". Anything
+ * phrased otherwise ("Garmin Fenix 8/7/6/5 Charger Dock") is left for people and the assistant
+ * to prune: guessing from how numbers line up also caught real products ("Sony a7 IV a7IV",
+ * "Milwaukee M18 48-11-1865").
  */
 function isAccessory(tokens: readonly string[], product: { start: number } | null): boolean {
   if (forWordAt(tokens, 0)) return true;
-  if (fitsSeveral(tokens)) return true;
   if (!product) return false;
   for (let i = 1; i < product.start; i++) if (forWordAt(tokens, i)) return true;
   return false;
 }
 
 /**
- * Whether a title is phrased as an accessory, without a catalog: it starts with "For", lists the
- * models it fits, or says "for" followed by a known brand or a model number. Catalog learning uses
+ * Whether a title is phrased as an accessory, without a catalog: it starts with "For", or says
+ * "for" followed by a known brand or a model number. Catalog learning uses
  * it to keep screen protectors and bands, which eBay often files with the product, out of products.
  */
 export function phrasedAsAccessory(
   tokens: readonly string[],
   brands: ReadonlySet<string>,
 ): boolean {
-  if (forWordAt(tokens, 0) || fitsSeveral(tokens)) return true;
+  if (forWordAt(tokens, 0)) return true;
   for (let i = 1; i < tokens.length; i++) {
     if (!forWordAt(tokens, i)) continue;
     if (tokens.slice(i + 1, i + 1 + FOR_REACH).some((t) => /\d/.test(t) || brands.has(t)))

@@ -18,6 +18,8 @@ import {
 } from "./config.ts";
 import { openDatabase } from "./db/connection.ts";
 import { MigrationError, migrate } from "./db/migrate.ts";
+import { catalogVersion } from "./db/repo/catalog.ts";
+import { staleListings } from "./db/repo/classifications.ts";
 import { purgeExpiredAsking } from "./db/repo/comps.ts";
 import { Home, resolveHomeLocation } from "./home.ts";
 import { createLogger, rotateLogs } from "./log.ts";
@@ -129,9 +131,14 @@ async function main(argv: string[]): Promise<number | undefined> {
     if (interrupted) log.warn("marked interrupted runs as failed", { runs: interrupted });
     // Listings classified under older matching rules are sorted again with this release's.
     try {
-      const resorted = db.transaction(() => reclassifyStale(db, new Date().toISOString()))();
-      if (resorted.length)
-        log.info("re-sorted listings under the current rules", { changed: resorted.length });
+      const stale = staleListings(db, catalogVersion(db)).length;
+      if (stale) {
+        const changed = db.transaction(() => reclassifyStale(db, new Date().toISOString()))();
+        log.info("re-sorted listings under the current rules", {
+          listings: stale,
+          changed: changed.length,
+        });
+      }
     } catch (err) {
       log.warn("re-sorting listings failed", { error: String(err) });
     }

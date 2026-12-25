@@ -116,6 +116,19 @@ describe("isModelTokenMismatch", () => {
     });
     expect(check("sony a7 iv", "Sony A7 III body").mismatch).toEqual({ kind: "number" });
     expect(check("sony a7 iv", "Sony Alpha A7IV body").mismatch).toBeNull();
+    expect(check("sony a7 iv", "Sony A7R IV body").mismatch).toEqual({ kind: "number" });
+    // The word before a letter-first code may be a brand: the number after it isn't a rival.
+    for (const title of [
+      "MILWAUKEE 48-11-1865 18V 6AH LITHIUM ION BATTERY (B26012122)",
+      "Milwaukee 8.0 forge",
+      "Milwaukee 12.0 battery",
+      "MILWAUKEE 18 vt",
+      'Milwaukee 1/2" Brushless',
+    ])
+      expect(check("milwaukee m18 6ah", title).mismatch).toBeNull();
+    expect(check("dji osmo pocket 4p", "DJI OSMO POCKET 4 - CREATOR COMBO").mismatch).toEqual({
+      kind: "number",
+    });
     // A year isn't a code of the same shape as a number-only model.
     expect(check("nvidia rtx 4090", "NVIDIA RTX graphics card 2024").mismatch).toBeNull();
     // "M-18" is "M18"; "7,0 Ah" is 7.0 Ah.
