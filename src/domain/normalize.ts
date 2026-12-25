@@ -179,6 +179,14 @@ const JUNK_MPN =
   /^(n\/?a|none|unknown|not applicable|does not apply|unbranded|see description|varies.*|other)$/i;
 
 /**
+ * A count, not a part number: "2PACK", "2-Pack", "4 Pack", "2PK", "2PCS", "X2", "2X", "PACKOF2",
+ * "SETOF3", "2COUNT". Sellers put these in the part-number field and in titles; as codes they'd
+ * tie every 2-pack, of any product, to one another.
+ */
+const QUANTITY =
+  /^(\d{1,3}(PACKS?|PKS?|PCS?|PIECES?|COUNT|CT|SETS?|X)|X\d{1,3}|(PACK|SET|LOT)OF\d{1,3})$/;
+
+/**
  * Manufacturer part numbers as opaque codes: uppercase, punctuation and color suffixes ("/B")
  * stripped, double values split. Placeholders, phrases and barcodes are dropped.
  */
@@ -194,7 +202,7 @@ export function normalizeMpns(raw: string | null | undefined): string[] {
       .replace(/\/[a-z]{1,2}$/i, "")
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, "");
-    if (code.length < 4 || /^\d{12,13}$/.test(code)) continue;
+    if (code.length < 4 || /^\d{12,13}$/.test(code) || QUANTITY.test(code)) continue;
     // One code repeated or several run together ("ILCE7M4KBILCE7M4KB…"): no real part number is
     // this long.
     if (code.length > 20) continue;
@@ -203,6 +211,32 @@ export function normalizeMpns(raw: string | null | undefined): string[] {
     if (!out.includes(code)) out.push(code);
   }
   return out;
+}
+
+/**
+ * How sellers write a part number, from texts that mention it: the most common spelling of the
+ * stored code ("48-11-2430" for 48112430, "ILCE-7M4" for ILCE7M4), up to three words joined
+ * ("48 11 2430"). Null when no text has it.
+ */
+export function spellingOf(
+  code: string,
+  texts: readonly string[],
+): { text: string; count: number } | null {
+  const counts = new Map<string, number>();
+  for (const text of texts) {
+    const words = text
+      .split(/\s+/)
+      .map((w) => w.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ""))
+      .filter(Boolean);
+    for (let i = 0; i < words.length; i++) {
+      for (let n = 1; n <= 3 && i + n <= words.length; n++) {
+        const raw = words.slice(i, i + n).join(" ");
+        if (normalizeMpns(raw).includes(code)) counts.set(raw, (counts.get(raw) ?? 0) + 1);
+      }
+    }
+  }
+  const best = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+  return best ? { text: best[0], count: best[1] } : null;
 }
 
 /**

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The embedded US places list (design §6.3): users type a city or ZIP, never coordinates.
 import { describe, expect, test } from "bun:test";
-import { findPlaces, placeFromZip, toSearchLocation } from "../src/domain/places.ts";
+import { beyondRadius, findPlaces, placeFromZip, toSearchLocation } from "../src/domain/places.ts";
 
 describe("findPlaces", () => {
   test("a city name, with its ZIP and coordinates", () => {
@@ -72,5 +72,22 @@ describe("placeFromZip and toSearchLocation", () => {
     const [austin] = findPlaces("Austin, TX");
     if (!austin) throw new Error("no Austin");
     expect(toSearchLocation(austin, 25)).toEqual({ ...austin, radiusMiles: 25 });
+  });
+});
+
+describe("beyondRadius", () => {
+  const here = toSearchLocation(
+    placeFromZip("92691") as NonNullable<ReturnType<typeof placeFromZip>>,
+    25,
+  );
+  test("a place whose nearest edge is past the radius", () => {
+    for (const far of ["San Diego, CA", "Victorville, CA", "Fallbrook, CA", "Round Rock, Texas"])
+      expect(beyondRadius(far, here)).toBe(true);
+    for (const near of ["Irvine, CA", "Lake Forest, CA", "Santa Ana, California"])
+      expect(beyondRadius(near, here)).toBe(false);
+  });
+  test("a place it can't find is never beyond", () => {
+    expect(beyondRadius("Irvine area", here)).toBe(false);
+    expect(beyondRadius("Nowhere, CA", here)).toBe(false);
   });
 });

@@ -209,7 +209,7 @@ export function lineQuery(name: string, brand: string): string {
 
 /**
  * A product's search: its line and what sets it apart ("m18 high output xc6.0"), or its name
- * without the brand, kept short. Marketplaces search on words, not part numbers.
+ * without the brand, kept short. Part numbers get their own query (generateQueries).
  */
 export function sellerName(m: CatalogModel): string {
   const line = m.line ? lineQuery(m.line.name, m.brand) : "";
@@ -239,11 +239,16 @@ function wholeLineQuery(name: string, brand: string): string {
 }
 
 /**
- * The queries a want runs (design §7.3): each wanted product's search, or the line's name, plus
- * the first one with its line written without spaces ("fenix8 47mm amoled"), as many sellers do.
- * At most five, to stay polite.
+ * The queries a want runs (design §7.3): each wanted product's search, or the line's name, then
+ * each product's part number as sellers write it ("48-11-2430": many titles give it and not the
+ * name), plus the first search with its line written without spaces ("fenix8 47mm amoled"), as
+ * many sellers do. At most five, to stay polite.
  */
-export function generateQueries(want: WantSpec, models: readonly CatalogModel[]): string[] {
+export function generateQueries(
+  want: WantSpec,
+  models: readonly CatalogModel[],
+  partNumbers: ReadonlyMap<number, string> = new Map(),
+): string[] {
   if (isTemporary(want)) return want.textFilter ? [want.textFilter.trim()] : [];
   const out: { q: string; line: string | null }[] = [];
   if (want.line) {
@@ -257,6 +262,10 @@ export function generateQueries(want: WantSpec, models: readonly CatalogModel[])
   for (const id of want.productIds) {
     const m = models.find((x) => x.id === id);
     if (m) out.push({ q: sellerName(m), line: m.line ? lineQuery(m.line.name, m.brand) : null });
+  }
+  for (const id of want.productIds) {
+    const pn = partNumbers.get(id);
+    if (pn) out.push({ q: pn, line: null });
   }
   const first = out[0];
   let compact: string | null = null;

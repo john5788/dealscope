@@ -17,6 +17,8 @@ export interface DerivedObservation {
   runId: number;
   listingId: number;
   price: number | null;
+  /** Shipping cost when the site gave one: 0 is free, null unknown. */
+  shipping?: number | null;
 }
 
 export interface DerivedCheck {

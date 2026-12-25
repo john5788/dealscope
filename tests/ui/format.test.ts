@@ -33,6 +33,7 @@ export function row(over: Partial<ResultItem> = {}): ResultItem {
     imageUrl: null,
     location: "Austin, TX",
     price: 450,
+    shipping: null,
     firstPrice: 450,
     previousPrice: null,
     firstSeenAt: "2026-12-01T00:00:00.000Z",

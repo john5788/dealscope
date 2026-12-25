@@ -64,6 +64,8 @@ export interface ListingView {
   };
   price: {
     current: number | null;
+    /** Shipping cost when the site gave one: 0 is free, null unknown (or local pickup). */
+    shipping: number | null;
     first: number | null;
     dropOverall: boolean;
     history: { runId: number; price: number | null; at: string }[];
@@ -192,6 +194,7 @@ export function getListingView(
     },
     price: {
       current: p.current,
+      shipping: observations.at(-1)?.shipping ?? null,
       first: p.first,
       dropOverall: p.dropOverall,
       history: priceHistory(db, listingId),
@@ -265,8 +268,21 @@ export async function fetchListingDetails(
   details: ListingView["details"];
   fetched: boolean;
   error: string | null;
+  /** What this site's details never include. */
+  note: string | null;
 }> {
   const l = requireListing(env.db, listingId);
+  const note = env.sources.find((s) => s.name === l.source)?.detailsLimit ?? null;
+  const r = await fetchFromSource(env, l, opts);
+  return { ...r, note };
+}
+
+async function fetchFromSource(
+  env: Env,
+  l: ReturnType<typeof requireListing>,
+  opts: { refresh?: boolean },
+): Promise<{ details: ListingView["details"]; fetched: boolean; error: string | null }> {
+  const listingId = l.id;
   const have = getDetails(env.db, listingId);
   const now = env.now();
   const fresh =

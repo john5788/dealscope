@@ -5,6 +5,7 @@ import {
   findPhrase,
   normalizeMpns,
   normalizeTitle,
+  spellingOf,
   titleTokens,
   unitOf,
 } from "../src/domain/normalize.ts";
@@ -86,6 +87,27 @@ describe("finding a phrase in a title", () => {
 });
 
 describe("MPNs", () => {
+  test("a count is not a part number, however it's written", () => {
+    for (const count of [
+      "2PACK",
+      "2 Pack",
+      "2-Pack",
+      "4 Pack",
+      "2PK",
+      "2PCS",
+      "10PCS",
+      "Pack of 2",
+      "set of 3",
+    ])
+      expect(normalizeMpns(count)).toEqual([]);
+    expect(normalizeMpns("48-11-2411")).toEqual(["48112411"]);
+    expect(normalizeMpns("X100F")).toEqual(["X100F"]);
+  });
+  test("how sellers write a stored part number", () => {
+    const texts = ["Milwaukee M12 CP3.0 (48-11-2430)", "M12 battery 48-11-2430", "48 11 2430 lot"];
+    expect(spellingOf("48112430", texts)).toEqual({ text: "48-11-2430", count: 2 });
+    expect(spellingOf("48112430", ["Milwaukee M12 battery"])).toBeNull();
+  });
   test("punctuation and color suffixes are stripped", () => {
     expect(normalizeMpns("ILCE-7RM2/B")).toEqual(["ILCE7RM2"]);
     expect(normalizeMpns("010-02905-10")).toEqual(["0100290510"]);

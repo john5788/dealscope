@@ -51,6 +51,7 @@ export const SourceRunOut = z.object({
   duplicates: z.number(),
   filteredByQuery: z.number(),
   outsidePriceRange: z.number(),
+  outsideRadius: z.number(),
   kept: z.number(),
   error: z.string().optional(),
   settings: z.unknown().optional(),
@@ -108,6 +109,10 @@ export const ResultItemOut = z.object({
   imageUrl: z.string().nullable(),
   location: z.string().nullable(),
   price: z.number().nullable(),
+  shipping: z
+    .number()
+    .nullable()
+    .describe("Shipping cost when the site gave one: 0 is free, null unknown or local pickup."),
   firstPrice: z.number().nullable(),
   previousPrice: z.number().nullable(),
   firstSeenAt: z.string(),

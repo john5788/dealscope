@@ -50,6 +50,7 @@ export function scoreListings(
         id,
         {
           current: obs.at(-1)?.price ?? null,
+          shipping: obs.at(-1)?.shipping ?? null,
           first: obs.find((o) => o.price !== null)?.price ?? null,
         },
       ];
@@ -130,7 +131,7 @@ export function scoreListings(
           query: ctx.query,
           title: l.title,
           price,
-          shipping: null,
+          shipping: prices.get(id)?.shipping ?? null,
           condition: l.condition,
           firstPrice: prices.get(id)?.first ?? null,
           comparable,

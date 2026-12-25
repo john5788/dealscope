@@ -313,7 +313,15 @@ export function offerGap(gaps: readonly number[]): OfferGap {
   return { gap: Math.round(g * 100) / 100, points: valid.length, typical: true };
 }
 
-const round5 = (n: number) => Math.round(n / 5) * 5;
+/**
+ * An offer rounded the way people say prices: to $5, or to $1 under $100 ("$22", not "$25" for a
+ * $25 listing). Rounding never lands at or above asking: then it's cut to the cent.
+ */
+function roundOffer(n: number, asking: number): number {
+  const step = n < 100 ? 1 : 5;
+  const r = Math.round(n / step) * step;
+  return r < asking && r > 0 ? r : Math.floor(n * 100) / 100;
+}
 const pct = (g: number) => `${Math.round(g * 100)}%`;
 
 /** An opening offer (design §8.3): the usual discount off asking, no higher than the comparable. */
@@ -323,7 +331,10 @@ export function suggestOffer(input: {
   gap: OfferGap;
 }): { offer: number; reason: string } {
   const offAsking = input.listPrice * (1 - input.gap.gap);
-  const offer = round5(Math.min(offAsking, input.comparable ?? Number.POSITIVE_INFINITY));
+  const offer = roundOffer(
+    Math.min(offAsking, input.comparable ?? Number.POSITIVE_INFINITY),
+    input.listPrice,
+  );
   const how = input.gap.typical
     ? `these usually go about ${pct(input.gap.gap)} under asking`
     : `with no offer data yet, assuming a typical ${pct(input.gap.gap)} under asking`;
@@ -331,7 +342,7 @@ export function suggestOffer(input: {
     input.comparable === null ? "" : `, and sell around $${Math.round(input.comparable)}`;
   return {
     offer,
-    reason: `listed at $${Math.round(input.listPrice)}; ${how}${sold}: offer about $${offer}`,
+    reason: `listed at $${Math.round(input.listPrice)}; ${how}${sold}: offer about $${Number.isInteger(offer) ? offer : offer.toFixed(2)}`,
   };
 }
 

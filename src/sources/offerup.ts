@@ -158,6 +158,7 @@ export function parseSearch(
 export const offerup: Source<OfferUpSettings> = {
   name: "offerup",
   displayName: "OfferUp",
+  local: true,
   capabilities: new Set(["search"]),
   settings: offerupSettings,
   configured: () => ({ ok: true }),

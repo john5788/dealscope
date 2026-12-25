@@ -195,6 +195,24 @@ describe("paging, dedupe and filters", () => {
     expect(r.sources[0]).toMatchObject({ outsidePriceRange: 2, kept: 2 });
     expect(Object.keys(states(s)).sort()).toEqual(["facebook:f2", "facebook:f4"]);
   });
+
+  test("a local site's listings beyond the radius are dropped; places it can't find are kept", async () => {
+    fb.local = true;
+    const s = newSearch();
+    const at = (id: string, location: string | null) => ({ ...item(id, 200), location });
+    fb.script = [
+      page(
+        at("f1", "Round Rock, TX"),
+        at("f2", "Dallas, TX"),
+        at("f3", "Houston, Texas"),
+        at("f4", "north of town"),
+        at("f5", null),
+      ),
+    ];
+    const r = await run(s);
+    expect(r.sources[0]).toMatchObject({ outsideRadius: 2, kept: 3 });
+    expect(Object.keys(states(s)).sort()).toEqual(["facebook:f1", "facebook:f4", "facebook:f5"]);
+  });
 });
 
 describe("settings", () => {

@@ -59,7 +59,12 @@ export const getListingDetails = op({
   name: "get_listing_details",
   summary: "A listing's description and photos, fetched from its site if missing or stale",
   input: z.object({ listingId: Id, refresh: z.boolean().optional() }).strict(),
-  output: z.object({ details: DetailsOut, fetched: z.boolean(), error: z.string().nullable() }),
+  output: z.object({
+    details: DetailsOut,
+    fetched: z.boolean(),
+    error: z.string().nullable(),
+    note: z.string().nullable().describe("What this site's details never include."),
+  }),
   rest: { method: "POST", path: "/api/listings/:listingId/details" },
   mcp: { tool: "listings", action: "details" },
   permission: "member",

@@ -298,6 +298,7 @@ const itemUrl = (id: string) => `https://www.facebook.com/marketplace/item/${id}
 export const facebook: Source<FacebookSettings> = {
   name: "facebook",
   displayName: "Facebook Marketplace",
+  local: true,
   capabilities: new Set(["search", "paging", "availability", "details"]),
   settings: facebookSettings,
   configured: (env) =>
@@ -340,6 +341,9 @@ export const facebook: Source<FacebookSettings> = {
     const res = await ctx.http.request({ url: itemUrl(listing.sourceListingId), headers: HEADERS });
     return itemPageStatus(res.status, res.text);
   },
+
+  detailsLimit:
+    "Logged out, Facebook's item page gives only one small photo and the city: no description and no other photos. Dealscope doesn't log in to Facebook; open the listing there for the rest.",
 
   /** Logged out, the item page gives only the main photo and the city (live probe 2026-12-12). */
   async details(listing: ListingRef, ctx: SourceContext): Promise<ListingDetails | null> {

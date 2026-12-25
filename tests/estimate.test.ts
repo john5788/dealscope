@@ -223,6 +223,14 @@ describe("suggested offers", () => {
       "a typical 10%",
     );
   });
+  test("rounded to $1 under $100, and never at or above asking", () => {
+    const gap = offerGap([]);
+    expect(suggestOffer({ listPrice: 25, comparable: null, gap })).toMatchObject({ offer: 23 });
+    expect(suggestOffer({ listPrice: 99, comparable: null, gap })).toMatchObject({ offer: 89 });
+    const one = suggestOffer({ listPrice: 1, comparable: null, gap });
+    expect(one.offer).toBe(0.9);
+    expect(one.reason).toContain("offer about $0.90");
+  });
   test("already under the comparable: offer off the asking price", () => {
     expect(
       suggestOffer({ listPrice: 400, comparable: 520, gap: offerGap([0.1, 0.1, 0.1]) }).offer,

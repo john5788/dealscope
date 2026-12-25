@@ -28,6 +28,7 @@ import { getSearch } from "../db/repo/searches.ts";
 import { getUserSettings, getUserSourceLayers, type UserSettings } from "../db/repo/settings.ts";
 import { getSourceHealth, recordSourceFailure, recordSourceOk } from "../db/repo/source-health.ts";
 import { crossedTarget, isGone, priceChange } from "../domain/derive.ts";
+import { beyondRadius } from "../domain/places.ts";
 import { matchesTitle, type ParsedQuery, parseQuery } from "../domain/query-syntax.ts";
 import { type SourceHold, sourceHold } from "../domain/schedule.ts";
 import {
@@ -99,6 +100,8 @@ export interface SourceRunResult {
   filteredByQuery: number;
   /** Dropped by the price range (listings without a price are kept). */
   outsidePriceRange: number;
+  /** Local sites only: dropped because the listing's place is beyond the radius. */
+  outsideRadius: number;
   /** Observed in this run. */
   kept: number;
   error?: string;
@@ -148,6 +151,7 @@ function emptyResult(source: SourceName): SourceRunResult {
     duplicates: 0,
     filteredByQuery: 0,
     outsidePriceRange: 0,
+    outsideRadius: 0,
     kept: 0,
     notes: [],
   };
@@ -289,6 +293,10 @@ async function runSource(
     }
     if (!inPriceRange(l.price, eff.priceMin, eff.priceMax)) {
       result.outsidePriceRange++;
+      continue;
+    }
+    if (source.local && eff.location && l.location && beyondRadius(l.location, eff.location)) {
+      result.outsideRadius++;
       continue;
     }
     listings.push(l);

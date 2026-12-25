@@ -125,7 +125,7 @@ export function insertObservation(
 export function searchObservations(db: Database, searchId: number): DerivedObservation[] {
   return db
     .query<DerivedObservation, [number]>(
-      `SELECT o.run_id AS runId, o.listing_id AS listingId, o.price AS price
+      `SELECT o.run_id AS runId, o.listing_id AS listingId, o.price AS price, o.shipping AS shipping
        FROM observations o JOIN runs r ON r.id = o.run_id
        WHERE r.search_id = ? AND r.status IN ('ok', 'partial')`,
     )
@@ -143,7 +143,7 @@ export function listingObservations(
 ): DerivedObservation[] {
   return db
     .query<DerivedObservation, [number, number]>(
-      `SELECT o.run_id AS runId, o.listing_id AS listingId, o.price AS price
+      `SELECT o.run_id AS runId, o.listing_id AS listingId, o.price AS price, o.shipping AS shipping
        FROM observations o JOIN runs r ON r.id = o.run_id
        WHERE o.listing_id = ? AND r.status IN ('ok', 'partial') AND r.id <> ?
        ORDER BY o.run_id`,

@@ -313,6 +313,8 @@ describe("availability and details", () => {
       postedAt: null,
       location: "Austin, Texas",
     });
+    // Said wherever its details are shown, so an empty description isn't mistaken for none.
+    expect(facebook.detailsLimit).toContain("no description");
     expect(
       await facebook.details?.(ref, ctx(at({ body: fixture("facebook", "item-gone.html") }).http)),
     ).toBeNull();

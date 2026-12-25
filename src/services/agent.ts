@@ -367,14 +367,18 @@ export async function listingPhotos(
       ? [listing.image_url]
       : [];
   // Only some sites can be asked for a listing's details: elsewhere the thumbnail is all there is.
-  const canFetch = env.sources.find((s) => s.name === listing.source)?.capabilities.has("details");
-  const note = !details
-    ? canFetch
-      ? "Only the thumbnail: fetch the description and every photo with listings → details first."
-      : `Only the thumbnail: ${listing.source} listings' details can't be fetched, so open the listing on its site for more photos.`
-    : all.length === 0
-      ? "This listing has no photos."
-      : null;
+  const source = env.sources.find((s) => s.name === listing.source);
+  const canFetch = source?.capabilities.has("details");
+  const note =
+    details && source?.detailsLimit
+      ? source.detailsLimit
+      : !details
+        ? canFetch
+          ? "Only the thumbnail: fetch the description and every photo with listings → details first."
+          : `Only the thumbnail: ${listing.source} listings' details can't be fetched, so open the listing on its site for more photos.`
+        : all.length === 0
+          ? "This listing has no photos."
+          : null;
   const images: ListingPhotos["images"] = [];
   const skipped: ListingPhotos["skipped"] = [];
   for (const url of all.slice(opts.offset, opts.offset + Math.min(opts.max, MAX_PHOTOS))) {

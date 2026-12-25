@@ -184,6 +184,12 @@ export function badges(i: ResultItem, now = Date.now()): Badge[] {
   return out;
 }
 
+/** Shipping under the price: "free shipping", "+ $8.95 shipping", or nothing when unknown. */
+export function shippingText(i: Pick<ResultItem, "shipping">): string | null {
+  if (i.shipping === null) return null;
+  return i.shipping === 0 ? "free shipping" : `+ ${money(i.shipping)} shipping`;
+}
+
 /** The tag beside the price: the change from the price before (this run, in a search). */
 export function priceTag(i: ResultItem): { text: string; kind: "drop" | "rise" } | null {
   if (i.price === null || i.previousPrice === null || i.price === i.previousPrice) return null;

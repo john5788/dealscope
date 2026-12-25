@@ -219,6 +219,10 @@ describe("query generation", () => {
       "fenix8",
     ]);
     expect(generateQueries(want({ productIds: [5] }), MODELS)).toEqual(["m18 high output xc6.0"]);
+    // The part number as sellers write it, after the name.
+    expect(
+      generateQueries(want({ productIds: [5] }), MODELS, new Map([[5, "48-11-1865"]])),
+    ).toEqual(["m18 high output xc6.0", "48-11-1865"]);
   });
   test("a one-word line keeps its brand, and isn't run together", () => {
     expect(generateQueries(want({ productIds: [], line: M18.key }), MODELS)).toEqual([

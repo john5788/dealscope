@@ -146,7 +146,9 @@ function decimalStates(title: readonly string[], n: number): boolean {
  *     ("Fenix 5", "Fenix 7s", "a7 III", "1000XM4"), and leaves it unstated when it gives none
  *     ("Garmin Fenix", "Garmin Fenix E").
  *   - A size ("51mm") isn't a model number: another size of its unit conflicts ("47mm"); none is
- *     unstated. Its number as a decimal states it ("6.0" or "xc6.0" for "6ah").
+ *     unstated. Its number as a decimal states it ("6.0" or "xc6.0" for "6ah"). Nor is a bare
+ *     decimal ("3.0"): the same number with a unit ("3.0Ah") or on a code ("CP3.0") states it,
+ *     another decimal ("2.0Ah") conflicts.
  */
 export function modelCheck(query: string, title: string): ModelCheck {
   // The catalog's tokens: sizes written "51 mm", "51MM" or "solar51mm" all read as "51mm".
@@ -182,6 +184,17 @@ export function modelCheck(query: string, title: string): ModelCheck {
       continue;
     }
     if (tSet.has(tok)) continue;
+    // A bare decimal ("3.0") is a capacity or a size without its unit, never a model number: the
+    // title states it with a unit ("3.0Ah", "3.0 Ah") or on a code ("CP3.0"), or leaves the size out.
+    if (/^\d+\.\d+$/.test(tok)) {
+      const n = Number(tok);
+      if (decimalStates(t, n) || t.some((x) => unitOf(x)?.number === n)) continue;
+      // Another decimal in the title is another size: "2.0Ah" for "3.0".
+      const other = title.match(/\d+\.\d+/g)?.find((x) => Number(x) !== n);
+      if (other) return done({ kind: "size", size: tok, other });
+      unstated.size = true;
+      continue;
+    }
     if (tok.length >= 2) {
       // A model that starts with a number ("4p") is told apart by the number after its name
       // ("Pocket 4"); a code that starts with letters ("m18") by a code of its shape ("m12"), not

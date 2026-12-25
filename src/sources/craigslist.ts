@@ -328,6 +328,7 @@ export async function fetchRegions(ctx: SourceContext): Promise<CraigslistRegion
 export const craigslist: Source<CraigslistSettings> = {
   name: "craigslist",
   displayName: "Craigslist",
+  local: true,
   capabilities: new Set(["search", "paging", "availability", "details"]),
   settings: craigslistSettings,
   configured: () => ({ ok: true }),

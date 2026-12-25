@@ -3,7 +3,7 @@
 // service is called. Built from the Census Gazetteer by scripts/build-places.ts.
 import placesText from "./data/places.txt" with { type: "text" };
 import zipsText from "./data/zips.txt" with { type: "text" };
-import type { SearchLocation } from "./location.ts";
+import { distanceMiles, type SearchLocation } from "./location.ts";
 import { normalizeText } from "./text.ts";
 
 export interface Place {
@@ -119,6 +119,90 @@ export function findPlaces(query: string, limit = 10): Place[] {
     if (out.length >= limit) break;
   }
   return out.map(strip);
+}
+
+const STATE_NAMES: Record<string, string> = {
+  alabama: "AL",
+  alaska: "AK",
+  arizona: "AZ",
+  arkansas: "AR",
+  california: "CA",
+  colorado: "CO",
+  connecticut: "CT",
+  delaware: "DE",
+  "district of columbia": "DC",
+  florida: "FL",
+  georgia: "GA",
+  hawaii: "HI",
+  idaho: "ID",
+  illinois: "IL",
+  indiana: "IN",
+  iowa: "IA",
+  kansas: "KS",
+  kentucky: "KY",
+  louisiana: "LA",
+  maine: "ME",
+  maryland: "MD",
+  massachusetts: "MA",
+  michigan: "MI",
+  minnesota: "MN",
+  mississippi: "MS",
+  missouri: "MO",
+  montana: "MT",
+  nebraska: "NE",
+  nevada: "NV",
+  "new hampshire": "NH",
+  "new jersey": "NJ",
+  "new mexico": "NM",
+  "new york": "NY",
+  "north carolina": "NC",
+  "north dakota": "ND",
+  ohio: "OH",
+  oklahoma: "OK",
+  oregon: "OR",
+  pennsylvania: "PA",
+  "puerto rico": "PR",
+  "rhode island": "RI",
+  "south carolina": "SC",
+  "south dakota": "SD",
+  tennessee: "TN",
+  texas: "TX",
+  utah: "UT",
+  vermont: "VT",
+  virginia: "VA",
+  washington: "WA",
+  "west virginia": "WV",
+  wisconsin: "WI",
+  wyoming: "WY",
+};
+
+/**
+ * The places a listing's "City, ST" or "City, State" names: exact names only, every place of
+ * that name in the state (a few states have two). Anything else ("Irvine area", a neighbourhood)
+ * names none.
+ */
+function placesNamed(label: string): PlaceRow[] {
+  const m = /^\s*([^,]+),\s*([A-Za-z .]+?)\s*$/.exec(label);
+  if (!m) return [];
+  const rawState = (m[2] as string).trim();
+  const state = STATES.has(rawState.toUpperCase())
+    ? rawState.toUpperCase()
+    : STATE_NAMES[rawState.toLowerCase()];
+  if (!state) return [];
+  const key = normalizeText(m[1] as string);
+  return places().filter((p) => p.key === key && p.state === state);
+}
+
+/**
+ * Whether a listing's place is beyond the search's radius: even its nearest edge (the place as a
+ * circle of its land area) is farther than the radius. False when the place can't be found.
+ */
+export function beyondRadius(label: string, search: SearchLocation): boolean {
+  const found = placesNamed(label);
+  if (found.length === 0) return false;
+  return found.every(
+    (p) => distanceMiles(search, p) - Math.sqrt(p.land / Math.PI) > search.radiusMiles,
+  );
 }
 
 export function toSearchLocation(place: Place, radiusMiles: number): SearchLocation {

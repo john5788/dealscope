@@ -13,6 +13,8 @@ import { getWant } from "../src/db/repo/wants.ts";
 import { applyMining } from "../src/services/catalog.ts";
 import { addClaim, ClaimError, resolveAttribute, withdrawClaim } from "../src/services/claims.ts";
 import { classifyListings } from "../src/services/classification.ts";
+import { scoreListings } from "../src/services/ranking.ts";
+import { results } from "../src/services/results.ts";
 import {
   createSearch,
   promoteSearch,
@@ -174,6 +176,21 @@ describe("creating wants", () => {
     );
   });
 
+  test("also searches a product's part number, as its listings write it", () => {
+    // Nothing shows how its part number is written: no query for the stored form.
+    expect(createWant(db, me, { productIds: [f51], createdBy: "user" }, T0).queries).toEqual([
+      "fenix 8 51mm amoled",
+      "fenix8 51mm amoled",
+    ]);
+    listing("Garmin Fenix 8 51mm AMOLED 010-02905-00 smartwatch");
+    listing("Garmin fenix 8 AMOLED 51mm (010-02905-00)");
+    expect(createWant(db, me, { productIds: [f51], createdBy: "user" }, T0).queries).toEqual([
+      "fenix 8 51mm amoled",
+      "010-02905-00",
+      "fenix8 51mm amoled",
+    ]);
+  });
+
   test("edits re-check products; queries can be replaced, archiving the old searches", () => {
     const w = createWant(db, me, { productIds: [f51], createdBy: "user" }, T0);
     expect(() => editWant(db, me, w.wantId, { productIds: [424242] }, T1)).toThrow(WantError);
@@ -213,6 +230,35 @@ describe("matches", () => {
       [w.wantId, someFenix],
     ]);
     expect(listChanges(db, friend)).toEqual([]);
+  });
+
+  test("the latest sighting's shipping reaches the score and the results", () => {
+    const free = listing("Garmin Fenix 8 51mm AMOLED");
+    const paid = listing("Garmin Fenix 8 51mm AMOLED black");
+    const s = createSearch(
+      db,
+      me,
+      { query: "garmin fenix 8", kind: "saved", createdBy: "user" },
+      T0,
+    );
+    const run = startRun(db, s.id, "ui", T1);
+    insertObservation(db, { runId: run.id, listingId: free, price: 500, shipping: 0, position: 0 });
+    insertObservation(db, {
+      runId: run.id,
+      listingId: paid,
+      price: 500,
+      shipping: 12.5,
+      position: 1,
+    });
+    finishRun(db, run.id, "ok", [], T1);
+    const scores = scoreListings(db, me, [free, paid], { query: null, now: T1 });
+    expect(scores.get(free)?.parts.map((p) => p.label)).toContain("free shipping");
+    expect(scores.get(paid)?.parts.map((p) => p.label)).not.toContain("free shipping");
+    const items = results(db, me, { searchId: s.id }, T1).items;
+    expect(Object.fromEntries(items.map((i) => [i.listingId, i.shipping]))).toEqual({
+      [free]: 0,
+      [paid]: 12.5,
+    });
   });
 
   test("a max price hides what's over it everywhere the want shows; under it again, it's back", () => {

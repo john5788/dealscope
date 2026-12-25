@@ -47,6 +47,8 @@ export interface ResultItem {
   imageUrl: string | null;
   location: string | null;
   price: number | null;
+  /** Shipping cost when the site gave one: 0 is free, null unknown (or local pickup). */
+  shipping: number | null;
   firstPrice: number | null;
   /** The price before this run's (in a search), or before the newest one (elsewhere). */
   previousPrice: number | null;
@@ -233,6 +235,7 @@ export function results(
       imageUrl: l?.image_url ?? null,
       location: l?.location ?? null,
       price: p.current,
+      shipping: obs.at(-1)?.shipping ?? null,
       firstPrice: p.first,
       previousPrice,
       firstSeenAt: l?.first_seen_at ?? "",

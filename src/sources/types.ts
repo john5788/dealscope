@@ -125,4 +125,11 @@ export interface Source<S = unknown> {
   search(q: SourceQuery<S>, ctx: SourceContext): Promise<SourcePage>;
   check?(listing: ListingRef, ctx: SourceContext): Promise<Availability>;
   details?(listing: ListingRef, ctx: SourceContext): Promise<ListingDetails | null>;
+  /**
+   * It searches around a location, and its listings say where they are: listings beyond the
+   * search's radius are dropped, since some sites pad results with farther ones.
+   */
+  local?: boolean;
+  /** What its details never include, said wherever they're shown ("no description logged out"). */
+  detailsLimit?: string;
 }

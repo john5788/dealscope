@@ -14,6 +14,7 @@ import {
   type ResultItem,
   type ResultSort,
   scoreParts,
+  shippingText,
   sourceLabel,
 } from "../format.ts";
 import * as act from "./actions.ts";
@@ -228,6 +229,7 @@ export function resultsTable(items: readonly ResultItem[], host: TableHost): HTM
         "td",
         { class: "num price" },
         h("div", null, money(i.price)),
+        shippingText(i) && h("div", { class: "muted small" }, shippingText(i)),
         tag && h("div", { class: ["tag", `tag-${tag.kind}`] }, tag.text),
       ),
       h("td", null, sourceLabel(i.source)),

@@ -2,7 +2,7 @@
 // Wants (design §7.1, §7.3): specific catalog products or a whole product line, matched against
 // the whole shared listing pool, with generated searches. Personal: every call acts for one user.
 import type { Database } from "bun:sqlite";
-import { getModel, loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
+import { codesOf, getModel, loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
 import { insertChange } from "../db/repo/changes.ts";
 import { listingsClaimedAs } from "../db/repo/claims.ts";
 import {
@@ -10,7 +10,12 @@ import {
   listingsInLineOnly,
   listingsWithCandidates,
 } from "../db/repo/classifications.ts";
-import { listingChecks, listingObservations, removeOrphanListings } from "../db/repo/listings.ts";
+import {
+  getListings,
+  listingChecks,
+  listingObservations,
+  removeOrphanListings,
+} from "../db/repo/listings.ts";
 import { listRuns } from "../db/repo/runs.ts";
 import { type Actor, insertSearch, listSearches, updateSearch } from "../db/repo/searches.ts";
 import {
@@ -37,7 +42,7 @@ import {
   scopeModels,
   type WantSpec,
 } from "../domain/matching.ts";
-import { titleTokens } from "../domain/normalize.ts";
+import { normalizeMpns, spellingOf, titleTokens } from "../domain/normalize.ts";
 import { parseQuery } from "../domain/query-syntax.ts";
 import { byExactScore, type RankingWeights, type ScorePart } from "../domain/ranking.ts";
 import { wantDue } from "../domain/schedule.ts";
@@ -210,7 +215,11 @@ export function createWant(
       createdAt: at,
     });
     const want = getWant(db, userId, wantId) as WantRow;
-    const queries = generateQueries(specOf(want), catalog.models);
+    const queries = generateQueries(
+      specOf(want),
+      catalog.models,
+      partNumberQueries(db, catalog, productIds),
+    );
     const searchIds = queries.map((q) =>
       insertSearch(db, {
         userId,
@@ -595,6 +604,36 @@ export function deleteWant(db: Database, userId: number, wantId: number): WantRo
   deleteWantRow(db, userId, wantId);
   removeOrphanListings(db);
   return want;
+}
+
+/**
+ * Each product's part number as sellers write it, for its own query: the one its listings and
+ * names give most often ("48-11-2430"). None when nothing shows how it's written: the stored form
+ * ("48112430") isn't how sellers write it. Barcodes aren't searched.
+ */
+function partNumberQueries(
+  db: Database,
+  catalog: Catalog,
+  productIds: readonly number[],
+): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const id of productIds) {
+    // Only codes today's rules accept: one stored before a rule tightened ("2PACK") isn't searched.
+    const codes = codesOf(db, id).filter((c) => !c.startsWith("G") && normalizeMpns(c)[0] === c);
+    if (codes.length === 0) continue;
+    const m = catalog.models.find((x) => x.id === id);
+    const listings = [...getListings(db, listingsClassifiedAs(db, [id]).slice(0, 200)).values()];
+    const texts = [
+      ...(m ? [m.displayName, ...m.aliases] : []),
+      ...listings.flatMap((l) => [l.title, ...(l.mpn ? [l.mpn] : [])]),
+    ];
+    const spelled = codes
+      .map((c) => spellingOf(c, texts))
+      .filter((s) => s !== null)
+      .sort((a, b) => b.count - a.count)[0];
+    if (spelled) out.set(id, spelled.text);
+  }
+  return out;
 }
 
 /** The want's generated queries, active ones only. */

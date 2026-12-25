@@ -61,6 +61,29 @@ describe("titleSimilarity", () => {
   });
 });
 
+describe("a bare decimal in the query", () => {
+  const q = "milwaukee m12 3.0 battery";
+  test("is a size: stated with a unit or on a code, not a model number", () => {
+    for (const title of [
+      "Milwaukee M12 12V 3.0 Ah Lithium-Ion Battery (48-11-2430)",
+      "Milwaukee M12 XC 3.0 12V 3.0Ah",
+      "Milwaukee M12 CP3.0 Battery",
+    ])
+      expect(modelCheck(q, title)).toEqual({
+        mismatch: null,
+        unstated: { model: false, size: false },
+      });
+    expect(modelCheck(q, "Milwaukee M12 battery").unstated).toEqual({ model: false, size: true });
+  });
+  test("another decimal is another size", () => {
+    expect(modelCheck(q, "Milwaukee M12 2.0Ah battery").mismatch).toEqual({
+      kind: "size",
+      size: "3.0",
+      other: "2.0",
+    });
+  });
+});
+
 describe("isModelTokenMismatch", () => {
   test("a query model token missing from the title is a mismatch", () => {
     expect(isModelTokenMismatch("DJI OSMO Pocket 4P", "DJI OSMO POCKET 4 - CREATOR COMBO")).toBe(

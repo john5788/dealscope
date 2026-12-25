@@ -318,6 +318,8 @@ describe("part numbers in text", () => {
     expect(codesIn("Sony ILCE-7M4/B body")).toContain("ILCE7M4");
     expect(codesIn("Garmin Fenix 8 47mm AMOLED")).toEqual([]);
     expect(codesIn("Sony a7 IV 28-70mm")).toEqual([]);
+    // A count isn't a code: it would tie every 2-pack, of any product, together.
+    expect(codesIn("Milwaukee M12 CP3.0 2-Pack 2PK 48-11-2430")).toEqual(["48112430"]);
   });
 });
 
