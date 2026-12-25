@@ -156,11 +156,23 @@ export function sellerQuestions(notes: readonly ModelNote[]): string[] {
  * marketplaces, words in the title. Every criterion given must match; a note with none matches
  * nothing (a vague note stays a note).
  */
+/**
+ * A Latin letter right next to a Cyrillic or Greek one in the same word: look-alike letters
+ * ("MіІwaukеe" spelled with Cyrillic і and е), common in counterfeits and in listings dodging
+ * filters, in any category. A symbol before a number ("α7") isn't this.
+ */
+const MIXED_ALPHABETS =
+  /\p{Script=Latin}[\p{Script=Cyrillic}\p{Script=Greek}]|[\p{Script=Cyrillic}\p{Script=Greek}]\p{Script=Latin}/u;
+
 export function scamWarnings(
   listing: { title: string; price: number | null; source: string },
   notes: readonly ModelNote[],
 ): string[] {
   const out: string[] = [];
+  if (MIXED_ALPHABETS.test(listing.title))
+    out.push(
+      "the title spells words with look-alike letters from another alphabet: often a counterfeit, or a listing dodging filters",
+    );
   const tokens = titleTokens(listing.title);
   for (const n of notes) {
     if (n.kind !== "scam_pattern" || n.retiredAt) continue;

@@ -428,7 +428,7 @@ export function listingPricing(
       questions: [],
       timing: [],
       pricedToGo: null,
-      scam: [],
+      scam: scamWarnings({ title: listing.title, price, source: listing.source }, []),
     };
   }
   const comps = comparables(

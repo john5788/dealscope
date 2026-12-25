@@ -137,6 +137,22 @@ describe("product notes", () => {
     ]);
   });
 
+  test("look-alike letters from another alphabet warn, in any category", () => {
+    const warn = (title: string) => scamWarnings({ title, price: 60, source: "ebay" }, []);
+    // "Milwaukee" spelled with Cyrillic і and е.
+    expect(warn("2 PCS MіІwaukеe 48-11-2460 M12 battery")).toEqual([
+      "the title spells words with look-alike letters from another alphabet: often a counterfeit, or a listing dodging filters",
+    ]);
+    // Sony's own "α7", accented Latin, and a whole word in another alphabet are fine.
+    for (const title of [
+      "Sony α7RM4 body",
+      "Garmin fēnix 8",
+      "Café racer helmet",
+      "Canon R5 Москва",
+    ])
+      expect(warn(title)).toEqual([]);
+  });
+
   test("scam_pattern notes warn about matching listings", () => {
     const n = note("scam_pattern", "fake Fenix 8s from new FB accounts with stock photos, ~$150", {
       price_below: 250,

@@ -117,6 +117,8 @@ describe("isModelTokenMismatch", () => {
     expect(check("sony a7 iv", "Sony A7 III body").mismatch).toEqual({ kind: "number" });
     expect(check("sony a7 iv", "Sony Alpha A7IV body").mismatch).toBeNull();
     expect(check("sony a7 iv", "Sony A7R IV body").mismatch).toEqual({ kind: "number" });
+    for (const title of ["Sony A7R3 body", "Sony a7r4 kit", "Sony a7s3 used"])
+      expect(check("sony a7 iv", title).mismatch).toEqual({ kind: "number" });
     // The word before a letter-first code may be a brand: the number after it isn't a rival.
     for (const title of [
       "MILWAUKEE 48-11-1865 18V 6AH LITHIUM ION BATTERY (B26012122)",

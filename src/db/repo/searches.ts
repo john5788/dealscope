@@ -174,15 +174,15 @@ export function unmarkWrongInSearch(
   );
 }
 
-/** Listings marked as the wrong product for this search. */
-export function wrongInSearch(db: Database, searchId: number): Set<number> {
-  return new Set(
+/** Listings marked as the wrong product for this search, with who marked them. */
+export function wrongInSearch(db: Database, searchId: number): Map<number, "user" | "agent"> {
+  return new Map(
     db
-      .query<{ id: number }, [number]>(
-        "SELECT listing_id AS id FROM search_wrong_products WHERE search_id = ?",
+      .query<{ id: number; by: "user" | "agent" }, [number]>(
+        "SELECT listing_id AS id, by FROM search_wrong_products WHERE search_id = ?",
       )
       .all(searchId)
-      .map((r) => r.id),
+      .map((r) => [r.id, r.by]),
   );
 }
 

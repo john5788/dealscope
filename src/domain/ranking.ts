@@ -95,6 +95,8 @@ export interface RankInput {
   want: { level: MatchLevel; reasons: readonly string[] } | null;
   /** You said it's the wrong product for the search being viewed. */
   wrongHere: boolean;
+  /** Who said so: you, or your assistant. */
+  wrongHereBy?: "user" | "agent" | undefined;
   /**
    * Only an auction (no Buy It Now): its price is the current bid. Price drops, targets and retail
    * don't apply, and the bid counts toward the price score only near the end (auctionRampHours).
@@ -355,7 +357,13 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
   if (mineReasons.includes("not_interested")) addForReason(w.passed, "you passed on it");
   else if (input.mark?.verdict === "passed") add(w.passed, "you passed on it");
   if (mine?.vote === 1) add(w.thumbsUp, "you liked it");
-  if (input.wrongHere) add(w.wrongProduct, "you said it's the wrong product for this search");
+  if (input.wrongHere)
+    add(
+      w.wrongProduct,
+      input.wrongHereBy === "agent"
+        ? "your assistant said it's the wrong product for this search"
+        : "you said it's the wrong product for this search",
+    );
 
   // Damaged, for parts or bad condition: from your feedback or a condition signal, counted once.
   for (const s of BAD_STATES) {

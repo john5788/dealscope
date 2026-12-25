@@ -137,7 +137,7 @@ function decimalStates(title: readonly string[], n: number): boolean {
  *     "wh 1000xm5" doesn't). Queries without a model number ("garmin watch") never mismatch.
  *   - A model token of two or more characters ("4p", "m18", "1000xm5") conflicts when the title
  *     has a code of the same shape ("m12" for "m18", "1000xm4" for "1000xm5"), the same code with
- *     letters after it ("x100f" for "x100", "a7r" for "a7"), or, for one that
+ *     letters after it ("x100f" for "x100", "a7r" or "a7r3" for "a7"), or, for one that
  *     starts with a number, gives its name another short number ("Pocket 4" for "pocket 4p"). A
  *     title that just doesn't give it leaves it unstated: "Milwaukee 48-11-1865 6Ah" or
  *     "Milwaukee 8.0" for "milwaukee m18".
@@ -188,8 +188,9 @@ export function modelCheck(query: string, title: string): ModelCheck {
       // by whatever number follows the word before it ("Milwaukee 48-11-1865", "Milwaukee 8.0").
       const next = named && /^\d/.test(tok) ? afterName(name, tok).others : [];
       const shape = shapeOf(tok);
-      // A sibling: the same code with letters after it ("x100f" for "x100", "a7r" for "a7").
-      const sibling = (x: string) => x.startsWith(tok) && /^[a-z]+$/.test(x.slice(tok.length));
+      // A sibling: the same code with letters after it, and maybe its own number ("x100f" for
+      // "x100", "a7r" or "a7r3" for "a7").
+      const sibling = (x: string) => x.startsWith(tok) && /^[a-z]+\d*$/.test(x.slice(tok.length));
       const conflict =
         next.some((x) => SHORT_NUMBER.test(x)) ||
         (shape !== "#" && t.some((x) => /\d/.test(x) && shapeOf(x) === shape)) ||

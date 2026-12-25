@@ -246,6 +246,9 @@ describe("adjustments", () => {
       "you said it's the wrong product for this search",
     );
     expect(reasons({ wrongHere: true })).not.toContain("you gave it 👎");
+    expect(reasons({ wrongHere: true, wrongHereBy: "agent" })).toContain(
+      "your assistant said it's the wrong product for this search",
+    );
   });
 
   test("every 👎 costs at least a bare one, whatever its reasons", () => {
