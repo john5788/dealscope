@@ -492,6 +492,22 @@ describe("owner tools", () => {
     expect(() => lineFor(db, "milwaukee", "Milwaukee")).toThrow(CatalogError);
   });
 
+  test("a rename sorts listings again: its name is how titles match it", () => {
+    const { db, owner } = testDb();
+    mineInto(db);
+    const kit = idOf(db, KIT);
+    listing(db, "Milwaukee M18 Zorblat");
+    const before = catalogVersion(db);
+    renameModel(db, owner, kit, "Milwaukee M18 Zorblat starter kit", T1);
+    expect(catalogVersion(db)).toBeGreaterThan(before);
+    // Every listing is sorted against the catalog as it is now.
+    expect(staleListings(db, catalogVersion(db))).toEqual([]);
+    // The same name again changes nothing.
+    const now = catalogVersion(db);
+    renameModel(db, owner, kit, "Milwaukee M18 Zorblat starter kit", T1);
+    expect(catalogVersion(db)).toBe(now);
+  });
+
   test("reject and restore reclassify", () => {
     const { db, owner } = testDb();
     mineInto(db);

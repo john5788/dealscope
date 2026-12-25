@@ -440,7 +440,14 @@ export function renameModel(
   const m = liveModel(db, modelId);
   const name = displayName.trim().replace(/\s+/g, " ");
   if (!name) throw new CatalogError("Give the product a name.");
-  setModelNames(db, modelId, { displayName: name }, at);
+  // A product's name is how titles are matched to it by words: listings are sorted again.
+  db.transaction(() => {
+    setModelNames(db, modelId, { displayName: name }, at);
+    if (name !== m.displayName) {
+      bumpCatalogVersion(db, at);
+      reclassifyStale(db, at);
+    }
+  })();
   return m.displayName;
 }
 
