@@ -39,6 +39,18 @@ const base = (over: Partial<RankInput> = {}): RankInput => ({
 const delta = (over: Partial<RankInput>) => rank(base(over)).value - rank(base()).value;
 const reasons = (over: Partial<RankInput>) => rank(base(over)).reasons;
 
+describe("condition", () => {
+  test("new is new; open box and refurbished count as used", () => {
+    const points = (condition: RankInput["condition"]) => rank(base({ condition })).value;
+    expect(points("new") - points("used")).toBe(4);
+    expect(points("open_box")).toBe(points("used"));
+    expect(points("refurbished")).toBe(points("used"));
+    expect(rank(base({ condition: "open_box" })).parts.map((p) => p.label)).toContain(
+      "condition: open box (used)",
+    );
+  });
+});
+
 describe("adjustments", () => {
   const cases: [string, Partial<RankInput>, number, string][] = [
     [

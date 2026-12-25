@@ -275,9 +275,11 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
   }
 
   const cond = input.condition ?? "";
-  if (cond === "new" || cond === "open_box" || cond === "refurbished")
-    addBase(w.conditionNew, `condition: ${cond.replace("_", " ")}`);
+  // New is new; open box and refurbished are used, as everywhere else.
+  if (cond === "new") addBase(w.conditionNew, "condition: new");
   else if (cond === "used") addBase(w.conditionUsed, "condition: used");
+  else if (cond === "open_box" || cond === "refurbished")
+    addBase(w.conditionUsed, `condition: ${cond.replace("_", " ")} (used)`);
   if (input.shipping === 0) {
     addBase(w.freeShipping, "free shipping");
     reasons.push("free shipping");

@@ -31,6 +31,19 @@ export function putAsking(
 }
 
 /** A fresh cached summary, or null. Expired rows are never returned. */
+/**
+ * Drop cached asking prices: one product's in one condition, or all of them. A summary is only
+ * as good as the sorting it was made with, so a catalog change or a new release makes it stale.
+ */
+export function clearAsking(db: Database, target?: { modelId: number; condition: string }): void {
+  if (target)
+    db.run(
+      "DELETE FROM comps_cache WHERE source = 'ebay_asking' AND model_id = ? AND condition = ?",
+      [target.modelId, target.condition],
+    );
+  else db.run("DELETE FROM comps_cache WHERE source = 'ebay_asking'");
+}
+
 export function getAsking(
   db: Database,
   modelId: number,

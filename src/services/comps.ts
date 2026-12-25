@@ -8,6 +8,7 @@ import { listingsClaimedAs } from "../db/repo/claims.ts";
 import { listingsClassifiedAs } from "../db/repo/classifications.ts";
 import {
   type CachedAsking,
+  clearAsking,
   getAsking,
   getCalibrationRow,
   putAsking,
@@ -59,8 +60,9 @@ export interface CompsTarget {
   condition: CompCondition;
 }
 
+/** New is new; open box, refurbished and every other grade is used (the owner's rule). */
 export const conditionGroup = (c: string | null | undefined): CompCondition =>
-  c === "new" || c === "open_box" ? "new" : "used";
+  c === "new" ? "new" : "used";
 
 const DAY = 86_400_000;
 const days = (from: string, to: string) => Math.max(0, (Date.parse(to) - Date.parse(from)) / DAY);
@@ -341,7 +343,9 @@ export async function refreshAsking(
     )[0] ?? null;
   return deps.db.transaction(() => {
     const summary = askingSummary(kept);
+    // Nothing on eBay is this product now: the old prices go too, rather than pass for fresh.
     if (summary) putAsking(deps.db, model.id, target.condition, { summary, category }, now);
+    else clearAsking(deps.db, { modelId: model.id, condition: target.condition });
     return getAsking(deps.db, model.id, target.condition, now);
   })();
 }

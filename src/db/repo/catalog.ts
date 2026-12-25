@@ -4,6 +4,7 @@
 // stored here (design §7.7). (The table and column names say "model"; each row is one product.)
 import type { Database } from "bun:sqlite";
 import type { Catalog, CatalogModel, ProductLine } from "../../domain/classify.ts";
+import { clearAsking } from "./comps.ts";
 
 export type ModelStatus = "provisional" | "established" | "rejected";
 
@@ -41,6 +42,8 @@ export function catalogVersion(db: Database): number {
 
 /** A catalog change: classifications made against an older version get re-run. */
 export function bumpCatalogVersion(db: Database, at: string): number {
+  // eBay's listings behind each cached asking price were sorted under the old catalog.
+  clearAsking(db);
   const row = db
     .query<{ v: number }, [string]>(
       "UPDATE catalog_state SET version = version + 1, updated_at = ? WHERE id = 1 RETURNING version AS v",

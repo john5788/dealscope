@@ -4,7 +4,7 @@
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
-import { getModel, getModelByKey } from "../src/db/repo/catalog.ts";
+import { bumpCatalogVersion, getModel, getModelByKey } from "../src/db/repo/catalog.ts";
 import { getAsking, purgeExpiredAsking } from "../src/db/repo/comps.ts";
 import { insertSearch } from "../src/db/repo/searches.ts";
 import { recordAvailabilityCheck } from "../src/services/availability.ts";
@@ -119,6 +119,50 @@ describe("eBay asking prices and the estimate", () => {
 
   test("without eBay keys there's nothing to fetch", async () => {
     expect(await refreshAsking({ db, ebay: null }, target)).toBeNull();
+  });
+
+  test("open box and refurbished are used prices; only new is new", async () => {
+    const { http } = fakeHttp(
+      ebayAskingRoute(
+        [
+          ...[900, 910, 920].map((price) => ({
+            title: "Garmin Fenix 8 51mm AMOLED",
+            price,
+            condition: "new",
+          })),
+          { title: "Garmin Fenix 8 51mm AMOLED", price: 700, condition: "open_box" },
+          { title: "Garmin Fenix 8 51mm AMOLED", price: 650, condition: "refurbished" },
+          { title: "Garmin Fenix 8 51mm AMOLED", price: 600, condition: "used" },
+        ],
+        NOW,
+      ),
+    );
+    const deps = { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) };
+    await refreshAsking(deps, { modelId: f51, condition: "new" });
+    await refreshAsking(deps, { modelId: f51, condition: "used" });
+    expect(getAsking(db, f51, "new", NOW)?.summary.count).toBe(3);
+    expect(getAsking(db, f51, "used", NOW)?.summary.count).toBe(3);
+  });
+
+  test("a refresh that finds nothing drops the old prices instead of passing them off as fresh", async () => {
+    await refreshAsking(askingDeps(), target);
+    expect(getAsking(db, f51, "used", NOW)).not.toBeNull();
+    const { http } = fakeHttp(
+      ebayAskingRoute([{ title: "Garmin Fenix 8 watch", price: 560 }], NOW),
+    );
+    const got = await refreshAsking(
+      { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) },
+      target,
+    );
+    expect(got).toBeNull();
+    expect(getAsking(db, f51, "used", NOW)).toBeNull();
+  });
+
+  test("a catalog change drops every cached asking price: they were sorted under the old one", async () => {
+    await refreshAsking(askingDeps(), target);
+    expect(getAsking(db, f51, "used", NOW)).not.toBeNull();
+    bumpCatalogVersion(db, NOW);
+    expect(getAsking(db, f51, "used", NOW)).toBeNull();
   });
 });
 
