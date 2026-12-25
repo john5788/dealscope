@@ -244,6 +244,72 @@ describe("a sibling with a longer name", () => {
   });
 });
 
+describe("a product whose edition the title leaves out", () => {
+  // The Fenix 8 catalog as one owner had it: no name has "Sapphire" right after the line.
+  const line = { key: "garmin|fenix 8", name: "Garmin Fenix 8" };
+  const named = (id: number, displayName: string, aliases: string[] = []): CatalogModel => ({
+    id,
+    key: `k${id}`,
+    brand: "garmin",
+    line,
+    displayName,
+    status: "established",
+    aliases,
+  });
+  const idx = indexCatalog({
+    version: 1,
+    models: [
+      named(1, "Garmin fenix 8 51mm AMOLED Sapphire Titanium 010-02905-20"),
+      named(2, "Garmin Fenix 8 AMOLED 51mm 010-02905-00"),
+      named(3, "Garmin Fenix 8 Pro AMOLED Sapphire 51mm Adventure 010-03199-10", ["graphite"]),
+      named(4, "Garmin Fenix 8 Pro 51mm AMOLED Sapphire (010-03199-00)", ["multisport"]),
+      named(5, "Garmin fenix 8 51mm Solar Sapphire DLC Titanium 010-02907-10"),
+      named(6, "Garmin fenix 8 47mm AMOLED Sapphire Titanium", [
+        "fenix 8 47mm",
+        "8 47mm amoled",
+        "47mm amoled sapphire",
+      ]),
+    ],
+    codes: new Map(),
+  });
+  const of = (title: string) =>
+    classify({ title, description: null, mpn: null, condition: null }, idx);
+
+  test("isn't it, whatever word comes after the line", () => {
+    // Neither "Pro" nor "Solar" anywhere: the 51mm AMOLED Sapphire.
+    expect(of("Garmin Fenix 8 Sapphire 51mm AMOLED Carbon Gray with Silicone Band").modelId).toBe(
+      1,
+    );
+    expect(of("Garmin Fenix 8 Sapphire 51mm *FACE ONLY*").modelId).toBe(1);
+    expect(of("Garmin Fenix 8 51mm Sapphire Titanium GPS Watch").modelId).toBe(1);
+    // Without a size, the 47mm is as likely.
+    expect(of("Garmin Fenix 8 Sapphire").candidates).toEqual([1, 6]);
+    expect(of("Garmin Fenix 8 Pro 51mm Sapphire").candidates.toSorted()).toEqual([3, 4]);
+  });
+
+  test("written as two words is still said", () => {
+    const z5 = { key: "acme|z5", name: "Acme Z5" };
+    const camera = (id: number, displayName: string): CatalogModel => ({
+      ...named(id, displayName),
+      brand: "acme",
+      line: z5,
+    });
+    const acme = indexCatalog({
+      version: 1,
+      models: [
+        camera(1, "Acme Z5 51mm Black Titanium"),
+        camera(2, "Acme Z5 51mm Silver"),
+        camera(3, "Acme Z5 Multisport 51mm Titanium"),
+      ],
+      codes: new Map(),
+    });
+    const title = "Acme Z5 Titanium Multi Sport";
+    expect(classify({ title, description: null, mpn: null, condition: null }, acme).modelId).toBe(
+      3,
+    );
+  });
+});
+
 describe("part numbers in text", () => {
   test("hyphenated, slashed or long codes count; sizes, words and model names don't", () => {
     expect(codesIn("Milwaukee 48-11-1865 battery")).toContain("48111865");

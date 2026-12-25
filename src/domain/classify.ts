@@ -28,7 +28,7 @@ import { FOR_REACH, forWordAt } from "./text.ts";
  * whenever a change would sort a listing differently: at startup, listings classified under older
  * rules are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 6;
+export const CLASSIFY_RULES = 7;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -374,9 +374,11 @@ function editionAfter(
   return null;
 }
 
-/** The title says the product's own edition somewhere, or it has none. */
+/** The title says the product's own edition somewhere ("multi sport" for "multisport"), or it has none. */
 function saysEdition(tokens: readonly string[], p: IndexedProduct): boolean {
-  return !p.edition || tokens.some((t) => canonical(t) === p.edition);
+  const e = p.edition;
+  if (!e) return true;
+  return tokens.some((t, i) => canonical(t) === e || canonical(t + (tokens[i + 1] ?? "")) === e);
 }
 
 /**
@@ -392,12 +394,13 @@ function otherEdition(
   brands: ReadonlySet<string>,
 ): boolean {
   const w = editionAfter(tokens, span, brands);
-  if (!w || !p.editions.has(w)) return false;
-  // Its own edition is another, and the title doesn't say it anywhere: "Fenix 8 AMOLED 51mm" isn't
-  // the "Fenix 8 Pro 51mm AMOLED".
+  if (!w) return false;
+  // The title puts a word that tells siblings apart where its own edition would go, and doesn't
+  // say that edition anywhere: "Fenix 8 AMOLED 51mm" and "Fenix 8 Sapphire 51mm" aren't the "Fenix
+  // 8 Pro 51mm AMOLED Sapphire", whether or not a sibling's name starts "Fenix 8 Sapphire".
   const own = p.edition;
-  if (own && own !== w && !saysEdition(tokens, p)) return true;
-  if (p.words.includes(w)) return false;
+  if (own && own !== w && p.vocabulary.has(w) && !saysEdition(tokens, p)) return true;
+  if (!p.editions.has(w) || p.words.includes(w)) return false;
   // "XC 6.0" for a product named "XC6.0".
   return !p.words.some((x) => x.startsWith(w) && /^\d/.test(x.slice(w.length)));
 }
