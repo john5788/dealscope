@@ -28,7 +28,7 @@ import { FOR_REACH, forWordAt } from "./text.ts";
  * whenever a change would sort a listing differently: at startup, listings classified under older
  * rules are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 7;
+export const CLASSIFY_RULES = 8;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -356,19 +356,21 @@ function otherCode(stated: readonly string[], p: IndexedProduct): boolean {
 
 /**
  * The first word after a line that could be an edition ("pro" in "Fenix 8 Pro", "solar" in
- * "Fenix 8 47mm Solar"): past sizes, a generation, listing words, brands, and the unit after a
- * bare number ("18-Volt", "47 mm").
+ * "Fenix 8 47mm Solar"): past sizes, a generation, listing words, brands, the unit after a bare
+ * number ("18-Volt", "47 mm"), and any word `keep` turns down.
  */
 function editionAfter(
   tokens: readonly string[],
   span: { end: number },
   brands: ReadonlySet<string>,
+  keep: (word: string) => boolean = () => true,
 ): string | null {
   for (let i = span.end; i < tokens.length; i++) {
     const t = tokens[i] as string;
     if (isUnitToken(t) || /^\d+(?:\.\d+)?$/.test(t) || NOT_PRODUCT_WORDS.has(t) || brands.has(t))
       continue;
     if (i > span.end && /^\d+(?:\.\d+)?$/.test(tokens[i - 1] as string) && !/\d/.test(t)) continue;
+    if (!keep(canonical(t))) continue;
     return canonical(t);
   }
   return null;
@@ -393,14 +395,14 @@ function otherEdition(
   p: IndexedProduct,
   brands: ReadonlySet<string>,
 ): boolean {
+  // The title never says its own edition, and the first word after the line that tells siblings
+  // apart is another: "Fenix 8 AMOLED 51mm", "Fenix 8 Sapphire 51mm" and "Fenix 8 GPS AMOLED
+  // Sapphire" aren't the "Fenix 8 Pro 51mm AMOLED Sapphire", whether or not a sibling's name starts
+  // "Fenix 8 Sapphire".
+  if (!saysEdition(tokens, p) && editionAfter(tokens, span, brands, (x) => p.vocabulary.has(x)))
+    return true;
   const w = editionAfter(tokens, span, brands);
-  if (!w) return false;
-  // The title puts a word that tells siblings apart where its own edition would go, and doesn't
-  // say that edition anywhere: "Fenix 8 AMOLED 51mm" and "Fenix 8 Sapphire 51mm" aren't the "Fenix
-  // 8 Pro 51mm AMOLED Sapphire", whether or not a sibling's name starts "Fenix 8 Sapphire".
-  const own = p.edition;
-  if (own && own !== w && p.vocabulary.has(w) && !saysEdition(tokens, p)) return true;
-  if (!p.editions.has(w) || p.words.includes(w)) return false;
+  if (!w || !p.editions.has(w) || p.words.includes(w)) return false;
   // "XC 6.0" for a product named "XC6.0".
   return !p.words.some((x) => x.startsWith(w) && /^\d/.test(x.slice(w.length)));
 }

@@ -282,6 +282,8 @@ describe("a product whose edition the title leaves out", () => {
     );
     expect(of("Garmin Fenix 8 Sapphire 51mm *FACE ONLY*").modelId).toBe(1);
     expect(of("Garmin Fenix 8 51mm Sapphire Titanium GPS Watch").modelId).toBe(1);
+    // Past a word no name has: "GPS" tells nothing apart.
+    expect(of("Garmin Fenix 8 GPS AMOLED Sapphire 51mm GPS / New Band Gray").modelId).toBe(1);
     // Without a size, the 47mm is as likely.
     expect(of("Garmin Fenix 8 Sapphire").candidates).toEqual([1, 6]);
     expect(of("Garmin Fenix 8 Pro 51mm Sapphire").candidates.toSorted()).toEqual([3, 4]);
