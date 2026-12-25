@@ -162,6 +162,16 @@ describe("undo", () => {
     expect(acts[0]).toMatchObject({ op: "add_claims", undoable: true });
     await undo(acts[0]?.id as number);
     expect(agentClaims()).toBe(0);
+    // One bad listing id: nothing is saved.
+    const failed = await refusal(
+      w.call("add_claims", w.owner, {
+        listingIds: [listing, 999999],
+        attr: "model",
+        value: "none",
+      }),
+    );
+    expect(failed).toMatchObject({ status: 404, message: "No such listing 999999." });
+    expect(agentClaims()).toBe(0);
     // The owner's own claim on the third listing stays.
     expect(
       w.db

@@ -56,6 +56,8 @@ export function addClaim(db: Database, userId: number, c: ClaimInput, at: string
     );
   }
   const { attr, value } = checkValue(c, db);
+  if (!db.query("SELECT 1 FROM listings WHERE id = ?").get(c.listingId))
+    throw new ClaimError(`No such listing ${c.listingId}.`);
   return db.transaction(() => {
     const id = insertClaim(
       db,

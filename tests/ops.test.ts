@@ -318,6 +318,23 @@ describe("comparables without enough data", () => {
     expect(r.note).toContain("Not enough data for a price range yet: 0 eBay asking prices");
     expect(r.note).toContain("Acme Zap 8 line's real sales stand in");
   });
+
+  test("a listing said to be no catalog product says so, not that the catalog doesn't know it", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    w.facebook.script = [page(item("a", 30, "Milwaukee M18 Battery Holder"))];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "milwaukee m18" });
+    await w.call("run_search", w.owner, { searchId: s.id });
+    const id = w.db.query<{ id: number }, []>("SELECT id FROM listings").get()?.id as number;
+    await w.call("add_claims", w.owner, { listingIds: [id], attr: "model", value: "none" });
+    const r = await w.call<{ comparables: unknown; note: string | null }>(
+      "get_comparables",
+      w.owner,
+      { listingId: id },
+    );
+    expect(r.comparables).toBeNull();
+    expect(r.note).toContain("said to be no catalog product");
+  });
 });
 
 describe("ids", () => {

@@ -415,7 +415,7 @@ async function sayWhichProduct(ctx: Ctx, v: ListingView) {
 const FLAG_WORDS: Record<string, string> = {
   accessory: "accessory",
   provisional: "product still being learned",
-  wrong_product: "said to be the wrong product",
+  not_a_product: "said to be no catalog product",
 };
 
 function classificationSection(ctx: Ctx, v: ListingView): HTMLElement {

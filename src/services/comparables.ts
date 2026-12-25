@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // get_comparables (design §8, §9.2): for a listing, a want, or a product. Live eBay
 // asking prices are fetched when the 6-hour summary is missing and eBay is set up.
+import { loadCatalog } from "../db/repo/catalog.ts";
 import { getAsking } from "../db/repo/comps.ts";
 import { getWant, listWants } from "../db/repo/wants.ts";
 import { MIN_POINTS } from "../domain/estimate.ts";
@@ -14,6 +15,7 @@ import {
   refreshAsking,
 } from "./comps.ts";
 import type { Env } from "./env.ts";
+import { viewsFor } from "./listing-facts.ts";
 import { ServiceError } from "./service-error.ts";
 import { wantPricingTargets } from "./wants.ts";
 
@@ -65,6 +67,10 @@ export async function comparablesFor(
     if (t.listingId !== undefined) {
       const p = listingPricing(db, userId, t.listingId, now());
       if (!p) throw new ServiceError("No such listing.", "not_found");
+      const flags = viewsFor(db, userId, [t.listingId], loadCatalog(db)).get(t.listingId)?.flags;
+      if (flags?.includes("not_a_product"))
+        note =
+          "This listing is said to be no catalog product (a claim), so there's nothing to compare it with.";
       return p.comparables?.target ?? null;
     }
     if (t.wantId !== undefined) {

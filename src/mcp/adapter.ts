@@ -305,7 +305,7 @@ export async function callTool(
     if (err instanceof OpError && err.status !== 500) {
       const hint =
         err.status === 400
-          ? ` (${def.name}'s fields: ${keysOf(def).join(", ") || "none"})`
+          ? ` (its fields: ${keysOf(def).join(", ") || "none"})`
           : err.status === 502
             ? " The marketplace failed; try again later or tell the user."
             : "";

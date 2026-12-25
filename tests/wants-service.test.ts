@@ -261,6 +261,14 @@ describe("matches", () => {
     expect(all.map((r) => r.listingId).sort()).toEqual([up, sold].sort());
   });
 
+  test("a claim that it's no catalog product takes it out of the want", () => {
+    const id = listing("Garmin Fenix 8 51mm AMOLED");
+    const w = createWant(db, me, { productIds: [f51], createdBy: "user" }, T0);
+    expect(wantMatches(db, me, w.wantId).map((m) => m.listingId)).toEqual([id]);
+    addClaim(db, me, { listingId: id, attr: "model", value: "none", by: "user" }, T1);
+    expect(wantMatches(db, me, w.wantId)).toEqual([]);
+  });
+
   test("your claim settles which product it is, and is noted as a new match", () => {
     const id = listing("Garmin Fenix 8 watch");
     const w = createWant(db, me, { productIds: [f51], createdBy: "user" }, T0);

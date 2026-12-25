@@ -116,7 +116,7 @@ function localSold(
     const l = listings.get(id);
     const v = views.get(id);
     if (!l || l.source === "ebay" || !v || r.resolve(v.modelId ?? -1) !== model.id) continue;
-    if (v.flags.includes("accessory") || v.flags.includes("wrong_product") || v.disputed.length)
+    if (v.flags.includes("accessory") || v.flags.includes("not_a_product") || v.disputed.length)
       continue;
     if (facts.signals.some((s) => EXCLUDED_SIGNALS.has(s)) || conditionGroup(l.condition) !== cond)
       continue;

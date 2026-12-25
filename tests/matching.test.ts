@@ -170,7 +170,7 @@ describe("match levels", () => {
     const f = facts({}, { claims: [claim("none", ME)] });
     expect(level(want(), f, ME)).toEqual({
       level: "mismatch",
-      reasons: ["said to be the wrong product"],
+      reasons: ["said to be no catalog product"],
     });
     expect(view(f, ME).modelId).toBeNull();
   });

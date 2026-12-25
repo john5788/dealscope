@@ -97,7 +97,7 @@ export function viewFor(
   );
   if (candidates.length === 0) flags.delete("ambiguous");
   flags.delete("provisional");
-  if (wrongProduct) flags.add("wrong_product");
+  if (wrongProduct) flags.add("not_a_product");
   if (modelId !== null && modelStatus(modelId) === "provisional") flags.add("provisional");
 
   return {
@@ -165,8 +165,8 @@ export function matchLevel(
       : { level: "mismatch", reasons: ["the text doesn't match"] };
   }
   if (view.flags.includes("accessory")) return { level: "mismatch", reasons: ["an accessory"] };
-  if (view.flags.includes("wrong_product"))
-    return { level: "mismatch", reasons: ["said to be the wrong product"] };
+  if (view.flags.includes("not_a_product"))
+    return { level: "mismatch", reasons: ["said to be no catalog product"] };
   if (view.modelId !== null && !scope.has(view.modelId))
     return { level: "mismatch", reasons: ["a different product"] };
   const wanted = view.candidates.filter((id) => scope.has(id));
