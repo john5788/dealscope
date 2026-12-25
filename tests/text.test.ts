@@ -5,6 +5,7 @@ import { isUsableAlias, trimFiller } from "../src/domain/normalize.ts";
 import {
   forTheSearched,
   isModelTokenMismatch,
+  modelCheck,
   modelMismatch,
   normalizeText,
   parsePrice,
@@ -91,6 +92,44 @@ describe("isModelTokenMismatch", () => {
     expect(modelMismatch("fujifilm x100v", "Fujifilm X100V silver")).toBeNull();
     expect(modelMismatch("fujifilm x100v", "Fujifilm X100F silver")).toEqual({ kind: "number" });
   });
+  test("what a title leaves out is unstated, not a conflict", () => {
+    const check = (q: string, t: string) => modelCheck(q, t);
+    // No "m18" at all: may be the right one.
+    expect(check("milwaukee m18 6ah", "Milwaukee 6.0 Ah Battery Brand New")).toEqual({
+      mismatch: null,
+      unstated: { model: true, size: false },
+    });
+    // The name with no number, or with a letter: unstated, not top-ranked either.
+    expect(check("garmin fenix 8 51mm", "Garmin Fenix E").unstated).toEqual({
+      model: true,
+      size: true,
+    });
+    // A size's number as a decimal states it; another decimal leaves it unstated.
+    expect(check("milwaukee m18 6ah", "Milwaukee M18 XC6.0 battery").unstated.size).toBe(false);
+    expect(check("milwaukee m18 6ah", "Milwaukee M18 XC5.0 battery").unstated.size).toBe(true);
+    // A code of the same shape, or another number after the name, is a conflict.
+    expect(check("milwaukee m18 6ah", "Milwaukee M12 6.0Ah battery").mismatch).toEqual({
+      kind: "number",
+    });
+    expect(check("sony wh 1000xm5", "Sony WH-1000XM4 headphones").mismatch).toEqual({
+      kind: "number",
+    });
+    expect(check("sony a7 iv", "Sony A7 III body").mismatch).toEqual({ kind: "number" });
+    expect(check("sony a7 iv", "Sony Alpha A7IV body").mismatch).toBeNull();
+    // A year isn't a code of the same shape as a number-only model.
+    expect(check("nvidia rtx 4090", "NVIDIA RTX graphics card 2024").mismatch).toBeNull();
+    // "M-18" is "M18"; "7,0 Ah" is 7.0 Ah.
+    expect(check("milwaukee m18 6ah", "Milwaukee M-18 6,0 Ah")).toEqual({
+      mismatch: null,
+      unstated: { model: false, size: false },
+    });
+    expect(check("milwaukee m18 6ah", "Milwaukee M18 7,0 Ah").mismatch).toEqual({
+      kind: "size",
+      size: "6ah",
+      other: "7ah",
+    });
+  });
+
   test("a title with the name but no number isn't a mismatch: it may be the right one", () => {
     expect(isModelTokenMismatch("garmin fenix 8", "Garmin Fenix")).toBe(false);
     expect(isModelTokenMismatch("garmin fenix 8", "Garmin Fenix E")).toBe(false);

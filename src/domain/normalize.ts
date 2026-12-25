@@ -25,6 +25,10 @@ const UNIT_ALIASES: Record<string, string> = {
   watts: "w",
   wh: "wh",
 };
+/** The unit words, longest first, for matching a unit right after a number. */
+const UNIT_WORDS = Object.keys(UNIT_ALIASES)
+  .sort((a, b) => b.length - a.length)
+  .join("|");
 const UNIT_TOKEN = /^(\d+(?:\.\d+)?)(mm|cm|in|gb|tb|mb|mp|mah|ah|oz|lb|v|w|wh)$/;
 
 /** Generation numerals. "i" (too common) and "x" (Fenix 6X isn't the tenth) are left out. */
@@ -53,6 +57,11 @@ function baseTokens(text: string): string[] {
     .toLowerCase()
     // 13" and 13'' are inches.
     .replace(/(\d)\s*(?:"|''|”|″)/g, "$1 inch ")
+    // Number formats: "1,000mAh" is a thousand; "7,0 Ah" (a decimal comma) is 7.0 before a unit.
+    .replace(/(\d),(\d{3})(?!\d)/g, "$1$2")
+    .replace(new RegExp(`(\\d),(\\d{1,2})(?=\\s*(?:${UNIT_WORDS})\\b)`, "g"), "$1.$2")
+    // One letter hyphenated onto a number is one model name: "M-18" is "M18".
+    .replace(/\b([a-z])-(\d+)\b/g, "$1$2")
     // Lowercased text has no "Q", so it can stand in for a decimal point while punctuation goes.
     .replace(/(\d)\.(\d)/g, "$1Q$2")
     .replace(/[^a-z0-9Q]+/g, " ")

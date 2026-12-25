@@ -105,52 +105,106 @@ export type ModelMismatch =
   /** Another size than the query's: "47mm" for "51mm". A title that gives no size isn't this. */
   | { kind: "size"; size: string; other: string };
 
+/** What the title leaves out of what the query names: it may be the right one, or may not. */
+export interface Unstated {
+  /** A model number ("m18", or the "8" of "fenix 8") the title doesn't give. */
+  model: boolean;
+  /** A size ("6ah", "51mm") the title doesn't give. */
+  size: boolean;
+}
+
+/** How a title compares with the model a query names: a conflict, or what it leaves out. */
+export interface ModelCheck {
+  mismatch: ModelMismatch | null;
+  unstated: Unstated;
+}
+
+/** "m18" → "m#", "1000xm5" → "#xm#": codes of one shape differ only in their numbers. */
+const shapeOf = (tok: string) => tok.replace(/\d+(?:\.\d+)?/g, "#");
+
+/** The title gives this size's number as a decimal: "6.0" or "xc6.0" for "6ah" (units get left off). */
+function decimalStates(title: readonly string[], n: number): boolean {
+  return title.some((x) => {
+    const m = /(\d+\.\d+)$/.exec(x);
+    return m !== null && Number(m[1]) === n;
+  });
+}
+
 /**
- * How the title is a different model than the query names, or null.
+ * How the title compares with the model the query names.
  *   - The word right before a model number ("fenix" in "fenix 8") is its product line: a title
  *     without it is a different product. Only a word of three or more letters counts ("wh" in
  *     "wh 1000xm5" doesn't). Queries without a model number ("garmin watch") never mismatch.
- *   - A model token of two or more characters ("4p", "1000xm5") must appear in the title.
- *   - A size ("51mm") isn't a model number: a title with another size conflicts ("47mm"), one
- *     that gives no size doesn't, since it may be the right one.
- *   - A lone digit ("fenix 8") is a model number only next to its name, so the title conflicts
- *     when it gives that name another number ("Fenix 5", "Fenix 7s") and never this one. A title
- *     with the name and no number ("Garmin Fenix") isn't a conflict: it may be the right one.
+ *   - A model token of two or more characters ("4p", "m18", "1000xm5") conflicts when the title
+ *     gives its name another number ("Pocket 4" for "pocket 4p") or has a code of the same shape
+ *     ("m12" for "m18", "1000xm4" for "1000xm5"). A title that just doesn't give it leaves it
+ *     unstated.
+ *   - A lone digit ("fenix 8") is a model number only next to its name or a model code ("a7 4"
+ *     for "a7 IV", "1000x 5" for "1000xm5"): the title conflicts when it gives that another number
+ *     ("Fenix 5", "Fenix 7s", "a7 III", "1000XM4"), and leaves it unstated when it gives none
+ *     ("Garmin Fenix", "Garmin Fenix E").
+ *   - A size ("51mm") isn't a model number: another size of its unit conflicts ("47mm"); none is
+ *     unstated. Its number as a decimal states it ("6.0" or "xc6.0" for "6ah").
  */
-export function modelMismatch(query: string, title: string): ModelMismatch | null {
+export function modelCheck(query: string, title: string): ModelCheck {
   // The catalog's tokens: sizes written "51 mm", "51MM" or "solar51mm" all read as "51mm".
   const t = titleTokens(title).flatMap(splitNumbered);
   const tSet = new Set(t);
   const q = titleTokens(query).flatMap(splitNumbered);
+  const unstated: Unstated = { model: false, size: false };
+  const done = (mismatch: ModelMismatch | null): ModelCheck => ({ mismatch, unstated });
+  /** What the title puts right after the name, besides this token. */
+  const afterName = (name: string, tok: string) => {
+    let same = false;
+    const others: string[] = [];
+    for (let j = 0; j < t.length - 1; j++) {
+      if (t[j] !== name) continue;
+      const next = t[j + 1] as string;
+      if (next === tok) same = true;
+      else others.push(next);
+    }
+    return { same, others };
+  };
   for (let i = 0; i < q.length; i++) {
     const tok = q[i] as string;
     if (!/\d/.test(tok)) continue;
     const name = q[i - 1];
     const named = name !== undefined && /^[a-z]{3,}$/.test(name);
-    if (named && !tSet.has(name)) return { kind: "name", name };
-    // A size is the product's, not its model number: another size conflicts, none is unknown.
+    if (named && !tSet.has(name)) return done({ kind: "name", name });
     const size = unitOf(tok);
     if (size) {
-      const other = t.find((x) => unitOf(x)?.unit === size.unit && x !== tok);
-      if (other && !tSet.has(tok)) return { kind: "size", size: tok, other };
+      if (tSet.has(tok) || decimalStates(t, size.number)) continue;
+      const other = t.find((x) => unitOf(x)?.unit === size.unit);
+      if (other) return done({ kind: "size", size: tok, other });
+      unstated.size = true;
       continue;
     }
+    if (tSet.has(tok)) continue;
     if (tok.length >= 2) {
-      if (!tSet.has(tok)) return { kind: "number" };
+      const next = named ? afterName(name, tok).others : [];
+      const shape = shapeOf(tok);
+      const conflict =
+        next.some((x) => /\d/.test(x) && !unitOf(x)) ||
+        (shape !== "#" && t.some((x) => /\d/.test(x) && shapeOf(x) === shape));
+      if (conflict) return done({ kind: "number" });
+      unstated.model = true;
       continue;
     }
-    if (!named) continue;
-    let other = false;
-    let same = false;
-    for (let j = 0; j < t.length - 1; j++) {
-      if (t[j] !== name) continue;
-      const next = t[j + 1] as string;
-      if (next === tok) same = true;
-      else if (SHORT_NUMBER.test(next)) other = true;
-    }
-    if (other && !same) return { kind: "number" };
+    // A lone number belongs to the name before it, or to the model code before it: "1000x 5" is
+    // how "1000xm5" reads, "a7 4" how "a7 IV" does.
+    const anchor = named ? name : name !== undefined && /\d/.test(name) ? name : undefined;
+    if (anchor === undefined) continue;
+    const after = afterName(anchor, tok);
+    if (after.same) continue;
+    if (after.others.some((x) => SHORT_NUMBER.test(x))) return done({ kind: "number" });
+    unstated.model = true;
   }
-  return null;
+  return done(null);
+}
+
+/** How the title is a different model than the query names, or null (see modelCheck). */
+export function modelMismatch(query: string, title: string): ModelMismatch | null {
+  return modelCheck(query, title).mismatch;
 }
 
 /** True when the title is a different model than the query names (see modelMismatch). */

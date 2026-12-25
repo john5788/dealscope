@@ -10,11 +10,11 @@ import {
   warningTexts,
 } from "./feedback.ts";
 import type { MatchLevel } from "./matching.ts";
-import { forTheSearched, modelMismatch, titleSimilarity } from "./text.ts";
+import { forTheSearched, modelCheck, titleSimilarity } from "./text.ts";
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
-  version: 4,
+  version: 5,
   relevance: 20,
   relevanceWithoutQuery: 15,
   priceNeutral: 25,
@@ -28,6 +28,10 @@ export const RANKING_WEIGHTS = {
   accessoryCap: 30,
   modelMismatchPenalty: -65,
   modelMismatchCap: 35,
+  /** The title doesn't give the model number searched for ("Garmin Fenix" for "fenix 8"). */
+  modelNotStated: -20,
+  /** The title doesn't give the size searched for ("M18 battery" for "m18 6ah"). */
+  sizeNotStated: -8,
   priceDropMax: 12,
   priceDropFull: 0.2,
   tooMuch: -35,
@@ -280,7 +284,19 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     capBy(w.accessoryPenalty, w.accessoryCap, why);
     reasons.push(why);
   }
-  const mismatch = input.query ? modelMismatch(input.query, input.title) : null;
+  const check = input.query ? modelCheck(input.query, input.title) : null;
+  const mismatch = check?.mismatch ?? null;
+  if (check && !mismatch) {
+    // It may be the right one, but a title that says so ranks above one that doesn't.
+    if (check.unstated.model) {
+      addBase(w.modelNotStated, "model number not stated");
+      reasons.push("model number not stated");
+    }
+    if (check.unstated.size) {
+      addBase(w.sizeNotStated, "size not stated");
+      reasons.push("size not stated");
+    }
+  }
   if (mismatch) {
     const why =
       mismatch.kind === "name"

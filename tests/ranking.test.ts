@@ -283,7 +283,7 @@ describe("adjustments", () => {
   });
 
   test("the weight set carries a version", () => {
-    expect(RANKING_WEIGHTS.version).toBe(4);
+    expect(RANKING_WEIGHTS.version).toBe(5);
   });
 });
 
@@ -357,13 +357,24 @@ describe("scenarios from the old scorer", () => {
     expect(older.value).toBeLessThan(right.value);
   });
 
-  test("another size sinks; a title that gives no size doesn't", () => {
+  test("another size sinks; a title that gives no size costs a little, and says so", () => {
     const q = { query: "garmin fenix 8 51mm", peerPrices: [500, 550, 600, 650] };
-    const small = rank(base({ ...q, title: "Garmin Fenix 8 47mm AMOLED", price: 500 }));
-    const unsized = rank(base({ ...q, title: "Garmin fenix 8", price: 600 }));
+    const small = rank(base({ ...q, title: "Garmin Fenix 8 47mm AMOLED", price: 600 }));
+    const unsized = rank(base({ ...q, title: "Garmin fenix 8 AMOLED", price: 600 }));
+    const sized = rank(base({ ...q, title: "Garmin fenix 8 51mm AMOLED", price: 600 }));
     expect(small.reasons).toContain("a different size: 47mm, not 51mm");
+    expect(unsized.reasons).toContain("size not stated");
     expect(unsized.reasons.some((r) => r.startsWith("a different"))).toBe(false);
     expect(small.value).toBeLessThan(unsized.value);
+    expect(unsized.value).toBeLessThan(sized.value);
+  });
+
+  test("a title that doesn't give the model number ranks below one that does", () => {
+    const q = { query: "garmin fenix 8 51mm", peerPrices: [500, 550, 600, 650] };
+    const other = rank(base({ ...q, title: "Garmin Fenix E AMOLED", price: 550 }));
+    const right = rank(base({ ...q, title: "Garmin Fenix 8 51mm AMOLED", price: 550 }));
+    expect(other.reasons).toContain("model number not stated");
+    expect(other.value).toBeLessThan(right.value);
   });
 
   test("another product from the same brand doesn't outrank the model searched for", () => {
