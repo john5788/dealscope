@@ -28,7 +28,7 @@ import { FOR_REACH, forWordAt } from "./text.ts";
  * whenever a change would sort a listing differently: at startup, listings classified under older
  * rules are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 5;
+export const CLASSIFY_RULES = 6;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -374,6 +374,11 @@ function editionAfter(
   return null;
 }
 
+/** The title says the product's own edition somewhere, or it has none. */
+function saysEdition(tokens: readonly string[], p: IndexedProduct): boolean {
+  return !p.edition || tokens.some((t) => canonical(t) === p.edition);
+}
+
 /**
  * The title names a sibling's edition right after the line, one this product's name doesn't
  * have: "Fenix 8 Pro" or "Fenix 8 47mm Solar" for the plain Fenix 8 47mm. Only a word a sibling's
@@ -391,16 +396,19 @@ function otherEdition(
   // Its own edition is another, and the title doesn't say it anywhere: "Fenix 8 AMOLED 51mm" isn't
   // the "Fenix 8 Pro 51mm AMOLED".
   const own = p.edition;
-  if (own && own !== w && !tokens.some((t) => canonical(t) === own)) return true;
+  if (own && own !== w && !saysEdition(tokens, p)) return true;
   if (p.words.includes(w)) return false;
   // "XC 6.0" for a product named "XC6.0".
   return !p.words.some((x) => x.startsWith(w) && /^\d/.test(x.slice(w.length)));
 }
 
-/** How much of the product's own words the title has. */
-function score(title: readonly string[], numbers: ReadonlySet<number>, p: IndexedProduct): number {
-  if (p.words.length === 0) return 1;
-  return p.words.filter((w) => hasWord(title, numbers, w)).length / p.words.length;
+/** The product's own words the title has. */
+function wordsIn(
+  title: readonly string[],
+  numbers: ReadonlySet<number>,
+  p: IndexedProduct,
+): string[] {
+  return p.words.filter((w) => hasWord(title, numbers, w));
 }
 
 /**
@@ -459,7 +467,13 @@ export function classify(
       (c) => !c.startsWith("G"),
     );
     const numbers = new Set(tokens.filter((t) => /^\d+(?:\.\d+)?$/.test(t)).map((t) => Number(t)));
-    let scored: { p: IndexedProduct; score: number; against: number; at: number }[] = [];
+    let scored: {
+      p: IndexedProduct;
+      score: number;
+      has: readonly string[];
+      against: number;
+      at: number;
+    }[] = [];
     for (const p of index.products) {
       let at = -1;
       if (p.lineTokens.length) {
@@ -472,20 +486,42 @@ export function classify(
         at = span.start;
       }
       if (contradicted(tokens, p) || otherCode(stated, p)) continue;
-      // Without a line, one of its names must be there, every word of it.
+      // How much of its own words the title has. Without a line, one of its names must be there,
+      // every word of it.
+      const has = wordsIn(tokens, numbers, p);
       const s = p.lineTokens.length
-        ? score(tokens, numbers, p)
+        ? p.words.length
+          ? has.length / p.words.length
+          : 1
         : p.phrases.some((ph) => ph.every((w) => hasWord(tokens, numbers, w)))
           ? 1
           : 0;
       if (p.lineTokens.length === 0 && s < 1) continue;
-      if (s < MIN_SCORE) continue;
-      scored.push({ p, score: s, against: against(tokens, p), at });
+      if (s === 0) continue;
+      scored.push({ p, score: s, has, against: against(tokens, p), at });
     }
     // The products the title says least against, then the ones it says most for.
+    const under = scored.filter((x) => x.score < MIN_SCORE);
+    scored = scored.filter((x) => x.score >= MIN_SCORE);
     const fewest = Math.min(...scored.map((x) => x.against));
     scored = scored.filter((x) => x.against === fewest);
     scored.sort((a, b) => b.score - a.score || a.p.model.id - b.p.model.id);
+    // One under the minimum can't win, but it's still a rival when the title has every word for it
+    // that it has for the leader: "Fenix 8 Sapphire" says as much for a sibling with a longer name
+    // ("… 47mm Sapphire AMOLED GPS Smartwatch Titanium") as for a shorter one. Not when it's other
+    // words ("Interchangeable Lens Camera Body" is the body, whatever "lens" says for the kit), or
+    // when the title leaves out its edition ("Fenix 8 Sapphire" isn't the "Fenix 8 Pro … Sapphire").
+    const leader = scored[0];
+    if (leader) {
+      for (const x of under)
+        if (
+          x.against <= fewest &&
+          leader.has.every((w) => x.has.includes(w)) &&
+          saysEdition(tokens, x.p)
+        )
+          scored.push(x);
+      scored.sort((a, b) => b.score - a.score || a.p.model.id - b.p.model.id);
+    }
     // Nothing tells them apart, but the title names their line: the products whose numbers agree
     // with the title's ("6.0" in "Milwaukee M18 6.0 battery") are the candidates.
     if (scored.length === 0 && numbers.size) {
@@ -500,7 +536,7 @@ export function classify(
         if (
           [...numbers].every((n) => p.numbers.has(n) || p.lineTokens.some((t) => t === String(n)))
         )
-          scored.push({ p, score: MIN_SCORE, against: 0, at: span.start });
+          scored.push({ p, score: MIN_SCORE, has: [], against: 0, at: span.start });
       }
     }
     const best = scored[0];

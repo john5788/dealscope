@@ -191,6 +191,59 @@ describe("a sibling's edition or part number rules a product out", () => {
   });
 });
 
+describe("a sibling with a longer name", () => {
+  const line = { key: "garmin|fenix 8", name: "Garmin Fenix 8" };
+  const named = (id: number, displayName: string): CatalogModel => ({
+    id,
+    key: `k${id}`,
+    brand: "garmin",
+    line,
+    displayName,
+    status: "established",
+    aliases: [],
+  });
+  const idx = indexCatalog({
+    version: 1,
+    models: [
+      named(1, "Garmin fenix 8 51mm AMOLED Sapphire Titanium"),
+      named(2, "Garmin Fenix 8 AMOLED 51mm"),
+      named(3, "Garmin fenix 8 47mm AMOLED Sapphire GPS Smartwatch Titanium"),
+      named(4, "Garmin Fenix 8 Pro 51mm AMOLED Sapphire Adventure Graphite"),
+    ],
+    codes: new Map(),
+  });
+  const of = (title: string) =>
+    classify({ title, description: null, mpn: null, condition: null }, idx);
+
+  test("is still a rival when the title says as much for it, unless it leaves out its edition", () => {
+    // "Sapphire" is one of three words for 1 and one of five for 3: too little of 3 to win, but no
+    // reason to pick 1. The Pro's name has "sapphire" too, but the title never says "Pro".
+    const c = of("Garmin Fenix 8 Sapphire");
+    expect(c.modelId).toBeNull();
+    expect(c.candidates).toEqual([1, 3]);
+  });
+
+  test("isn't a rival on words the title has for it alone", () => {
+    const cameras = { key: "acme|z5", name: "Acme Z5" };
+    const camera = (id: number, displayName: string): CatalogModel => ({
+      ...named(id, displayName),
+      brand: "acme",
+      line: cameras,
+    });
+    const z5 = indexCatalog({
+      version: 1,
+      models: [
+        camera(1, "Acme Z5 Body Black 33MP Mirrorless"),
+        camera(2, "Acme Z5 Kit 28-70mm Lens Strap Card Bag"),
+      ],
+      codes: new Map(),
+    });
+    // "Lens" is one of the kit's words, but in "Interchangeable Lens Camera" it describes the body.
+    const title = "Acme Z5 Interchangeable Lens Camera Body";
+    expect(classify({ title, description: null, mpn: null, condition: null }, z5).modelId).toBe(1);
+  });
+});
+
 describe("part numbers in text", () => {
   test("hyphenated, slashed or long codes count; sizes, words and model names don't", () => {
     expect(codesIn("Milwaukee 48-11-1865 battery")).toContain("48111865");
