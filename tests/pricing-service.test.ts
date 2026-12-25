@@ -4,12 +4,13 @@
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
-import { getModelByKey } from "../src/db/repo/catalog.ts";
+import { getModel, getModelByKey } from "../src/db/repo/catalog.ts";
 import { getAsking, purgeExpiredAsking } from "../src/db/repo/comps.ts";
 import { insertSearch } from "../src/db/repo/searches.ts";
 import { recordAvailabilityCheck } from "../src/services/availability.ts";
 import { applyMining } from "../src/services/catalog.ts";
 import { addClaim } from "../src/services/claims.ts";
+import { refreshWantAsking } from "../src/services/comparables.ts";
 import {
   type CompsTarget,
   calibrationFor,
@@ -18,8 +19,10 @@ import {
   recalibrate,
   refreshAsking,
 } from "../src/services/comps.ts";
+import type { Env } from "../src/services/env.ts";
 import { addMarketObservations, addModelNote, recordPurchase } from "../src/services/market.ts";
 import { executeRun } from "../src/services/runs.ts";
+import { createWant } from "../src/services/wants.ts";
 import { ebay } from "../src/sources/ebay.ts";
 import type { RawListing } from "../src/sources/types.ts";
 import { garminSample } from "./fixtures/catalog/samples.ts";
@@ -52,8 +55,12 @@ beforeEach(() => {
 });
 
 /** Run a search that observes these listings; returns their ids, in order. */
-async function observe(userId: number, listings: RawListing[]): Promise<number[]> {
-  const cl = fakeSource("craigslist");
+async function observe(
+  userId: number,
+  listings: RawListing[],
+  source: "craigslist" | "ebay" = "craigslist",
+): Promise<number[]> {
+  const cl = fakeSource(source);
   cl.script = [page(...listings)];
   n++;
   const s = insertSearch(db, {
@@ -154,6 +161,18 @@ describe("real sales", () => {
     expect(c?.sales.local).toBe(5);
   });
 
+  test("a gone eBay listing isn't a sale: eBay listings aren't kept as price history", async () => {
+    const ids = await observe(
+      me,
+      [500, 510, 520, 530, 540].map((p) => fenix(p)),
+      "ebay",
+    );
+    for (const id of ids) gone(id);
+    const c = comparables(db, me, target, NOW);
+    expect(c?.sales.local).toBe(0);
+    expect(c?.range).toBeNull();
+  });
+
   test("a listing still up isn't a sale", async () => {
     await observe(
       me,
@@ -215,6 +234,33 @@ describe("real sales", () => {
     );
     // The sibling with enough of its own uses its own.
     expect(comparables(db, me, { modelId: f47, condition: "used" }, NOW)?.range?.line).toBeNull();
+  });
+});
+
+describe("a want's asking prices", () => {
+  test("a line want refreshes its listings' products, keeping prices under 6 hours old", async () => {
+    await observe(
+      me,
+      [500, 510, 520].map((p) => fenix(p)),
+    );
+    const line = getModel(db, f51)?.line?.key ?? null;
+    const w = createWant(db, me, { line, createdBy: "user" }, T0);
+    const { http, requests } = fakeHttp(ebayAskingRoute(ASKING, NOW));
+    let at = NOW;
+    const env = {
+      db,
+      ebay: () => ({ source: ebay, ctx: ctx(http) }),
+      now: () => new Date(at),
+    } as unknown as Env;
+    expect(await refreshWantAsking(env, me, w.wantId)).toBe(1);
+    expect(getAsking(db, f51, "used", NOW)?.summary.count).toBe(10);
+    // Fresh: nothing to fetch.
+    const before = requests.length;
+    expect(await refreshWantAsking(env, me, w.wantId)).toBe(0);
+    expect(requests.length).toBe(before);
+    // 7 hours on, it's expired and fetched again.
+    at = LATER;
+    expect(await refreshWantAsking(env, me, w.wantId)).toBe(1);
   });
 });
 

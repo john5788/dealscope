@@ -9,6 +9,7 @@ import { listRuns } from "../db/repo/runs.ts";
 import { getSearch, listSearches } from "../db/repo/searches.ts";
 import { listWants } from "../db/repo/wants.ts";
 import { latestRun } from "../domain/derive.ts";
+import { refreshWantAsking } from "./comparables.ts";
 import { listingPricing } from "./comps.ts";
 import type { Env } from "./env.ts";
 import { type ResultItem, results } from "./results.ts";
@@ -36,7 +37,10 @@ export const FIND_DEALS_DEFAULTS: FindDealsOptions = {
   limit: 20,
 };
 
-/** How many candidates one want or one search may contribute. */
+/**
+ * How many candidates one want or one search contributes first, so one busy want can't fill the
+ * list. Under the limit, the rest fill up from what's left, in the same order.
+ */
 const PER_GROUP = 5;
 /** How many of a search's best listings the assistant hasn't judged yet are offered for review. */
 const UNREVIEWED_PER_SEARCH = 3;
@@ -147,6 +151,16 @@ export async function findDeals(
   const o = { ...FIND_DEALS_DEFAULTS, ...opts };
   const { db } = env;
   const runs = o.refresh ? await refreshStale(env, userId, o) : { refreshed: [], notRefreshed: [] };
+  // As after scheduled runs (design §12): expired eBay asking prices for the wants' products, so
+  // their listings are judged against an estimate. eBay failing stops it; the rest waits.
+  if (o.refresh && env.ebay()) {
+    try {
+      for (const w of listWants(db, userId).filter((x) => x.status === "active"))
+        await refreshWantAsking(env, userId, w.id);
+    } catch {
+      // Comparables say when they have no asking prices.
+    }
+  }
 
   const now = env.now().toISOString();
   const weights = env.rankingWeights();
@@ -161,13 +175,15 @@ export async function findDeals(
   }
 
   const seen = new Set<number>();
-  const picked: {
+  type Picked = {
     item: ResultItem;
     why: string[];
     want: DealCandidate["want"];
     search: DealCandidate["search"];
-  }[] = [];
-  let more = 0;
+  };
+  const picked: Picked[] = [];
+  // Past a group's first PER_GROUP: used only when the limit has room.
+  const spill: Picked[] = [];
   const feedbackOf = (ids: number[]) => userFeedbackFor(db, userId, ids);
   const excluded = (i: ResultItem, fb: ReturnType<typeof feedbackOf>) => {
     const f = fb.get(i.listingId);
@@ -214,18 +230,15 @@ export async function findDeals(
       if (seen.has(i.listingId) || excluded(i, fb)) continue;
       const reviewed = !!fb.get(i.listingId)?.agent;
       if (!keep(i, reviewed)) continue;
-      if (n >= cap) {
-        more++;
-        continue;
-      }
-      n++;
-      seen.add(i.listingId);
-      picked.push({
+      // A spilled listing can still be picked by a later group, within its first PER_GROUP.
+      if (n < cap) seen.add(i.listingId);
+      (n < cap ? picked : spill).push({
         item: i,
         why: whyOf(i, reviewed, i.level),
         want: group.want ? { ...group.want, level: i.level ?? "match" } : null,
         search: group.search ?? null,
       });
+      n++;
     }
   };
   // News is what the change log says happened since the assistant last asked, so nothing repeats.
@@ -266,8 +279,15 @@ export async function findDeals(
   );
   take(marked, {}, () => true, PER_GROUP);
 
-  const shown = picked.slice(0, o.limit);
-  more += picked.length - shown.length;
+  const spilled = new Set<number>();
+  const rest = spill.filter((p) => {
+    const keep = !seen.has(p.item.listingId) && !spilled.has(p.item.listingId);
+    spilled.add(p.item.listingId);
+    return keep;
+  });
+  const all = [...picked, ...rest];
+  const shown = all.slice(0, o.limit);
+  const more = all.length - shown.length;
   const listings = getListings(
     db,
     shown.map((p) => p.item.listingId),

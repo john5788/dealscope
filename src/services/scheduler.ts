@@ -20,7 +20,7 @@ import {
 import { deleteSearchRow } from "../db/repo/searches.ts";
 import { getSourceHealth } from "../db/repo/source-health.ts";
 import { searchDue, sourceHold, wantDue } from "../domain/schedule.ts";
-import { comparablesFor } from "./comparables.ts";
+import { refreshWantAsking } from "./comparables.ts";
 import type { Env } from "./env.ts";
 import type { RunResult } from "./runs.ts";
 
@@ -152,7 +152,7 @@ export function createScheduler(
     void Promise.all(runs).then(async (results: (RunResult | null)[]) => {
       if (!results.some((r) => r && r.status !== "failed") || !env.ebay()) return;
       try {
-        await comparablesFor(env, item.userId, { wantId: item.id });
+        await refreshWantAsking(env, item.userId, item.id);
       } catch (err) {
         log?.warn("refreshing a want's asking prices failed", {
           wantId: item.id,

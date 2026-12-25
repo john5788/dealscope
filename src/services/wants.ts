@@ -10,7 +10,12 @@ import {
   listingsInLineOnly,
   listingsWithCandidates,
 } from "../db/repo/classifications.ts";
-import { listingChecks, listingObservations, removeOrphanListings } from "../db/repo/listings.ts";
+import {
+  getListings,
+  listingChecks,
+  listingObservations,
+  removeOrphanListings,
+} from "../db/repo/listings.ts";
 import { listRuns } from "../db/repo/runs.ts";
 import { type Actor, insertSearch, listSearches, updateSearch } from "../db/repo/searches.ts";
 import {
@@ -42,6 +47,7 @@ import { parseQuery } from "../domain/query-syntax.ts";
 import { byExactScore, type RankingWeights, type ScorePart } from "../domain/ranking.ts";
 import { wantDue } from "../domain/schedule.ts";
 import { type SearchParams, SearchParamsSchema } from "../domain/source-settings.ts";
+import { type CompCondition, conditionGroup } from "./comps.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { scoreListings } from "./ranking.ts";
 
@@ -538,6 +544,42 @@ export function wantTargets(
       })
     : null;
   return { products, line };
+}
+
+/**
+ * The products and conditions a want's listings are priced against, most listings first: its own
+ * products, then those of its matches and likely ones still up. A line want, or one with several
+ * products, has no single price, but each of its listings is priced by its own product.
+ */
+export function wantPricingTargets(
+  db: Database,
+  userId: number,
+  wantId: number,
+): { modelId: number; condition: CompCondition }[] {
+  const want = getWant(db, userId, wantId);
+  if (!want) throw new WantError("No such want.");
+  const counts = new Map<string, { modelId: number; condition: CompCondition; n: number }>();
+  const add = (modelId: number, condition: CompCondition, n: number) => {
+    const k = `${modelId}|${condition}`;
+    const t = counts.get(k) ?? { modelId, condition, n: 0 };
+    t.n += n;
+    counts.set(k, t);
+  };
+  const own = conditionGroup(want.condition ?? "used");
+  for (const id of liveSpec(db, want).productIds) if (id > 0) add(id, own, Number.MAX_SAFE_INTEGER);
+  const ids = wantMatches(db, userId, wantId)
+    .filter((m) => m.level !== "mismatch")
+    .map((m) => m.listingId)
+    .filter((id) => !isGone(listingChecks(db, id), listingObservations(db, id)));
+  const views = viewsFor(db, userId, ids, loadCatalog(db));
+  const listings = getListings(db, ids);
+  for (const id of ids) {
+    const modelId = views.get(id)?.modelId;
+    if (modelId != null) add(modelId, conditionGroup(listings.get(id)?.condition), 1);
+  }
+  return [...counts.values()]
+    .sort((a, b) => b.n - a.n || a.modelId - b.modelId)
+    .map(({ modelId, condition }) => ({ modelId, condition }));
 }
 
 /** How each of your active wants sees one listing (get_listing): matches and likely ones only. */

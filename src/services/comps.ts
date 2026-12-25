@@ -92,7 +92,8 @@ function lineProducts(db: Database, model: CatalogModel): CatalogModel[] {
  * Local sales: listings confirmed gone (their last price), weighted up when the price dropped
  * first or someone said it sold; plus "Bought it" prices (design §8.1). Accessories, damaged,
  * for-parts, scam-flagged and disputed listings are left out, and so are listings that could be
- * one of several products (design §8.4).
+ * one of several products (design §8.4). eBay listings never count: an ended eBay listing isn't
+ * kept as price history (design §7.7), and "ended" there is as often unsold as sold.
  */
 function localSold(
   db: Database,
@@ -113,7 +114,7 @@ function localSold(
   for (const [id, facts] of loadFacts(db, ids)) {
     const l = listings.get(id);
     const v = views.get(id);
-    if (!l || !v || r.resolve(v.modelId ?? -1) !== model.id) continue;
+    if (!l || l.source === "ebay" || !v || r.resolve(v.modelId ?? -1) !== model.id) continue;
     if (v.flags.includes("accessory") || v.flags.includes("wrong_product") || v.disputed.length)
       continue;
     if (facts.signals.some((s) => EXCLUDED_SIGNALS.has(s)) || conditionGroup(l.condition) !== cond)
@@ -200,8 +201,11 @@ function gapFor(db: Database, userId: number, model: CatalogModel, now: string):
     if (isLive(o, now) && o.price !== null && o.priceHigh !== null && o.priceHigh > 0)
       gaps.push(1 - o.price / o.priceHigh);
   }
-  // Local listings whose price dropped before they disappeared.
-  for (const id of listingsClassifiedAs(db, [model.id])) {
+  // Local listings whose price dropped before they disappeared (not eBay's: design §7.7).
+  const ids = listingsClassifiedAs(db, [model.id]);
+  const listings = getListings(db, ids);
+  for (const id of ids) {
+    if (listings.get(id)?.source === "ebay") continue;
     const obs = listingObservations(db, id);
     const first = obs.find((o) => o.price !== null)?.price;
     const last = obs.at(-1)?.price;

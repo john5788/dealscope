@@ -421,7 +421,8 @@ export function mineSample(
     if (l) lines.set(c, { key: l.key, name: mostCommon(lineNames.get(l.key) ?? []) ?? l.name });
   // A product without a Model field takes a line its brand's products have, when its titles name it.
   // So does one whose line no other product has, from an odd Model field ("A04809"), when its
-  // titles name a shared one.
+  // titles name a shared one; but not when eBay's product title names its own line: then the
+  // seller's title is what's wrong ("Fenix 8" on a listing whose part number is a Fenix 6X Pro).
   const holders = new Map<string, number>();
   for (const l of lines.values()) if (l) holders.set(l.key, (holders.get(l.key) ?? 0) + 1);
   const known = [...new Map([...lines.values()].filter((l) => l).map((l) => [l?.key, l])).values()];
@@ -429,6 +430,8 @@ export function mineSample(
   for (const c of kept) {
     const own = lines.get(c);
     if (own && (holders.get(own.key) ?? 0) > 1) continue;
+    const ownWords = own ? (own.key.split("|")[1] ?? "").split(" ") : [];
+    if (own && c.productTitles.some((t) => findPhrase(titleTokens(t), ownWords))) continue;
     const pool = own ? shared : known;
     const brand = brandOf(c);
     const fits = pool

@@ -13,6 +13,7 @@ import {
 } from "./comps.ts";
 import type { Env } from "./env.ts";
 import { ServiceError } from "./service-error.ts";
+import { wantPricingTargets } from "./wants.ts";
 
 export interface ComparablesTarget {
   listingId?: number | undefined;
@@ -121,4 +122,26 @@ export async function comparablesFor(
         .filter(Boolean)
         .join(" ") || null,
   };
+}
+
+/** Most eBay asking-price requests one want's refresh makes: each product is one request. */
+export const WANT_ASKING_MAX = 10;
+
+/**
+ * Refresh the expired eBay asking prices a want's listings are priced against (design §12): its
+ * products, then its matches' products, most listings first, at most WANT_ASKING_MAX at a time.
+ * Prices under 6 hours old are kept. Returns how many products were refreshed. Throws when eBay
+ * fails, leaving the rest for next time.
+ */
+export async function refreshWantAsking(env: Env, userId: number, wantId: number): Promise<number> {
+  const ebay = env.ebay();
+  if (!ebay) return 0;
+  let n = 0;
+  for (const t of wantPricingTargets(env.db, userId, wantId)) {
+    if (n >= WANT_ASKING_MAX) break;
+    if (getAsking(env.db, t.modelId, t.condition, env.now().toISOString())) continue;
+    await refreshAsking({ db: env.db, ebay, now: env.now }, t);
+    n++;
+  }
+  return n;
 }

@@ -149,6 +149,20 @@ describe("find_deals", () => {
     expect(r.more).toBe(3);
   });
 
+  test("a high limit isn't held to five per search: the rest fill up after each one's first five", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    const many = Array.from({ length: 8 }, (_, i) => item(`n${i}`, 200 + i * 10));
+    w.facebook.script = [page(...many)];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin fenix" });
+    await w.call("run_search", w.owner, { searchId: s.id });
+    const deals = (input: Record<string, unknown>) =>
+      w.call<FindDealsResult>("find_deals", w.ownerAgent, input);
+    const r = await deals({ refresh: false, limit: 50 });
+    expect(r.deals).toHaveLength(8);
+    expect(r.more).toBe(0);
+  });
+
   test("it's the assistant's call in the activity log, and can't be undone", async () => {
     const { w, deals } = await world();
     await deals();

@@ -234,5 +234,6 @@ export function isUsableAlias(tokens: readonly string[]): boolean {
   if (meaningful.length === 0) return false;
   if (meaningful.every((t) => /^\d+$/.test(t)))
     return meaningful.join("").length >= PART_NUMBER_DIGITS;
+  if (meaningful.length === 1 && !/\d/.test(meaningful[0] as string)) return false;
   return true;
 }

@@ -299,4 +299,24 @@ describe("messy seller data", () => {
     const r = mineSample([...lower, ...usual]);
     expect(r.products.map((p) => p.line?.name)).toEqual(["Acme Zap 8", "Acme Zap 8"]);
   });
+
+  test("a seller's title doesn't move a product out of the line eBay's product names", () => {
+    const zap8 = [
+      ...times(4, () =>
+        item("Acme Zap 8 Pro 47mm", { mpn: "ZP-6000", aspects: { Model: "Zap 8" } }),
+      ),
+      ...times(4, () =>
+        item("Acme Zap 8 Solar 51mm", { mpn: "ZP-7000", aspects: { Model: "Zap 8" } }),
+      ),
+    ];
+    // One seller calls a Zap 6X Pro a "Zap 8"; its part number, Model field and eBay product don't.
+    const mislabelled = item("Acme Zap 8 solar 51mm Titanium", {
+      mpn: "ZP-0621",
+      aspects: { Model: "Zap 6X" },
+      product: { title: "Acme Zap 6X Pro 51mm Titanium", mpns: ["ZP-0621"], gtins: [] },
+    });
+    const r = mineSample([...zap8, mislabelled]);
+    expect(byCode(r.products, "ZP0621")?.line?.key).toBe("acme|zap 6x");
+    expect(byCode(r.products, "ZP6000")?.line?.key).toBe("acme|zap 8");
+  });
 });

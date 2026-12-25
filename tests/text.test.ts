@@ -145,7 +145,7 @@ describe("forTheSearched", () => {
 });
 
 describe("isUsableAlias", () => {
-  test("filler words alone and short number prefixes can't name a product", () => {
+  test("filler words alone, one plain word and short number prefixes can't name a product", () => {
     expect(isUsableAlias(["for"])).toBe(false);
     expect(isUsableAlias(["for", "the"])).toBe(false);
     expect(isUsableAlias(["48", "11"])).toBe(false);
@@ -153,6 +153,10 @@ describe("isUsableAlias", () => {
     expect(isUsableAlias(["m18"])).toBe(true);
     expect(isUsableAlias(["for", "m18"])).toBe(true);
     expect(isUsableAlias(["xc", "6.0"])).toBe(true);
+    // One plain word ("multisport", "graphite", "count") is everywhere in a market, not a name.
+    expect(isUsableAlias(["multisport"])).toBe(false);
+    expect(isUsableAlias(["51mm"])).toBe(true);
+    expect(isUsableAlias(["high", "output"])).toBe(true);
     expect(trimFiller(["for", "zap", "4", "only"])).toEqual(["zap", "4"]);
     expect(trimFiller(["for"])).toEqual([]);
   });
