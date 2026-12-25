@@ -485,3 +485,37 @@ export function wantPricing(
       typical === null ? null : suggestOffer({ listPrice: typical, comparable, gap: comps.gap }),
   };
 }
+
+/**
+ * The products and conditions these listings are priced against, most listings first, after any
+ * given first (a want's own products). Listings whose product isn't clear have none; gone ones
+ * aren't priced.
+ */
+export function pricingTargets(
+  db: Database,
+  userId: number,
+  listingIds: readonly number[],
+  first: readonly CompsTarget[] = [],
+): CompsTarget[] {
+  const counts = new Map<string, CompsTarget & { n: number }>();
+  const add = (t: CompsTarget, n: number) => {
+    const k = `${t.modelId}|${t.condition}`;
+    const c = counts.get(k) ?? { ...t, n: 0 };
+    c.n += n;
+    counts.set(k, c);
+  };
+  for (const t of first) add(t, Number.MAX_SAFE_INTEGER);
+  const ids = listingIds.filter(
+    (id) => !isGone(listingChecks(db, id), listingObservations(db, id)),
+  );
+  const views = viewsFor(db, userId, ids, loadCatalog(db));
+  const listings = getListings(db, ids);
+  for (const id of ids) {
+    const modelId = views.get(id)?.modelId;
+    if (modelId !== null && modelId !== undefined)
+      add({ modelId, condition: conditionGroup(listings.get(id)?.condition) }, 1);
+  }
+  return [...counts.values()]
+    .sort((a, b) => b.n - a.n || a.modelId - b.modelId)
+    .map(({ modelId, condition }) => ({ modelId, condition }));
+}

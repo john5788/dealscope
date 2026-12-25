@@ -9,7 +9,7 @@ import { listRuns } from "../db/repo/runs.ts";
 import { getSearch, listSearches } from "../db/repo/searches.ts";
 import { listWants } from "../db/repo/wants.ts";
 import { latestRun } from "../domain/derive.ts";
-import { refreshWantAsking } from "./comparables.ts";
+import { refreshAskingForWants } from "./comparables.ts";
 import { listingPricing } from "./comps.ts";
 import type { Env } from "./env.ts";
 import { type ResultItem, results } from "./results.ts";
@@ -151,16 +151,9 @@ export async function findDeals(
   const o = { ...FIND_DEALS_DEFAULTS, ...opts };
   const { db } = env;
   const runs = o.refresh ? await refreshStale(env, userId, o) : { refreshed: [], notRefreshed: [] };
-  // As after scheduled runs (design §12): expired eBay asking prices for the wants' products, so
-  // their listings are judged against an estimate. eBay failing stops it; the rest waits.
-  if (o.refresh && env.ebay()) {
-    try {
-      for (const w of listWants(db, userId).filter((x) => x.status === "active"))
-        await refreshWantAsking(env, userId, w.id);
-    } catch {
-      // Comparables say when they have no asking prices.
-    }
-  }
+  // Expired eBay asking prices for the wants' products, so their listings are judged against an
+  // estimate (design §8.2); refresh: false skips the runs, not this.
+  await refreshAskingForWants(env, userId);
 
   const now = env.now().toISOString();
   const weights = env.rankingWeights();

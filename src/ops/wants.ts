@@ -2,6 +2,7 @@
 // Wants (design §7.1, §9.2): a product you're looking for, matched across the shared pool.
 import { z } from "zod";
 import { SearchParamsSchema } from "../domain/source-settings.ts";
+import { refreshWantAsking } from "../services/comparables.ts";
 import { ServiceError } from "../services/errors.ts";
 import { checkQuota, checkSchedule } from "../services/quotas.ts";
 import { runSearchesNow, searchToWant, unarchiveSearch } from "../services/searches.ts";
@@ -299,8 +300,11 @@ export const getWantMatches = op({
   mcp: { tool: "wants", action: "matches" },
   permission: "member",
   writes: false,
-  handler(ctx, i) {
+  // Expired eBay asking prices are fetched before the listings are scored (design §8.2).
+  async: true,
+  async handler(ctx, i) {
     requireWant(ctx, i.wantId);
+    await refreshWantAsking(ctx.env, ctx.caller.userId, i.wantId);
     const all = wantResults(
       ctx.env.db,
       ctx.caller.userId,

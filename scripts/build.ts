@@ -56,15 +56,30 @@ function gitCommit(): string {
   }
 }
 
-function releaseVersion(): string {
-  // On a tag build, GITHUB_REF_NAME is the tag (1.2.3 or v1.2.3); it must match package.json.
-  const tag = process.env.GITHUB_REF_TYPE === "tag" ? process.env.GITHUB_REF_NAME : undefined;
-  if (tag) {
-    const v = tag.replace(/^v/, "");
-    if (v !== pkg.version)
-      throw new Error(`tag ${tag} does not match package.json version ${pkg.version}`);
+/**
+ * The version to stamp. On a tag build, GITHUB_REF_NAME is the tag (1.2.3 or v1.2.3). A release
+ * tag must be package.json's version. A beta tag (1.3.0-beta.4) needs no version bump: it may be
+ * a beta of package.json's version or of any later one, so after releasing 1.2.3 you can tag
+ * 1.3.0-beta.1 straight away.
+ */
+export function releaseVersion(
+  tag: string | undefined = process.env.GITHUB_REF_TYPE === "tag"
+    ? process.env.GITHUB_REF_NAME
+    : undefined,
+  version: string = pkg.version,
+): string {
+  if (!tag) return version;
+  const v = tag.replace(/^v/, "");
+  if (v === version) return version;
+  const beta = /^(\d+)\.(\d+)\.(\d+)-beta\.\d+$/.exec(v);
+  const base = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (beta && base) {
+    const cmp = [1, 2, 3].map((i) => Number(beta[i]) - Number(base[i])).find((d) => d !== 0) ?? 0;
+    if (cmp >= 0) return v;
   }
-  return pkg.version;
+  throw new Error(
+    `tag ${tag} is neither package.json's version ${version} nor a beta of it or a later version (${version}-beta.1)`,
+  );
 }
 
 function buildTarget(target: Target, version: string, commit: string): string {

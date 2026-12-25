@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Searches, runs and results (design §9.2).
 import { z } from "zod";
+import { refreshAskingForListings } from "../services/comparables.ts";
 import { checkQuota, checkSchedule } from "../services/quotas.ts";
 import { results } from "../services/results.ts";
 import {
@@ -292,9 +293,14 @@ export const getResults = op({
   mcp: { tool: "get_results" },
   permission: "member",
   writes: false,
-  handler(ctx, i) {
+  // Expired eBay asking prices are fetched before the listings are scored (design §8.2).
+  async: true,
+  async handler(ctx, i) {
     if (i.searchId !== undefined) requireSearch(ctx.env.db, ctx.caller.userId, i.searchId);
-    const r = results(ctx.env.db, ctx.caller.userId, i, ctx.at, ctx.env.rankingWeights());
+    const get = () => results(ctx.env.db, ctx.caller.userId, i, ctx.at, ctx.env.rankingWeights());
+    let r = get();
+    const ids = r.items.map((x) => x.listingId);
+    if (await refreshAskingForListings(ctx.env, ctx.caller.userId, ids)) r = get();
     return { ...page(r.items, i), latestRun: r.latestRun, groups: r.groups };
   },
 });

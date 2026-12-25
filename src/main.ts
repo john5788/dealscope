@@ -7,7 +7,7 @@ import { createApp } from "./app.ts";
 import { signInEnabled } from "./auth/accounts.ts";
 import { createAuthHttp } from "./auth/http.ts";
 import { processTerminal, setPasswordCommand } from "./cli/set-password.ts";
-import { removeReplacedExecutable, upgradeCommand } from "./cli/upgrade.ts";
+import { removeReplacedExecutable, type UpgradeOptions, upgradeCommand } from "./cli/upgrade.ts";
 import {
   allowedHosts,
   assertSafeListenAddress,
@@ -34,7 +34,7 @@ import { COMMIT, COMPILED, REPOSITORY, SOURCE_URL, TARGET, VERSION } from "./ver
 
 const USAGE = `Usage: dealscope [--home <folder>]
        dealscope set-password [--username <name>] [--home <folder>]
-       dealscope upgrade [--check] [--home <folder>]
+       dealscope upgrade [--beta] [--check] [--home <folder>]
 
 Starts Dealscope. Everything it writes stays in its home folder: the folder the
 executable is in, unless --home or DEALSCOPE_HOME says otherwise.
@@ -48,11 +48,14 @@ Commands:
                      GitHub, checked against its SHA256SUMS. Your settings and
                      data aren't touched; restart Dealscope afterwards.
                      Nothing checks for updates unless you run this.
+                     With --beta: the newest release or beta, whichever
+                     is newer. Betas are test builds, tagged x.y.z-beta.n.
 
 Options:
   --home <folder>    Use this folder as the Dealscope home
   --username <name>  With set-password: also change the owner's username
   --check            With upgrade: only say whether there's a newer version
+  --beta             With upgrade: consider betas too
   --version          Print the version and git commit
   --help             Show this help`;
 
@@ -71,6 +74,7 @@ async function main(argv: string[]): Promise<number | undefined> {
     if (args.username !== undefined && command !== "set-password")
       throw new Error("--username goes with set-password");
     if (args.check && command !== "upgrade") throw new Error("--check goes with upgrade");
+    if (args.beta && command !== "upgrade") throw new Error("--beta goes with upgrade");
   } catch (err) {
     console.error(`dealscope: ${(err as Error).message}\n\n${USAGE}`);
     return 2;
@@ -94,7 +98,7 @@ async function main(argv: string[]): Promise<number | undefined> {
   const home = new Home(location.root);
   home.ensureLayout();
   if (command === "set-password") return setPassword(home, args.username);
-  if (command === "upgrade") return upgrade(home, !!args.check);
+  if (command === "upgrade") return upgrade(home, { check: !!args.check, beta: !!args.beta });
   rotateLogs(home.logsDir);
   if (COMPILED) removeReplacedExecutable(process.execPath);
   const log = createLogger({ logsDir: home.logsDir });
@@ -309,8 +313,8 @@ async function setPassword(home: Home, username: string | undefined): Promise<nu
   }
 }
 
-/** `dealscope upgrade`: the latest GitHub release, for this build's own platform. */
-async function upgrade(home: Home, check: boolean): Promise<number> {
+/** `dealscope upgrade`: the latest GitHub release (or beta), for this build's own platform. */
+async function upgrade(home: Home, opts: UpgradeOptions): Promise<number> {
   const log = createLogger({ logsDir: home.logsDir, stdout: false });
   const code = await upgradeCommand(
     {
@@ -337,7 +341,7 @@ async function upgrade(home: Home, check: boolean): Promise<number> {
       },
       error: (line) => console.error(line),
     },
-    { check },
+    opts,
   );
   return code;
 }
@@ -349,6 +353,7 @@ function parse(argv: string[]) {
       home: { type: "string" },
       username: { type: "string" },
       check: { type: "boolean" },
+      beta: { type: "boolean" },
       version: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },

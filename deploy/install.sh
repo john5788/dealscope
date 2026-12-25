@@ -182,12 +182,17 @@ if ! out=$("$src/dealscope" --version 2>&1); then
 fi
 release_version=$(printf '%s' "$out" | awk '{print $2}')
 
-# Whether version $1 is newer than $2 (x.y.z).
+# Whether version $1 is newer than $2 (x.y.z, or a beta of one, x.y.z-beta.n, which comes before
+# x.y.z).
 newer() {
 	awk -v a="$1" -v b="$2" 'BEGIN {
-		split(a, x, "."); split(b, y, ".")
-		for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 > y[i] + 0)
-		exit 1
+		split(a, x, "-beta."); split(b, y, "-beta.")
+		split(x[1], xc, "."); split(y[1], yc, ".")
+		for (i = 1; i <= 3; i++) if (xc[i] + 0 != yc[i] + 0) exit !(xc[i] + 0 > yc[i] + 0)
+		if (x[2] == "" && y[2] == "") exit 1
+		if (x[2] == "") exit 0
+		if (y[2] == "") exit 1
+		exit !(x[2] + 0 > y[2] + 0)
 	}'
 }
 

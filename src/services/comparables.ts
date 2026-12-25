@@ -2,13 +2,15 @@
 // get_comparables (design §8, §9.2): for a listing, a want, or a product. Live eBay
 // asking prices are fetched when the 6-hour summary is missing and eBay is set up.
 import { getAsking } from "../db/repo/comps.ts";
-import { getWant } from "../db/repo/wants.ts";
+import { getWant, listWants } from "../db/repo/wants.ts";
 import { MIN_POINTS } from "../domain/estimate.ts";
 import {
   type Comparables,
   type CompCondition,
+  type CompsTarget,
   comparables,
   listingPricing,
+  pricingTargets,
   refreshAsking,
 } from "./comps.ts";
 import type { Env } from "./env.ts";
@@ -124,24 +126,92 @@ export async function comparablesFor(
   };
 }
 
-/** Most eBay asking-price requests one want's refresh makes: each product is one request. */
-export const WANT_ASKING_MAX = 10;
+/** Most eBay asking-price requests one view or one want's refresh makes: one per product. */
+export const ASKING_FETCH_MAX = 10;
+/** After eBay fails (down, or the request budget used up), views stop asking for this long. */
+const RETRY_AFTER_MS = 10 * 60_000;
+/** A product eBay had no listings for isn't asked about again for this long, like a summary. */
+const EMPTY_FOR_MS = 6 * 3600_000;
+
+interface FetchState {
+  inFlight: Map<string, Promise<unknown>>;
+  emptyUntil: Map<string, number>;
+  failedAt: number | null;
+}
+const fetchStates = new WeakMap<object, FetchState>();
+function fetchState(db: object): FetchState {
+  let s = fetchStates.get(db);
+  if (!s) {
+    s = { inFlight: new Map(), emptyUntil: new Map(), failedAt: null };
+    fetchStates.set(db, s);
+  }
+  return s;
+}
 
 /**
- * Refresh the expired eBay asking prices a want's listings are priced against (design §12): its
- * products, then its matches' products, most listings first, at most WANT_ASKING_MAX at a time.
- * Prices under 6 hours old are kept. Returns how many products were refreshed. Throws when eBay
- * fails, leaving the rest for next time.
+ * Fetch the eBay asking prices these targets are missing (design §8.2, §12): when results are
+ * shown, after a want's scheduled runs, and in find_deals. Prices under 6 hours old are kept,
+ * since eBay's license allows no older (§7.7). At most ASKING_FETCH_MAX requests, in the order
+ * given (most listings first). Two views at once share one request per product; a product eBay
+ * has nothing for isn't asked about again for 6 hours; after a failure, nothing is fetched for
+ * 10 minutes, and the comparables say there are no asking prices. Returns how many were fetched.
  */
-export async function refreshWantAsking(env: Env, userId: number, wantId: number): Promise<number> {
+export async function refreshExpiredAsking(
+  env: Env,
+  targets: readonly CompsTarget[],
+): Promise<number> {
   const ebay = env.ebay();
-  if (!ebay) return 0;
+  if (!ebay || targets.length === 0) return 0;
+  const st = fetchState(env.db);
+  const nowMs = () => env.now().getTime();
+  if (st.failedAt !== null && nowMs() - st.failedAt < RETRY_AFTER_MS) return 0;
   let n = 0;
-  for (const t of wantPricingTargets(env.db, userId, wantId)) {
-    if (n >= WANT_ASKING_MAX) break;
+  for (const t of targets) {
+    if (n >= ASKING_FETCH_MAX) break;
+    const k = `${t.modelId}|${t.condition}`;
+    if ((st.emptyUntil.get(k) ?? 0) > nowMs()) continue;
     if (getAsking(env.db, t.modelId, t.condition, env.now().toISOString())) continue;
-    await refreshAsking({ db: env.db, ebay, now: env.now }, t);
+    let p = st.inFlight.get(k);
+    if (!p) {
+      p = refreshAsking({ db: env.db, ebay, now: env.now }, t).finally(() => st.inFlight.delete(k));
+      st.inFlight.set(k, p);
+    }
+    try {
+      const got = await p;
+      if (!got) st.emptyUntil.set(k, nowMs() + EMPTY_FOR_MS);
+    } catch {
+      st.failedAt = nowMs();
+      return n;
+    }
     n++;
   }
   return n;
+}
+
+/** Refresh the expired asking prices a want's listings are priced against (design §12). */
+export async function refreshWantAsking(env: Env, userId: number, wantId: number): Promise<number> {
+  return refreshExpiredAsking(env, wantPricingTargets(env.db, userId, wantId));
+}
+
+/** Before showing these listings: fetch the asking prices their products are missing. */
+export function refreshAskingForListings(
+  env: Env,
+  userId: number,
+  listingIds: readonly number[],
+): Promise<number> {
+  return refreshExpiredAsking(env, pricingTargets(env.db, userId, listingIds));
+}
+
+/** Before showing your active wants' matches (context, find_deals): their missing asking prices. */
+export function refreshAskingForWants(env: Env, userId: number): Promise<number> {
+  const seen = new Set<string>();
+  const targets: CompsTarget[] = [];
+  for (const w of listWants(env.db, userId).filter((x) => x.status === "active")) {
+    for (const t of wantPricingTargets(env.db, userId, w.id)) {
+      const k = `${t.modelId}|${t.condition}`;
+      if (!seen.has(k)) targets.push(t);
+      seen.add(k);
+    }
+  }
+  return refreshExpiredAsking(env, targets);
 }

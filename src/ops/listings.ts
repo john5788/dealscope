@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // One listing: everything about it, its details, your marks, hides and notes (design §9.2).
 import { z } from "zod";
+import { refreshAskingForListings } from "../services/comparables.ts";
 import {
   fetchListingDetails,
   getListingView,
@@ -40,8 +41,18 @@ export const getListing = op({
   mcp: { tool: "get_listing" },
   permission: "member",
   writes: false,
-  handler: (ctx, i) =>
-    getListingView(ctx.env.db, ctx.caller.userId, i.listingId, ctx.at, ctx.env.rankingWeights()),
+  // Expired eBay asking prices for its product are fetched first (design §8.2).
+  async: true,
+  async handler(ctx, i) {
+    await refreshAskingForListings(ctx.env, ctx.caller.userId, [i.listingId]);
+    return getListingView(
+      ctx.env.db,
+      ctx.caller.userId,
+      i.listingId,
+      ctx.at,
+      ctx.env.rankingWeights(),
+    );
+  },
 });
 
 export const getListingDetails = op({

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Price parsing and generic text helpers (reference notes §7). Pure, no I/O.
 
-import { titleTokens } from "./normalize.ts";
+import { titleTokens, unitOf } from "./normalize.ts";
 
 /** Lowercase, strip accents, turn anything but a-z and 0-9 into spaces, collapse spaces. */
 export function normalizeText(text: string): string {
@@ -101,7 +101,9 @@ export type ModelMismatch =
   /** The title doesn't name the product line the model number belongs to: "Instinct 2s" or "eTrex 20" for "fenix 8". */
   | { kind: "name"; name: string }
   /** The right product line, another model number: "Fenix 5" for "fenix 8", "Pocket 4" for "pocket 4p". */
-  | { kind: "number" };
+  | { kind: "number" }
+  /** Another size than the query's: "47mm" for "51mm". A title that gives no size isn't this. */
+  | { kind: "size"; size: string; other: string };
 
 /**
  * How the title is a different model than the query names, or null.
@@ -109,6 +111,8 @@ export type ModelMismatch =
  *     without it is a different product. Only a word of three or more letters counts ("wh" in
  *     "wh 1000xm5" doesn't). Queries without a model number ("garmin watch") never mismatch.
  *   - A model token of two or more characters ("4p", "1000xm5") must appear in the title.
+ *   - A size ("51mm") isn't a model number: a title with another size conflicts ("47mm"), one
+ *     that gives no size doesn't, since it may be the right one.
  *   - A lone digit ("fenix 8") is a model number only next to its name, so the title conflicts
  *     when it gives that name another number ("Fenix 5", "Fenix 7s") and never this one. A title
  *     with the name and no number ("Garmin Fenix") isn't a conflict: it may be the right one.
@@ -124,6 +128,13 @@ export function modelMismatch(query: string, title: string): ModelMismatch | nul
     const name = q[i - 1];
     const named = name !== undefined && /^[a-z]{3,}$/.test(name);
     if (named && !tSet.has(name)) return { kind: "name", name };
+    // A size is the product's, not its model number: another size conflicts, none is unknown.
+    const size = unitOf(tok);
+    if (size) {
+      const other = t.find((x) => unitOf(x)?.unit === size.unit && x !== tok);
+      if (other && !tSet.has(tok)) return { kind: "size", size: tok, other };
+      continue;
+    }
     if (tok.length >= 2) {
       if (!tSet.has(tok)) return { kind: "number" };
       continue;

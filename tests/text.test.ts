@@ -78,8 +78,15 @@ describe("isModelTokenMismatch", () => {
     ])
       expect(modelMismatch("garmin fenix 8 51mm", title)).toBeNull();
     expect(modelMismatch("garmin fenix 8 51mm", "Garmin Fenix 8 47 mm")).toEqual({
-      kind: "number",
+      kind: "size",
+      size: "51mm",
+      other: "47mm",
     });
+    // No size at all: it may be the right one.
+    expect(modelMismatch("garmin fenix 8 51mm", "Garmin fenix 8")).toBeNull();
+    // The size is there, with another (its 22mm band): no conflict.
+    expect(modelMismatch("garmin fenix 8 51mm", "Garmin Fenix 8 51mm 22mm band")).toBeNull();
+    expect(modelMismatch("milwaukee m18 6ah", "Milwaukee M18 battery")).toBeNull();
     // A one-letter model name run into a number isn't a size: the X100V stays the X100V.
     expect(modelMismatch("fujifilm x100v", "Fujifilm X100V silver")).toBeNull();
     expect(modelMismatch("fujifilm x100v", "Fujifilm X100F silver")).toEqual({ kind: "number" });

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// `dealscope upgrade` (design §4.6): replace the executable with the latest GitHub release.
+// `dealscope upgrade` (design §4.6): replace the executable with the latest GitHub release, or
+// with --beta the newest release or beta (a GitHub pre-release, tagged x.y.z-beta.n).
 //   - Runs only when asked: Dealscope never checks for updates on its own (design §2, no telemetry).
 //   - Asks GitHub for the latest release of the repository this build came from, picks the archive
 //     for this build's own platform, and checks it against the release's SHA256SUMS.
@@ -30,8 +31,18 @@ const MAX_DOWNLOAD = 500 * 1024 * 1024;
 const ReleaseSchema = z.object({
   tag_name: z.string(),
   html_url: z.string(),
+  draft: z.boolean().optional(),
+  prerelease: z.boolean().optional(),
   assets: z.array(z.object({ name: z.string(), browser_download_url: z.string() })),
 });
+type Release = z.infer<typeof ReleaseSchema>;
+
+export interface UpgradeOptions {
+  /** Only say whether there's a newer version. */
+  check?: boolean;
+  /** Consider betas (GitHub pre-releases) too: the newest of those and the releases. */
+  beta?: boolean;
+}
 
 export interface UpgradeDeps {
   version: string;
@@ -49,18 +60,36 @@ export interface UpgradeDeps {
 
 class UpgradeError extends Error {}
 
-/** x.y.z as numbers, or null. */
-export function parseVersion(v: string): [number, number, number] | null {
-  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(v.trim());
-  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+/** A version: x.y.z, or a beta of one, x.y.z-beta.n, which comes before x.y.z itself. */
+export interface Version {
+  core: [number, number, number];
+  /** The beta number; null for a release. */
+  beta: number | null;
 }
+
+/** x.y.z or x.y.z-beta.n (with or without a v), or null. */
+export function parseVersion(v: string): Version | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?$/.exec(v.trim());
+  if (!m) return null;
+  return {
+    core: [Number(m[1]), Number(m[2]), Number(m[3])],
+    beta: m[4] === undefined ? null : Number(m[4]),
+  };
+}
+
+export const isBeta = (v: string) => parseVersion(v)?.beta != null;
 
 export function compareVersions(a: string, b: string): number {
   const x = parseVersion(a);
   const y = parseVersion(b);
   if (!x || !y) throw new UpgradeError(`can't compare versions ${a} and ${b}`);
-  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return (x[i] as number) - (y[i] as number);
-  return 0;
+  for (let i = 0; i < 3; i++)
+    if (x.core[i] !== y.core[i]) return (x.core[i] as number) - (y.core[i] as number);
+  // 3.2.0-beta.2 comes after 3.2.0-beta.1 and before 3.2.0.
+  if (x.beta === y.beta) return 0;
+  if (x.beta === null) return 1;
+  if (y.beta === null) return -1;
+  return x.beta - y.beta;
 }
 
 export function archiveName(version: string, target: string): string {
@@ -82,7 +111,7 @@ export function removeReplacedExecutable(execPath: string): void {
   }
 }
 
-export async function upgradeCommand(deps: UpgradeDeps, opts: { check?: boolean } = {}) {
+export async function upgradeCommand(deps: UpgradeDeps, opts: UpgradeOptions = {}) {
   try {
     return await upgrade(deps, opts);
   } catch (err) {
@@ -94,7 +123,7 @@ export async function upgradeCommand(deps: UpgradeDeps, opts: { check?: boolean 
   }
 }
 
-async function upgrade(deps: UpgradeDeps, opts: { check?: boolean }): Promise<number> {
+async function upgrade(deps: UpgradeDeps, opts: UpgradeOptions): Promise<number> {
   const { version, target } = deps;
   if (!target)
     throw new UpgradeError(
@@ -105,22 +134,25 @@ async function upgrade(deps: UpgradeDeps, opts: { check?: boolean }): Promise<nu
   )?.[1];
   if (!repo) throw new UpgradeError(`releases come from GitHub, not ${deps.repository}`);
 
-  const release = await latestRelease(deps, repo);
+  const release = opts.beta ? await newestRelease(deps, repo) : await latestRelease(deps, repo);
   const latest = release.tag_name.replace(/^v/, "");
   if (!parseVersion(latest))
     throw new UpgradeError(`the latest release's tag isn't a version: ${release.tag_name}`);
+  const kind = opts.beta ? "release or beta" : "release";
   const diff = compareVersions(latest, version);
   if (diff <= 0) {
     deps.say(
       diff === 0
-        ? `dealscope ${version} is the latest version.`
-        : `dealscope ${version} is newer than the latest release (${latest}); nothing to do.`,
+        ? `dealscope ${version} is the latest ${opts.beta ? "version, betas included" : "version"}.`
+        : `dealscope ${version} is newer than the latest ${kind} (${latest}); nothing to do.`,
     );
+    if (!opts.beta && isBeta(version))
+      deps.say("This is a beta: `dealscope upgrade --beta` also looks for newer betas.");
     return 0;
   }
   if (opts.check) {
     deps.say(`dealscope ${latest} is available (this is ${version}): ${release.html_url}`);
-    deps.say("Run `dealscope upgrade` to install it.");
+    deps.say(`Run \`dealscope upgrade${opts.beta ? " --beta" : ""}\` to install it.`);
     return 0;
   }
 
@@ -222,6 +254,29 @@ async function latestRelease(deps: UpgradeDeps, repo: string) {
   const parsed = ReleaseSchema.safeParse(await res.json().catch(() => null));
   if (!parsed.success) throw new UpgradeError("GitHub's answer about the release wasn't readable");
   return parsed.data;
+}
+
+/**
+ * With --beta: the newest of the repository's recent releases and betas (GitHub's "latest"
+ * leaves pre-releases out). Drafts and tags that aren't versions are skipped.
+ */
+async function newestRelease(deps: UpgradeDeps, repo: string): Promise<Release> {
+  const url = `https://api.github.com/repos/${repo}/releases?per_page=30`;
+  let res: Response;
+  try {
+    res = await deps.fetch(url, {
+      headers: { accept: "application/vnd.github+json", "user-agent": userAgent(deps) },
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch (err) {
+    throw new UpgradeError(`can't reach GitHub: ${(err as Error).message}`);
+  }
+  if (!res.ok) throw new UpgradeError(`GitHub answered ${res.status} for ${url}`);
+  const parsed = z.array(ReleaseSchema).safeParse(await res.json().catch(() => null));
+  if (!parsed.success) throw new UpgradeError("GitHub's answer about the releases wasn't readable");
+  const usable = parsed.data.filter((r) => !r.draft && parseVersion(r.tag_name));
+  if (usable.length === 0) throw new UpgradeError(`${repo} has no releases yet`);
+  return usable.reduce((a, b) => (compareVersions(b.tag_name, a.tag_name) > 0 ? b : a));
 }
 
 async function download(deps: UpgradeDeps, url: string): Promise<Uint8Array> {

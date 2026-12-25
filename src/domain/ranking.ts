@@ -285,7 +285,9 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     const why =
       mismatch.kind === "name"
         ? `a different product: the title doesn't say “${mismatch.name}”`
-        : "a different model number";
+        : mismatch.kind === "size"
+          ? `a different size: ${mismatch.other}, not ${mismatch.size}`
+          : "a different model number";
     capBy(w.modelMismatchPenalty, w.modelMismatchCap, why);
     reasons.push(why);
   }

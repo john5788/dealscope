@@ -357,6 +357,15 @@ describe("scenarios from the old scorer", () => {
     expect(older.value).toBeLessThan(right.value);
   });
 
+  test("another size sinks; a title that gives no size doesn't", () => {
+    const q = { query: "garmin fenix 8 51mm", peerPrices: [500, 550, 600, 650] };
+    const small = rank(base({ ...q, title: "Garmin Fenix 8 47mm AMOLED", price: 500 }));
+    const unsized = rank(base({ ...q, title: "Garmin fenix 8", price: 600 }));
+    expect(small.reasons).toContain("a different size: 47mm, not 51mm");
+    expect(unsized.reasons.some((r) => r.startsWith("a different"))).toBe(false);
+    expect(small.value).toBeLessThan(unsized.value);
+  });
+
   test("another product from the same brand doesn't outrank the model searched for", () => {
     const q = { query: "garmin fenix 8", peerPrices: [65, 150, 175, 250, 600, 650] };
     const other = rank(base({ ...q, title: "Garmin instinct 2s", price: 175 }));

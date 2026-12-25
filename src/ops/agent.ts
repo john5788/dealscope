@@ -28,7 +28,9 @@ export const findDealsOp = op({
       refresh: z
         .boolean()
         .optional()
-        .describe("Run stale searches first (default true). False answers from what's stored."),
+        .describe(
+          "Run stale searches first (default true). False answers from the listings already found; expired eBay asking prices are still fetched.",
+        ),
       maxAgeHours: z
         .number()
         .min(0.25)

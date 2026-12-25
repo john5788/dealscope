@@ -5,6 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateRawSync } from "node:zlib";
+import { releaseVersion } from "../scripts/build.ts";
 import { readTarGz, readZip } from "../src/cli/archive.ts";
 import {
   archiveName,
@@ -130,6 +131,27 @@ describe("versions", () => {
     expect(compareVersions("1.1.0", "1.2.0")).toBeLessThan(0);
   });
 
+  test("a beta comes before its release, and after the release before it", () => {
+    expect(compareVersions("3.2.0-beta.1", "3.2.0")).toBeLessThan(0);
+    expect(compareVersions("3.2.0-beta.2", "3.2.0-beta.1")).toBeGreaterThan(0);
+    expect(compareVersions("3.2.0-beta.10", "3.2.0-beta.9")).toBeGreaterThan(0);
+    expect(compareVersions("3.2.0-beta.1", "3.1.4")).toBeGreaterThan(0);
+    expect(compareVersions("v3.2.0-beta.1", "3.2.0-beta.1")).toBe(0);
+    expect(() => compareVersions("3.2.0-rc1", "3.2.0")).toThrow();
+  });
+
+  test("a beta tag needs no version bump; a release tag must be package.json's version", () => {
+    expect(releaseVersion(undefined, "3.1.4")).toBe("3.1.4");
+    expect(releaseVersion("3.1.4", "3.1.4")).toBe("3.1.4");
+    // Right after releasing 3.1.4: a beta of the next version, or of 3.1.4 itself.
+    expect(releaseVersion("v3.2.0-beta.3", "3.1.4")).toBe("3.2.0-beta.3");
+    expect(releaseVersion("3.1.5-beta.1", "3.1.4")).toBe("3.1.5-beta.1");
+    expect(releaseVersion("3.1.4-beta.1", "3.1.4")).toBe("3.1.4-beta.1");
+    expect(() => releaseVersion("3.2.0", "3.1.4")).toThrow("neither");
+    expect(() => releaseVersion("3.1.3-beta.1", "3.1.4")).toThrow("neither");
+    expect(() => releaseVersion("3.2.0-beta.x", "3.1.4")).toThrow("neither");
+  });
+
   test("archive names follow the release build", () => {
     expect(archiveName("1.2.0", "linux-x64-musl")).toBe("dealscope-1.2.0-linux-x64-musl.tar.gz");
     expect(archiveName("1.2.0", "windows-x64")).toBe("dealscope-1.2.0-windows-x64.zip");
@@ -139,6 +161,7 @@ describe("versions", () => {
 // ---------------------------------------------------------------------------------- the command
 
 const API = "https://api.github.com/repos/someone/dealscope/releases/latest";
+const API_LIST = "https://api.github.com/repos/someone/dealscope/releases?per_page=30";
 const DL = "https://github.com/someone/dealscope/releases/download/1.2.0";
 
 interface World {
@@ -157,6 +180,8 @@ function world(o: {
   tamper?: boolean;
   probe?: string | null;
   status?: number;
+  /** What the release list (upgrade --beta) has; `latest` is the one with archives. */
+  list?: { tag: string; prerelease?: boolean; draft?: boolean }[];
 }): World {
   const target = o.target === undefined ? "linux-x64" : o.target;
   const latest = o.latest ?? "1.2.0";
@@ -208,6 +233,23 @@ function world(o: {
             { name: "SHA256SUMS", browser_download_url: `${DL}/SHA256SUMS` },
           ],
         });
+      }
+      if (url === API_LIST) {
+        return Response.json(
+          (o.list ?? [{ tag: latest }]).map((r) => ({
+            tag_name: r.tag,
+            html_url: `https://github.com/someone/dealscope/releases/tag/${r.tag}`,
+            prerelease: r.prerelease ?? r.tag.includes("-"),
+            draft: r.draft ?? false,
+            assets:
+              r.tag === latest
+                ? [
+                    { name, browser_download_url: `${DL}/${name}` },
+                    { name: "SHA256SUMS", browser_download_url: `${DL}/SHA256SUMS` },
+                  ]
+                : [],
+          })),
+        );
       }
       if (url === `${DL}/${name}`) return new Response(archive);
       if (url === `${DL}/SHA256SUMS`) return new Response(sums);
@@ -303,6 +345,44 @@ describe("dealscope upgrade", () => {
     expect(w.out[0]).toBe(
       "dealscope 1.2.0 is available (this is 1.1.0): https://github.com/someone/dealscope/releases/tag/1.2.0",
     );
+    expect(w.fetched).toEqual([API]);
+    untouched(w);
+  });
+
+  test("--beta takes the newest beta or release; drafts and other tags are skipped", async () => {
+    const w = world({
+      version: "3.1.4",
+      latest: "3.2.0-beta.2",
+      list: [
+        { tag: "3.2.0-beta.3", draft: true },
+        { tag: "3.2.0-beta.2" },
+        { tag: "nightly" },
+        { tag: "3.2.0-beta.1" },
+        { tag: "3.1.4" },
+      ],
+    });
+    expect(await upgradeCommand(w.deps, { beta: true })).toBe(0);
+    expect(w.err).toEqual([]);
+    expect(w.fetched[0]).toBe(API_LIST);
+    expect(readFileSync(w.exe, "utf8")).toBe("new executable");
+    expect(w.out).toContain("Upgraded to 3.2.0-beta.2. Restart Dealscope to use it.");
+  });
+
+  test("--beta moves a beta on to its release once it's out", async () => {
+    const w = world({
+      version: "3.2.0-beta.2",
+      latest: "3.2.0",
+      list: [{ tag: "3.2.0" }, { tag: "3.2.0-beta.2" }],
+    });
+    expect(await upgradeCommand(w.deps, { beta: true })).toBe(0);
+    expect(w.out).toContain("dealscope 3.2.0-beta.2 → 3.2.0 (linux-x64)");
+  });
+
+  test("without --beta a beta stays put until a newer release, and says how to get betas", async () => {
+    const w = world({ version: "3.2.0-beta.1", latest: "3.1.4" });
+    expect(await upgradeCommand(w.deps)).toBe(0);
+    expect(w.out.join("\n")).toContain("is newer than the latest release (3.1.4)");
+    expect(w.out.join("\n")).toContain("`dealscope upgrade --beta`");
     expect(w.fetched).toEqual([API]);
     untouched(w);
   });

@@ -10,7 +10,7 @@ import { insertSearch } from "../src/db/repo/searches.ts";
 import { recordAvailabilityCheck } from "../src/services/availability.ts";
 import { applyMining } from "../src/services/catalog.ts";
 import { addClaim } from "../src/services/claims.ts";
-import { refreshWantAsking } from "../src/services/comparables.ts";
+import { refreshAskingForListings, refreshWantAsking } from "../src/services/comparables.ts";
 import {
   type CompsTarget,
   calibrationFor,
@@ -261,6 +261,55 @@ describe("a want's asking prices", () => {
     // 7 hours on, it's expired and fetched again.
     at = LATER;
     expect(await refreshWantAsking(env, me, w.wantId)).toBe(1);
+  });
+
+  test("showing listings fetches what their products are missing, sparingly", async () => {
+    const ids = [
+      ...(await observe(
+        me,
+        [500, 510, 520].map((p) => fenix(p)),
+      )),
+      ...(await observe(
+        me,
+        [400, 410].map((p) => fenix(p, "Garmin Fenix 8 47mm Solar")),
+      )),
+    ];
+    // eBay has no 47mm Solar listings.
+    const solar = getModelByKey(db, "code:0100290600")?.id ?? 0;
+    const { http, requests } = fakeHttp(ebayAskingRoute(ASKING, NOW));
+    let at = NOW;
+    let down = false;
+    const env = {
+      db,
+      ebay: () =>
+        down
+          ? {
+              source: {
+                comps: async () => {
+                  throw new Error("eBay is down");
+                },
+              },
+              ctx: ctx(http),
+            }
+          : { source: ebay, ctx: ctx(http) },
+      now: () => new Date(at),
+    } as unknown as Env;
+    expect(await refreshAskingForListings(env, me, ids)).toBe(2);
+    expect(getAsking(db, f51, "used", NOW)?.summary.count).toBe(10);
+    expect(getAsking(db, solar, "used", NOW)).toBeNull();
+    // The 51mm's prices are fresh, and eBay had nothing for the Solar: not asked again for 6 hours.
+    const before = requests.length;
+    expect(await refreshAskingForListings(env, me, ids)).toBe(0);
+    expect(requests.length).toBe(before);
+    // Expired, but eBay fails: no asking prices, and no asking again for 10 minutes.
+    at = LATER;
+    down = true;
+    expect(await refreshAskingForListings(env, me, ids)).toBe(0);
+    down = false;
+    at = "2026-12-15T17:05:00.000Z";
+    expect(await refreshAskingForListings(env, me, ids)).toBe(0);
+    at = "2026-12-15T17:11:00.000Z";
+    expect(await refreshAskingForListings(env, me, ids)).toBe(2);
   });
 });
 

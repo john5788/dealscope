@@ -58,6 +58,7 @@ $ ./dealscope upgrade
 
 - It downloads the latest release for your platform from GitHub, checks it against the release's `SHA256SUMS`, makes sure it runs, and only then replaces the executable. Your settings and data aren't touched, and it's fine to run while Dealscope is running: the new version takes over at the restart.
 - `$ ./dealscope upgrade --check` only says whether there's a newer version. Nothing checks for updates unless you run one of these.
+- **Betas:** `$ ./dealscope upgrade --beta` installs the newest beta or release, whichever is newer. Betas are test builds of the next version, tagged like `3.2.0-beta.1`, and plain `upgrade` never installs one. Once that version's release is out, `upgrade --beta` (or plain `upgrade`) moves a beta on to it.
 - By hand instead: stop Dealscope, unpack the new archive over the folder (`$ tar -xzf dealscope-<version>-<platform>.tar.gz --strip-components=1`; the archive holds no settings or data), and start it.
 - Either way, Dealscope backs up the database before changing its layout (`data/backups/pre-migrate-*.db`). Keep the folder's name free of the version number: it's the home, and the next version lives there too.
 
@@ -98,6 +99,7 @@ Under the service, run Dealscope's commands as root, through `runuser` so they a
 ```sh
 # runuser -u dealscope -- /opt/dealscope/dealscope set-password --home /opt/dealscope
 # runuser -u dealscope -- /opt/dealscope/dealscope upgrade && systemctl restart dealscope
+# runuser -u dealscope -- /opt/dealscope/dealscope upgrade --beta && systemctl restart dealscope
 # journalctl -u dealscope -f
 ```
 

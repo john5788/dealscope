@@ -237,8 +237,10 @@ describe("parity (design §9)", () => {
 
   test("annotations: reads are read-only, deletes are destructive, runs reach the outside world", () => {
     const a = (n: string) => byName.get(n)?.tool.annotations;
-    expect(a("get_context")).toMatchObject({ readOnlyHint: true, openWorldHint: false });
-    expect(a("get_results")).toMatchObject({ readOnlyHint: true });
+    // Reads, though showing listings can fetch expired eBay asking prices first.
+    expect(a("get_context")).toMatchObject({ readOnlyHint: true, openWorldHint: true });
+    expect(a("get_results")).toMatchObject({ readOnlyHint: true, openWorldHint: true });
+    expect(a("whats_changed")).toMatchObject({ readOnlyHint: true, openWorldHint: false });
     expect(a("searches")).toMatchObject({
       readOnlyHint: false,
       destructiveHint: true,
