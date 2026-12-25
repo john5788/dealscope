@@ -62,12 +62,7 @@ function gitCommit(): string {
  * a beta of package.json's version or of any later one, so after releasing 1.2.3 you can tag
  * 1.3.0-beta.1 straight away.
  */
-export function releaseVersion(
-  tag: string | undefined = process.env.GITHUB_REF_TYPE === "tag"
-    ? process.env.GITHUB_REF_NAME
-    : undefined,
-  version: string = pkg.version,
-): string {
+export function releaseVersion(tag: string | undefined, version: string): string {
   if (!tag) return version;
   const v = tag.replace(/^v/, "");
   if (v === version) return version;
@@ -161,7 +156,8 @@ if (import.meta.main) {
     process.exit(2);
   }
   const targets = (requested.length ? requested : TARGETS) as Target[];
-  const version = releaseVersion();
+  const tag = process.env.GITHUB_REF_TYPE === "tag" ? process.env.GITHUB_REF_NAME : undefined;
+  const version = releaseVersion(tag, pkg.version);
   const commit = gitCommit();
   if (!noPackage) rmSync(join(dist, "release"), { recursive: true, force: true });
   const notices = noPackage ? "" : thirdPartyNotices(root);
