@@ -22,6 +22,8 @@ import { purgeExpiredAsking } from "./db/repo/comps.ts";
 import { Home, resolveHomeLocation } from "./home.ts";
 import { createLogger, rotateLogs } from "./log.ts";
 import { OPS } from "./ops/registry.ts";
+import { reclassifyStale } from "./services/classification.ts";
+import { recalibrate } from "./services/comps.ts";
 import { createEnv } from "./services/env.ts";
 import { housekeeping } from "./services/housekeeping.ts";
 import { createImageCache } from "./services/images.ts";
@@ -121,6 +123,21 @@ async function main(argv: string[]): Promise<number | undefined> {
     }
     const interrupted = recoverInterruptedRuns(db);
     if (interrupted) log.warn("marked interrupted runs as failed", { runs: interrupted });
+    // Listings classified under older matching rules are sorted again with this release's.
+    try {
+      const resorted = db.transaction(() => reclassifyStale(db, new Date().toISOString()))();
+      if (resorted.length)
+        log.info("re-sorted listings under the current rules", { changed: resorted.length });
+    } catch (err) {
+      log.warn("re-sorting listings failed", { error: String(err) });
+    }
+    // What counts as a sale can change between releases: re-learn the price factor from what
+    // counts now (design §8.2).
+    try {
+      recalibrate(db, new Date().toISOString());
+    } catch (err) {
+      log.warn("re-learning the calibration factor failed", { error: String(err) });
+    }
 
     // Images: pruned at startup and daily (design §12).
     const images = createImageCache({ dir: home.imagesDir });

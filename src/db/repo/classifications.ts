@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Classifications (design §7.3): the rules' verdict on each listing, once for everyone.
 import type { Database } from "bun:sqlite";
-import type { Classification } from "../../domain/classify.ts";
+import { CLASSIFY_RULES, type Classification } from "../../domain/classify.ts";
 
 export interface ClassificationRow {
   listingId: number;
@@ -68,7 +68,12 @@ export function upsertClassification(
       c.modelId,
       c.line,
       c.confidence,
-      JSON.stringify({ flags: c.flags, candidates: c.candidates, matched: c.matched }),
+      JSON.stringify({
+        flags: c.flags,
+        candidates: c.candidates,
+        matched: c.matched,
+        rules: CLASSIFY_RULES,
+      }),
       catalogVersion,
       at,
     ],
@@ -127,14 +132,15 @@ export function listingsInLineOnly(db: Database, lineKey: string): number[] {
     .map((r) => r.id);
 }
 
-/** Listings classified against an older catalog, or never classified. */
+/** Listings classified against an older catalog or older rules, or never classified. */
 export function staleListings(db: Database, version: number): number[] {
   return db
-    .query<{ id: number }, [number]>(
+    .query<{ id: number }, [number, number]>(
       `SELECT l.id FROM listings l LEFT JOIN classifications c ON c.listing_id = l.id
-       WHERE c.listing_id IS NULL OR c.catalog_version < ? ORDER BY l.id`,
+       WHERE c.listing_id IS NULL OR c.catalog_version < ?
+         OR json_extract(c.flags_json, '$.rules') IS NOT ? ORDER BY l.id`,
     )
-    .all(version)
+    .all(version, CLASSIFY_RULES)
     .map((r) => r.id);
 }
 

@@ -69,6 +69,21 @@ describe("isModelTokenMismatch", () => {
       false,
     );
   });
+  test("a size matches however it's written: 51mm, 51 mm, 51MM, solar51mm", () => {
+    for (const title of [
+      "Garmin Fenix 8 51 mm AMOLED Sapphire",
+      "GARMIN FENIX 8 51MM",
+      "Garmin Fenix 8 solar51mm Titanium",
+      "Garmin fenix8 51mm",
+    ])
+      expect(modelMismatch("garmin fenix 8 51mm", title)).toBeNull();
+    expect(modelMismatch("garmin fenix 8 51mm", "Garmin Fenix 8 47 mm")).toEqual({
+      kind: "number",
+    });
+    // A one-letter model name run into a number isn't a size: the X100V stays the X100V.
+    expect(modelMismatch("fujifilm x100v", "Fujifilm X100V silver")).toBeNull();
+    expect(modelMismatch("fujifilm x100v", "Fujifilm X100F silver")).toEqual({ kind: "number" });
+  });
   test("a title with the name but no number isn't a mismatch: it may be the right one", () => {
     expect(isModelTokenMismatch("garmin fenix 8", "Garmin Fenix")).toBe(false);
     expect(isModelTokenMismatch("garmin fenix 8", "Garmin Fenix E")).toBe(false);

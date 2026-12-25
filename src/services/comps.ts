@@ -11,6 +11,7 @@ import {
   getAsking,
   getCalibrationRow,
   putAsking,
+  resetCalibration,
   setCalibrationRow,
 } from "../db/repo/comps.ts";
 import { soldReported } from "../db/repo/feedback.ts";
@@ -349,7 +350,8 @@ export async function refreshAsking(
  * Re-learn the calibration factor (design §8.2 step 3) from every model with shared real sales and
  * fresh asking prices: sales-weighted median of sold ÷ asking, split by category once there's
  * enough. Only shared data counts: the factor is the instance's. Keeps the old factor when no
- * model has both right now.
+ * model has both right now; with no shared sales at all any more (a sale withdrawn, or a release
+ * that stopped counting some), it's back to 1 from no sales.
  */
 export function recalibrate(
   db: Database,
@@ -359,15 +361,16 @@ export function recalibrate(
     [];
   for (const cond of ["used", "new"] as const) {
     const condPairs: typeof pairs = [];
+    let sales = 0;
     for (const model of loadCatalog(db).models) {
-      const asking = getAsking(db, model.id, cond, at);
-      if (!asking) continue;
       const pts = [
         ...localSold(db, SHARED_VIEW, model, cond, at),
         ...reportedSold(db, SHARED_VIEW, model, cond, at),
       ];
       const n = pts.reduce((a, p) => a + (p.n ?? 1), 0);
-      if (n === 0) continue;
+      sales += n;
+      const asking = getAsking(db, model.id, cond, at);
+      if (!asking || n === 0) continue;
       const soldMedian = weightedQuantile(
         pts.map((p) => ({ value: p.price, weight: (p.n ?? 1) * p.weight })),
         0.5,
@@ -379,6 +382,7 @@ export function recalibrate(
         category: asking.category ?? "unknown",
       });
     }
+    if (sales === 0) resetCalibration(db, cond, at);
     if (condPairs.length === 0) continue;
     const c = calibrationFrom(condPairs);
     db.transaction(() => {

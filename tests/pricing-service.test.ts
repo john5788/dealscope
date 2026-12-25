@@ -296,6 +296,25 @@ describe("calibration", () => {
     expect(e?.basis).toContain("uncalibrated: 1 sale so far, 5 needed");
   });
 
+  test("when the last shared sale goes, the factor is back to 1 from no sales", async () => {
+    await refreshAsking(askingDeps(), target);
+    addMarketObservations(
+      db,
+      me,
+      [570, 570, 570, 570, 570, 570].map((price) => ({
+        kind: "sold" as const,
+        modelId: f51,
+        price,
+      })),
+      NOW,
+    );
+    recalibrate(db, NOW);
+    expect(calibrationFor(db, null, "used")).toMatchObject({ calibrated: true, points: 6 });
+    db.run("DELETE FROM market_observations");
+    recalibrate(db, NOW);
+    expect(calibrationFor(db, null, "used")).toEqual({ factor: 1, points: 0, calibrated: false });
+  });
+
   test("private observations never calibrate the instance", async () => {
     await refreshAsking(askingDeps(), target);
     addMarketObservations(

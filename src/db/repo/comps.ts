@@ -79,3 +79,11 @@ export function setCalibrationRow(
     [category, condition, value.factor, value.points, at],
   );
 }
+
+/** Back to no calibration for a condition: factor 1 from no sales, in every category. */
+export function resetCalibration(db: Database, condition: string, at: string): void {
+  db.run(
+    "UPDATE calibration SET factor = 1, points = 0, updated_at = ? WHERE condition = ? AND points > 0",
+    [at, condition],
+  );
+}

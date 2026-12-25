@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Price parsing and generic text helpers (reference notes §7). Pure, no I/O.
 
+import { titleTokens } from "./normalize.ts";
+
 /** Lowercase, strip accents, turn anything but a-z and 0-9 into spaces, collapse spaces. */
 export function normalizeText(text: string): string {
   return text
@@ -112,9 +114,10 @@ export type ModelMismatch =
  *     with the name and no number ("Garmin Fenix") isn't a conflict: it may be the right one.
  */
 export function modelMismatch(query: string, title: string): ModelMismatch | null {
-  const t = tokens(title).flatMap(splitNumbered);
+  // The catalog's tokens: sizes written "51 mm", "51MM" or "solar51mm" all read as "51mm".
+  const t = titleTokens(title).flatMap(splitNumbered);
   const tSet = new Set(t);
-  const q = tokens(query).flatMap(splitNumbered);
+  const q = titleTokens(query).flatMap(splitNumbered);
   for (let i = 0; i < q.length; i++) {
     const tok = q[i] as string;
     if (!/\d/.test(tok)) continue;

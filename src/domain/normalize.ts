@@ -65,7 +65,13 @@ function baseTokens(text: string): string[] {
     const t = raw[i] as string;
     const next = raw[i + 1];
     const glued = /^(\d+(?:\.\d+)?)([a-z]+)$/.exec(t);
-    if (glued && UNIT_ALIASES[glued[2] as string]) {
+    // A word run into a size: "solar51mm" is "solar 51mm". Only a word of three or more letters
+    // and a unit of two or more, so "x100v" stays a model name.
+    const onWord = /^([a-z]{3,})(\d+(?:\.\d+)?)([a-z]{2,})$/.exec(t);
+    if (onWord && UNIT_ALIASES[onWord[3] as string]) {
+      out.push(onWord[1] as string);
+      out.push(`${trimZeros(onWord[2] as string)}${UNIT_ALIASES[onWord[3] as string]}`);
+    } else if (glued && UNIT_ALIASES[glued[2] as string]) {
       out.push(`${trimZeros(glued[1] as string)}${UNIT_ALIASES[glued[2] as string]}`);
     } else if (/^\d+(?:\.\d+)?$/.test(t) && next !== undefined && UNIT_ALIASES[next]) {
       out.push(`${trimZeros(t)}${UNIT_ALIASES[next]}`);

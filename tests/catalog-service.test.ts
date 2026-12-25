@@ -16,9 +16,10 @@ import {
   loadCatalog,
   resolveModelId,
 } from "../src/db/repo/catalog.ts";
-import { getClassifications } from "../src/db/repo/classifications.ts";
+import { getClassifications, staleListings } from "../src/db/repo/classifications.ts";
 import { upsertListing } from "../src/db/repo/listings.ts";
 import { getWant } from "../src/db/repo/wants.ts";
+import { CLASSIFY_RULES } from "../src/domain/classify.ts";
 import {
   addProductByHand,
   applyMining,
@@ -45,7 +46,7 @@ import {
   undoMerge,
 } from "../src/services/catalog-admin.ts";
 import { addClaim } from "../src/services/claims.ts";
-import { classifyListings } from "../src/services/classification.ts";
+import { classifyListings, reclassifyStale } from "../src/services/classification.ts";
 import { addModelNote } from "../src/services/market.ts";
 import { createWant } from "../src/services/wants.ts";
 import { ebay } from "../src/sources/ebay.ts";
@@ -344,6 +345,26 @@ describe("rejected products", () => {
     mineInto(db);
     expect(recheckAllListings(db, owner, T1)).toBe(2);
     expect(() => recheckAllListings(db, friend, T1)).toThrow(CatalogError);
+  });
+
+  test("a listing classified under older rules is stale, so an upgrade sorts it again", () => {
+    const { db } = testDb();
+    mineInto(db);
+    const l = listing(db, "Milwaukee 48-11-1865");
+    // As a release before the rules version was stored left it.
+    expect(staleListings(db, catalogVersion(db))).toEqual([]);
+    db.run("UPDATE classifications SET flags_json = json_remove(flags_json, '$.rules')");
+    expect(staleListings(db, catalogVersion(db))).toEqual([l]);
+    reclassifyStale(db, T1);
+    expect(staleListings(db, catalogVersion(db))).toEqual([]);
+    expect(
+      db
+        .query<{ r: number }, [number]>(
+          "SELECT json_extract(flags_json, '$.rules') AS r FROM classifications WHERE listing_id = ?",
+        )
+        .get(l)?.r,
+    ).toBe(CLASSIFY_RULES);
+    expect(productKey(db, l)).toBe(HO);
   });
 });
 
