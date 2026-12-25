@@ -5,7 +5,9 @@
 //   1. A part number or barcode in the title, the description or eBay's MPN field: exactly that
 //      product.
 //   2. Otherwise by name: products in a line the title names, scored by how many of their own
-//      words the title has. One clearly ahead is the product; several close are candidates.
+//      words the title has. One clearly ahead is the product; several close are candidates. A
+//      product is out when the title contradicts it: another size, a sibling's part number, or a
+//      sibling's edition word right after the line ("Fenix 8 Pro" isn't the plain Fenix 8).
 //   3. Accessories by how they're phrased ("… for Garmin Fenix 8"), never by product words.
 import {
   ENDS_IN_UNIT,
@@ -26,7 +28,7 @@ import { FOR_REACH, forWordAt } from "./text.ts";
  * whenever a change would sort a listing differently: at startup, listings classified under older
  * rules are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 4;
+export const CLASSIFY_RULES = 5;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -75,6 +77,20 @@ interface IndexedProduct {
   vocabulary: ReadonlySet<string>;
   /** Its generation, the short number right after its line in its name ("4" in "Alpha a7 IV"). */
   generation: string | null;
+  /** Its part numbers by shape ("999-99999-99"): a title stating another of a shape it has is
+   * a sibling ("010-02904-00" isn't "010-02904-20"). */
+  codeShapes: ReadonlyMap<string, readonly string[]>;
+  /** Its line's editions: the word right after the line in its products' names ("pro" in "Fenix
+   * 8 Pro 51mm", "solar" in "Fenix 8 51mm Solar"). */
+  editions: ReadonlySet<string>;
+  /** Its own edition, when its name has one of its line's right after the line and fewer than
+   * half its siblings have that word ("pro", "solar"): a title must say it. */
+  edition: string | null;
+}
+
+/** A part number's shape: its letters and digits as "A" and "9". */
+function codeShape(code: string): string {
+  return code.replace(/[A-Z]/g, "A").replace(/\d/g, "9");
 }
 
 /** A generation number: "4" in "a7 IV", "2" in "Fenix 8 Pro 2"; not a size or a year. */
@@ -200,6 +216,14 @@ export function gtinKey(digits: string): string {
 
 export function indexCatalog(catalog: Catalog): CatalogIndex {
   const byId = new Map(catalog.models.map((m) => [m.id, m]));
+  const codeShapes = new Map<number, Map<string, string[]>>();
+  for (const [code, id] of catalog.codes) {
+    // Barcodes and short codes say too little about a sibling's: only part numbers count.
+    if (code.startsWith("G") || code.length < 6) continue;
+    const shapes = codeShapes.get(id) ?? new Map<string, string[]>();
+    shapes.set(codeShape(code), [...(shapes.get(codeShape(code)) ?? []), code]);
+    codeShapes.set(id, shapes);
+  }
   const brands = new Set(catalog.models.flatMap((m) => m.brand.split(" ").filter(Boolean)));
   const products: IndexedProduct[] = [];
   const lineTokens = new Map<string, string[]>();
@@ -237,6 +261,9 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
       decimals,
       generation,
       vocabulary: new Set(own),
+      codeShapes: codeShapes.get(m.id) ?? new Map(),
+      editions: new Set(),
+      edition: null,
     });
   }
   // Words every product in a line shares ("gps watch") don't tell them apart. What's left, across
@@ -250,7 +277,21 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     for (const p of siblings) for (const w of p.words) df.set(w, (df.get(w) ?? 0) + 1);
     for (const p of siblings) p.words = p.words.filter((w) => (df.get(w) ?? 0) < siblings.length);
     const vocabulary = new Set(siblings.flatMap((p) => p.words));
-    for (const p of siblings) p.vocabulary = vocabulary;
+    const editions = new Set<string>();
+    for (const p of siblings) {
+      const tokens = titleTokens(p.model.displayName);
+      const span = findLine(tokens, p.lineTokens);
+      const w = span ? editionAfter(tokens, span, brands) : null;
+      if (w && vocabulary.has(w) && p.words.includes(w)) {
+        editions.add(w);
+        // A word most of the line has ("redlithium") is its usual one, which sellers leave out.
+        if (siblings.filter((x) => x.words.includes(w)).length * 2 < siblings.length) p.edition = w;
+      }
+    }
+    for (const p of siblings) {
+      p.vocabulary = vocabulary;
+      p.editions = editions;
+    }
   }
   const lines = [...lineTokens.entries()]
     .map(([key, tokens]) => ({ key, tokens }))
@@ -293,6 +334,67 @@ function contradicts(title: readonly string[], word: string): boolean {
 function contradicted(title: readonly string[], p: IndexedProduct): boolean {
   if (p.sizes.some((w) => contradicts(title, w))) return true;
   return p.decimals.size > 0 && decimalsOf(title).some((d) => !p.decimals.has(d));
+}
+
+/**
+ * The listing states a part number of a shape the product's have, and none of them: a sibling
+ * ("010-02904-00" or "010-03198-00" for the 010-02904-20). Only what the seller says it is, the
+ * title and the part-number field, not the description, which may list others it fits.
+ */
+function otherCode(stated: readonly string[], p: IndexedProduct): boolean {
+  const byShape = new Map<string, string[]>();
+  for (const c of stated) {
+    if (!p.codeShapes.has(codeShape(c))) continue;
+    byShape.set(codeShape(c), [...(byShape.get(codeShape(c)) ?? []), c]);
+  }
+  for (const [shape, codes] of byShape) {
+    const own = p.codeShapes.get(shape) ?? [];
+    if (!codes.some((c) => own.includes(c))) return true;
+  }
+  return false;
+}
+
+/**
+ * The first word after a line that could be an edition ("pro" in "Fenix 8 Pro", "solar" in
+ * "Fenix 8 47mm Solar"): past sizes, a generation, listing words, brands, and the unit after a
+ * bare number ("18-Volt", "47 mm").
+ */
+function editionAfter(
+  tokens: readonly string[],
+  span: { end: number },
+  brands: ReadonlySet<string>,
+): string | null {
+  for (let i = span.end; i < tokens.length; i++) {
+    const t = tokens[i] as string;
+    if (isUnitToken(t) || /^\d+(?:\.\d+)?$/.test(t) || NOT_PRODUCT_WORDS.has(t) || brands.has(t))
+      continue;
+    if (i > span.end && /^\d+(?:\.\d+)?$/.test(tokens[i - 1] as string) && !/\d/.test(t)) continue;
+    return canonical(t);
+  }
+  return null;
+}
+
+/**
+ * The title names a sibling's edition right after the line, one this product's name doesn't
+ * have: "Fenix 8 Pro" or "Fenix 8 47mm Solar" for the plain Fenix 8 47mm. Only a word a sibling's
+ * name has in that place: later words ("… Sapphire Titanium") and feature words ("Fenix 8 GPS")
+ * are often description, which a sibling's name having doesn't make another product.
+ */
+function otherEdition(
+  tokens: readonly string[],
+  span: { end: number },
+  p: IndexedProduct,
+  brands: ReadonlySet<string>,
+): boolean {
+  const w = editionAfter(tokens, span, brands);
+  if (!w || !p.editions.has(w)) return false;
+  // Its own edition is another, and the title doesn't say it anywhere: "Fenix 8 AMOLED 51mm" isn't
+  // the "Fenix 8 Pro 51mm AMOLED".
+  const own = p.edition;
+  if (own && own !== w && !tokens.some((t) => canonical(t) === own)) return true;
+  if (p.words.includes(w)) return false;
+  // "XC 6.0" for a product named "XC6.0".
+  return !p.words.some((x) => x.startsWith(w) && /^\d/.test(x.slice(w.length)));
 }
 
 /** How much of the product's own words the title has. */
@@ -353,6 +455,9 @@ export function classify(
 
   // 2. Otherwise by name, within the lines the title names.
   if (modelId === null) {
+    const stated = [...normalizeMpns(listing.mpn), ...codesIn(listing.title)].filter(
+      (c) => !c.startsWith("G"),
+    );
     const numbers = new Set(tokens.filter((t) => /^\d+(?:\.\d+)?$/.test(t)).map((t) => Number(t)));
     let scored: { p: IndexedProduct; score: number; against: number; at: number }[] = [];
     for (const p of index.products) {
@@ -363,9 +468,10 @@ export function classify(
         // "a7 III" isn't the a7 IV.
         const gen = generationAfter(tokens, span);
         if (p.generation && gen && gen !== p.generation) continue;
+        if (otherEdition(tokens, span, p, index.brands)) continue;
         at = span.start;
       }
-      if (contradicted(tokens, p)) continue;
+      if (contradicted(tokens, p) || otherCode(stated, p)) continue;
       // Without a line, one of its names must be there, every word of it.
       const s = p.lineTokens.length
         ? score(tokens, numbers, p)
@@ -389,7 +495,8 @@ export function classify(
         if (!span) continue;
         const gen = generationAfter(tokens, span);
         if (p.generation && gen && gen !== p.generation) continue;
-        if (contradicted(tokens, p)) continue;
+        if (otherEdition(tokens, span, p, index.brands)) continue;
+        if (contradicted(tokens, p) || otherCode(stated, p)) continue;
         if (
           [...numbers].every((n) => p.numbers.has(n) || p.lineTokens.some((t) => t === String(n)))
         )

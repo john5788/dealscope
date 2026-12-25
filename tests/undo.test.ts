@@ -2,6 +2,7 @@
 // Activity and undo (design §5, §9, §10.4): every write is logged with what undo needs; undo puts
 // the state back, is logged itself, never deletes history, and won't clobber a later change.
 import { beforeEach, describe, expect, test } from "bun:test";
+import { insertModel } from "../src/db/repo/catalog.ts";
 import { upsertListing } from "../src/db/repo/listings.ts";
 import { T0 } from "./helpers/db.ts";
 import { type OpsWorld, opsWorld, refusal } from "./helpers/ops.ts";
@@ -341,5 +342,27 @@ describe("undo", () => {
       message: "No such activity.",
     });
     expect(mark()).toEqual({ verdict: "saved", target: null });
+  });
+
+  test("renaming a product to its own name changes nothing, so nothing is logged", async () => {
+    const { id: modelId } = insertModel(
+      w.db,
+      {
+        key: "code:0100290400",
+        brand: "garmin",
+        line: { key: "garmin|fenix 8", name: "Garmin Fenix 8" },
+        displayName: "Garmin Fenix 8 47mm",
+        status: "established",
+      },
+      T0,
+    );
+    await w.call("rename_product", w.owner, { modelId, displayName: "Garmin Fenix 8 47mm AMOLED" });
+    const renamed = await lastId();
+    await w.call("rename_product", w.owner, {
+      modelId,
+      displayName: " Garmin Fenix 8  47mm AMOLED ",
+    });
+    expect(await lastId()).toBe(renamed);
+    expect((await activity())[0]).toMatchObject({ op: "rename_product", undoable: true });
   });
 });

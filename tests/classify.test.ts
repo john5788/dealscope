@@ -142,6 +142,55 @@ describe("watches", () => {
   });
 });
 
+describe("a sibling's edition or part number rules a product out", () => {
+  // A line whose catalog lacks some editions, as after a lookup: no 47mm Pro, no 47mm Solar.
+  const line = { key: "garmin|fenix 8", name: "Garmin Fenix 8" };
+  const named = (id: number, displayName: string): CatalogModel => ({
+    id,
+    key: `k${id}`,
+    brand: "garmin",
+    line,
+    displayName,
+    status: "established",
+    aliases: [],
+  });
+  const models = [
+    named(1, "Garmin fenix 8 47mm AMOLED Sapphire 010-02904-20"),
+    named(2, "Garmin fenix 8 51mm AMOLED Sapphire 010-02905-20"),
+    named(3, "Garmin Fenix 8 Pro 51mm AMOLED Sapphire Multisport 010-03199-00"),
+    named(4, "Garmin Fenix 8 51mm Solar Sapphire Titanium 010-02907-10"),
+  ];
+  const codes = new Map([
+    ["0100290420", 1],
+    ["0100290520", 2],
+    ["0100319900", 3],
+    ["0100290710", 4],
+  ]);
+  const idx = indexCatalog({ version: 1, models, codes });
+  const modelOf = (title: string, mpn: string | null = null) =>
+    classify({ title, description: null, mpn, condition: null }, idx).modelId;
+
+  test("an edition right after the line that the product doesn't have", () => {
+    expect(modelOf("Garmin Fenix 8 Pro AMOLED Edition 47mm Gray")).toBeNull();
+    expect(modelOf("Garmin Fenix 8 47mm Solar Sapphire Titanium")).toBeNull();
+    expect(modelOf("Garmin Fenix 8 47mm AMOLED Sapphire")).toBe(1);
+    // Later words are often description: a sibling's name having them doesn't make another product.
+    expect(modelOf("Garmin Fenix 8 47mm AMOLED Sapphire Titanium")).toBe(1);
+  });
+
+  test("a product whose own edition the title doesn't say", () => {
+    // "Multisport" is only in the Pro's name, but the title never says "Pro".
+    expect(modelOf("Garmin Fenix 8 AMOLED 51mm SAPPHIRE MULTISPORT GPS")).toBe(2);
+    expect(modelOf("Garmin Fenix 8 Pro 51mm AMOLED Sapphire")).toBe(3);
+  });
+
+  test("a sibling's part number, in the title or the part-number field", () => {
+    expect(modelOf("Garmin fenix 8 47mm AMOLED Sapphire", "010-02904-00")).toBeNull();
+    expect(modelOf("Garmin fenix 8 47mm AMOLED Sapphire 010-03198-00")).toBeNull();
+    expect(modelOf("Garmin fenix 8 47mm AMOLED Sapphire", "010-02904-20")).toBe(1);
+  });
+});
+
 describe("part numbers in text", () => {
   test("hyphenated, slashed or long codes count; sizes, words and model names don't", () => {
     expect(codesIn("Milwaukee 48-11-1865 battery")).toContain("48111865");

@@ -38,6 +38,8 @@ export interface OpContext {
   at: string;
   /** Record this write's activity (once per call). */
   log(entry: ActivityEntry): void;
+  /** The write changed nothing (a rename to the same name): no activity, nothing to undo. */
+  unchanged(): void;
 }
 
 export interface UndoContext {
@@ -138,6 +140,7 @@ export async function callOp<I, O>(
   if (!parsed.success) throw new OpError(400, issues(parsed.error));
   const input = parsed.data;
   let entry: ActivityEntry | null = null;
+  let changed = true;
   const ctx: OpContext = {
     caller,
     env,
@@ -146,9 +149,12 @@ export async function callOp<I, O>(
       if (entry) throw new Error(`${def.name} logged its activity twice`);
       entry = e;
     },
+    unchanged() {
+      changed = false;
+    },
   };
   const record = () => {
-    if (!def.writes) return;
+    if (!def.writes || !changed) return;
     const e = entry as ActivityEntry | null;
     recordActivity(
       env.db,

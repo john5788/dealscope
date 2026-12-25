@@ -391,12 +391,16 @@ export const renameProductOp = op({
   },
   handler(ctx, i) {
     const before = renameModel(ctx.env.db, ctx.caller.userId, i.modelId, i.displayName, ctx.at);
-    ctx.log({
-      target: `model:${i.modelId}`,
-      before: { modelId: i.modelId, displayName: before },
-      after: { displayName: i.displayName },
-    });
-    return { modelId: i.modelId, displayName: i.displayName.trim().replace(/\s+/g, " ") };
+    const name = i.displayName.trim().replace(/\s+/g, " ");
+    // The same name changes nothing, so there's nothing to log or undo.
+    if (name === before) ctx.unchanged();
+    else
+      ctx.log({
+        target: `model:${i.modelId}`,
+        before: { modelId: i.modelId, displayName: before },
+        after: { displayName: name },
+      });
+    return { modelId: i.modelId, displayName: name };
   },
 });
 
