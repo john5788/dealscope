@@ -784,7 +784,7 @@ Every listing has one feedback action per person: 👍 or 👎, plus optional re
 
 **Wrong product for this search** isn't a reason on the listing: it's about the search you're in. A Fenix 5 is the wrong product for "garmin fenix 8", and exactly right for "garmin fenix 5".
 - **Where it's stored:** per search (`search_wrong_products`, through `mark_wrong_product` and `unmark_wrong_product`), like hides.
-- **What it does:** it sinks the listing −40 in that search's results, and nowhere else.
+- **What it does:** it sinks the listing in that search's results, and nowhere else: −40, and its score kept at most 0, so it sorts below every listing not marked.
 - **What it doesn't do:** it writes no 👎, no claim and no shared fact. Other searches, wants and friends see nothing.
 - **Where it's offered:** in the 👎 dialog on a search's rows, as "Wrong product for this search". Picked alone, it gives no 👎 elsewhere; picked with other reasons, those count everywhere as usual. The same 👎 again takes both back.
 - **Deleting the search** deletes its marks.
@@ -1112,7 +1112,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 - condition and shipping
 - accessory or model mismatch penalties. A **model mismatch** is a title that's a different model than the query names. The word right before a model number is its product line ("fenix" in "fenix 8"; only words of three or more letters), and a title without it is a different product ("Instinct 2s", "eTrex 20", "Garmin watch" for "fenix 8"). A title also mismatches when it gives a model number that starts with a digit another short number after its name ("Fenix 5" or "Fenix 7s" for "fenix 8", "Pocket 4" for "pocket 4P", "A7 III" for "a7 IV"), has a code of the same shape ("M12" for "M18", "1000XM4" for "1000XM5"; a number alone isn't a shape, so a year never conflicts), or has the same code with letters after it, and maybe its own number, a sibling model ("A7R" or "A7R3" for "a7", "X100F" for "x100v"). A code that starts with letters ("M18") isn't contradicted by a number after the word before it, which may be a brand: "Milwaukee 48-11-1865 6Ah" and "Milwaukee 8.0" just don't state it. A size in the query ("51mm") isn't a model number: a title with another size of that unit ("47mm") mismatches, with the reason "a different size: 47mm, not 51mm"; its number as a decimal states it ("XC6.0" or "6.0" for "6ah"). Queries without a model number ("garmin watch") never mismatch. The reason says which: "a different product", "a different model number" or "a different size". The penalty is −65, and the base is capped at 35, so a cheap older generation sinks below the model searched for. Marketplaces pad results with similar items (Facebook does this a lot), and this is what keeps those down.
 - **Not stated:** a title that doesn't give the query's model number ("Garmin Fenix", "Garmin Fenix E", "Milwaukee 6.0 Ah battery" for "milwaukee m18 6ah") or size ("Garmin fenix 8" for "fenix 8 51mm") may be the right one, so it isn't a mismatch; it costs −20 ("model number not stated") or −8 ("size not stated"), so titles that say so rank above it.
-- **outliers:** far below the comparable range is flagged as a possible scam or broken unit, not rewarded as a great deal
+- **outliers:** far below the comparable range is flagged as a possible scam or broken unit, not rewarded as a great deal. Without a comparable, a price under 30% of the search's typical price (the median of the other results) is treated the same way, with "far below the other results: a placeholder price, another item, a scam or a broken unit": a $1 placeholder, or a $3 holder in a search for $60 batteries.
 - **auctions:** an eBay listing that's only an auction (no Buy It Now) has its current bid as its price. Far from its end, that says little about what it'll sell for; near the end it's close.
   - **The ramp:** the price part of the score is neutral until the last `auctionRampHours` (24 by default, an owner-adjustable weight), then counts more and more, linearly: half at 12 hours left, in full at the end. The reason says how much it counts ("an auction ending in 6h: its bid counts for 75%"). With no known end, it stays neutral.
   - **What doesn't apply:** price drops, targets, the near-retail adjustment and the outlier warning (a low bid isn't a sign of a scam).
@@ -1129,7 +1129,7 @@ Ranking is one pure function, `rank(listing, observations, classification, condi
 | Passed / not interested | −50 |
 | Your 👍 | +10 |
 | Your 👎 | at least −40: its reasons' own adjustments when they cost more, otherwise topped up to −40. A 👎 only for "too expensive" stops counting once the price meets your target. |
-| Your (or your assistant's) "wrong product for this search" | −40, in that search's results only (§7.5); the reason says who |
+| Your (or your assistant's) "wrong product for this search" | −40, then kept at most 0, in that search's results only (§7.5), so a marked listing sorts below everything not marked whatever its price; the reason says who |
 | Damaged, for parts or bad condition (your feedback, or a condition signal) | −30 |
 | Your "scam" | −60, plus a warning |
 | Each friend's factual reason | −5, capped at −15, plus a warning ("flagged damaged by 2 people") |

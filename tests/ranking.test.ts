@@ -241,13 +241,35 @@ describe("adjustments", () => {
   });
 
   test("wrong product for this search: in this search only, and no 👎", () => {
-    expect(delta({ wrongHere: true })).toBe(-40);
+    // −40, and kept at most 0, so it sorts below everything not marked whatever its price.
+    const marked = rank(base({ wrongHere: true }));
+    expect(marked.parts.some((p) => p.points === -40)).toBe(true);
+    expect(marked.value).toBeLessThanOrEqual(0);
+    expect(marked.parts.reduce((t, p) => t + p.points, 0)).toBeCloseTo(marked.value, 0);
     expect(reasons({ wrongHere: true })).toContain(
       "you said it's the wrong product for this search",
     );
     expect(reasons({ wrongHere: true })).not.toContain("you gave it 👎");
     expect(reasons({ wrongHere: true, wrongHereBy: "agent" })).toContain(
       "your assistant said it's the wrong product for this search",
+    );
+  });
+
+  test("far below the search's other prices, without a comparable, is treated as an outlier", () => {
+    const q = { query: "sony a7 iv", comparable: null, peerPrices: [1400, 1500, 1600, 1700] };
+    const placeholder = rank(base({ ...q, title: "Sony a7 IV body", price: 1 }));
+    expect(placeholder.warnings).toContain(
+      "far below the other results: a placeholder price, another item, a scam or a broken unit",
+    );
+    const deal = rank(base({ ...q, title: "Sony a7 IV body", price: 1100 }));
+    expect(deal.warnings).toEqual([]);
+    expect(placeholder.value).toBeLessThan(deal.value);
+    // An auction's low bid isn't one.
+    const bid = rank(
+      base({ ...q, title: "Sony a7 IV body", price: 1, auction: { hoursLeft: 48 } }),
+    );
+    expect(bid.warnings).not.toContain(
+      "far below the other results: a placeholder price, another item, a scam or a broken unit",
     );
   });
 
@@ -286,7 +308,7 @@ describe("adjustments", () => {
   });
 
   test("the weight set carries a version", () => {
-    expect(RANKING_WEIGHTS.version).toBe(5);
+    expect(RANKING_WEIGHTS.version).toBe(6);
   });
 });
 

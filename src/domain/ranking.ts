@@ -14,13 +14,18 @@ import { forTheSearched, modelCheck, titleSimilarity } from "./text.ts";
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
-  version: 5,
+  version: 6,
   relevance: 20,
   relevanceWithoutQuery: 15,
   priceNeutral: 25,
   priceSpan: 50,
   noPrice: 10,
   outlierPrice: 10,
+  /**
+   * Without a comparable, a price under this share of the search's typical one is treated like an
+   * outlier: a placeholder ($1), another item, a scam or a broken unit.
+   */
+  peerOutlierShare: 0.3,
   conditionNew: 8,
   conditionUsed: 4,
   freeShipping: 5,
@@ -42,6 +47,8 @@ export const RANKING_WEIGHTS = {
   thumbsDown: -40,
   /** "Wrong product for this search": in that search only. */
   wrongProduct: -40,
+  /** ...and its score stays at most this, so it sorts below everything not marked. */
+  wrongProductCap: 0,
   badState: -30,
   scam: -60,
   friendEach: -5,
@@ -210,6 +217,16 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     if (input.outlier && !input.auction) {
       pricePoints = w.outlierPrice;
       priceWarnings.push("far below the comparable range: possible scam or broken unit");
+    } else if (
+      !input.comparable &&
+      against &&
+      !input.auction &&
+      total < w.peerOutlierShare * against.price
+    ) {
+      pricePoints = w.outlierPrice;
+      priceWarnings.push(
+        "far below the other results: a placeholder price, another item, a scam or a broken unit",
+      );
     } else if (against) {
       const ratio = total / against.price;
       pricePoints = clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);
@@ -435,6 +452,16 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     add(w.nearRetail, `near the retail price (new is ${money(input.retail)})`);
   }
   if (input.pricedToGo) add(w.pricedToGo, input.pricedToGo);
+  // Marked as not belonging in this search: below everything that isn't, whatever its price.
+  if (input.wrongHere && base + adj > w.wrongProductCap) {
+    const cut = w.wrongProductCap - (base + adj);
+    adj += cut;
+    parts.push({
+      label: `wrong product for this search: kept at most ${w.wrongProductCap}`,
+      points: cut,
+      kind: "adjustment",
+    });
+  }
 
   return {
     value: Math.round(base + adj),

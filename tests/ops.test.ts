@@ -237,7 +237,8 @@ describe("a search, end to end through the operations", () => {
     await w.call("mark_wrong_product", w.owner, { searchId: a.id, listingIds: [id] });
     const after = (await rows(a.id)).items[0];
     expect(after).toMatchObject({ wrongProduct: true });
-    expect((before?.score ?? 0) - (after?.score ?? 0)).toBe(40);
+    expect(after?.score ?? 1).toBeLessThanOrEqual(0);
+    expect(after?.score ?? 0).toBeLessThan(before?.score ?? 0);
     expect(after?.reasons).toContain("you said it's the wrong product for this search");
     // The other search, your feedback and the listing's claims don't change.
     expect((await rows(b.id)).items[0]).toMatchObject({
@@ -277,7 +278,7 @@ describe("a search, end to end through the operations", () => {
       "get_instance_settings",
       w.owner,
     );
-    expect(settings.rankingWeights).toMatchObject({ thumbsUp: 30, version: 5 });
+    expect(settings.rankingWeights).toMatchObject({ thumbsUp: 30, version: 6 });
   });
 });
 
