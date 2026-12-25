@@ -72,7 +72,7 @@ export const getListingPhotosOp = op({
   name: "get_listing_photos",
   summary: "A listing's photos, as images you can look at",
   description:
-    "Returns up to maxPhotos of the listing's photos as images, so you can check condition, size, lens or model. Without fetched details there's only the thumbnail: fetch them with listings → details first.",
+    "Returns up to maxPhotos of the listing's photos as images, so you can check condition, size, lens or model. Without fetched details there's only the thumbnail: fetch them with listings → details first, where the site allows it (the note says when it doesn't).",
   input: z
     .object({
       listingId: Id,

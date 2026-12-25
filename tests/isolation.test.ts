@@ -198,6 +198,7 @@ const TABLE: Row[] = [
   ["give_feedback", (i) => ({ listingId: i.bListing, vote: 1 })],
   ["clear_feedback", (i) => ({ listingId: i.bListing })],
   ["add_claim", (i) => ({ listingId: i.aListing2, attr: "model", value: String(i.m1) })],
+  ["add_claims", (i) => ({ listingIds: [i.aListing2], attr: "model", value: String(i.m1) })],
   ["withdraw_claim", (i) => ({ claimId: i.a.claim }), (i) => ({ claimId: i.b.claim })],
   ["resolve_attribute", (i) => ({ listingId: i.aListing2, attr: "model", value: String(i.m1) })],
   ["add_market_observations", (i) => ({ items: [{ kind: "retail", modelId: i.m1, price: 799 }] })],

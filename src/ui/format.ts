@@ -387,6 +387,7 @@ const OP_LABELS: Record<string, string> = {
   give_feedback: "Gave feedback",
   clear_feedback: "Cleared feedback",
   add_claim: "Said what a listing is",
+  add_claims: "Said what several listings are",
   withdraw_claim: "Withdrew a claim",
   resolve_attribute: "Settled a disputed value",
   update_preferences: "Edited preferences",

@@ -210,7 +210,10 @@ describe("get_listing_photos", () => {
     expect(Buffer.from(p.images[0]?.data ?? "", "base64").toString()).toBe(
       "jpeg:https://scontent.fbcdn.net/thumb-a",
     );
-    expect(p.note).toContain("listings → details");
+    // The real Facebook source can fetch details; this fake one doesn't say so yet.
+    expect(p.note).toContain("details can't be fetched");
+    w.facebook.capabilities = new Set([...w.facebook.capabilities, "details"]);
+    expect((await photos(id("a"))).note).toContain("listings → details");
   });
 
   test("the details' photos, a few at a time; too large ones are skipped and said so", async () => {

@@ -182,6 +182,64 @@ export const addClaimOp = op({
   },
 });
 
+/** Most listings one add_claims call may cover. */
+const MAX_BULK_CLAIMS = 200;
+
+export const addClaimsOp = op({
+  name: "add_claims",
+  summary: "Say the same thing about several listings at once, with one piece of evidence",
+  description:
+    "For pruning: value \"none\" says each listing is no catalog product at all (an accessory, a repair part, a manual), which takes it out of everyone's wants and price comparisons. A product id says they're all that product. Up to 200 listings; it's one action in the activity log, undone together. An assistant's claims need evidence. For listings that are real products of another kind, mark_wrong_product in that search is usually the better tool.",
+  input: z
+    .object({
+      listingIds: z.array(Id).min(1).max(MAX_BULK_CLAIMS),
+      attr: z.literal("model"),
+      value: z.string().min(1),
+      evidence: z.string().max(2000).nullable().optional(),
+    })
+    .strict(),
+  output: z.object({ claims: z.array(ClaimOut) }),
+  rest: { method: "POST", path: "/api/claims" },
+  mcp: { tool: "claims", action: "add_many" },
+  permission: "member",
+  writes: true,
+  undo: (ctx, e) => {
+    const { items } = e.after as { items: { claimId: number; replaced: number | null }[] };
+    for (const it of [...items].reverse())
+      takeBackClaim(ctx.env.db, ctx.caller.userId, it.claimId, it.replaced, ctx.at);
+  },
+  handler(ctx, i) {
+    const items: { claimId: number; replaced: number | null }[] = [];
+    for (const listingId of [...new Set(i.listingIds)]) {
+      const replaced = ownActiveClaim(
+        ctx.env.db,
+        ctx.caller.userId,
+        listingId,
+        i.attr,
+        ctx.caller.actor,
+      );
+      const claimId = addClaim(
+        ctx.env.db,
+        ctx.caller.userId,
+        {
+          listingId,
+          attr: i.attr,
+          value: i.value,
+          ...(i.evidence !== undefined ? { evidence: i.evidence } : {}),
+          by: ctx.caller.actor,
+        },
+        ctx.at,
+      );
+      items.push({ claimId, replaced: replaced?.id ?? null });
+    }
+    ctx.log({
+      target: `claims:${normalizeAttr(i.attr)}:${ctx.caller.actor}`,
+      after: { items },
+    });
+    return { claims: items.map((it) => claimOut(ctx, it.claimId)) };
+  },
+});
+
 export const withdrawClaimOp = op({
   name: "withdraw_claim",
   summary: "Withdraw one of your claims",
@@ -247,6 +305,7 @@ export const FEEDBACK_OPS = [
   giveFeedbackOp,
   clearFeedbackOp,
   addClaimOp,
+  addClaimsOp,
   withdrawClaimOp,
   resolveAttributeOp,
 ];

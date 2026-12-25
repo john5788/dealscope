@@ -249,7 +249,7 @@ export function resultsTable(items: readonly ResultItem[], host: TableHost): HTM
   );
 }
 
-/** The bar that appears once rows are selected: compare them, or hide them in this search. */
+/** The bar that appears once rows are selected: compare them, hide them in this search, or say they're no product. */
 export function selectionBar(host: TableHost, clear: () => void): HTMLElement | null {
   const n = host.selected.size;
   if (n === 0) return null;
@@ -280,6 +280,17 @@ export function selectionBar(host: TableHost, clear: () => void): HTMLElement | 
         },
         "Hide selected",
       ),
+    h(
+      "button",
+      {
+        type: "button",
+        title: "No product in the catalog: an accessory, a part or a manual",
+        onclick: async () => {
+          if (await act.notAProduct(host.ctx, ids)) clear();
+        },
+      },
+      "Not a product…",
+    ),
     h("button", { type: "button", class: "link", onclick: clear }, "Clear"),
   );
 }

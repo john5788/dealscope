@@ -273,7 +273,16 @@ export function results(
   const levelOrder = (i: ResultItem) =>
     ({ match: 0, likely: 1, mismatch: 2 })[i.level ?? "match"] ?? 0;
   const sort = sorts[q.sort ?? "score"];
-  items.sort((a, b) => levelOrder(a) - levelOrder(b) || sort(a, b) || a.listingId - b.listingId);
+  // Listings marked the wrong product for this search come after every one that isn't, under any
+  // sort: their score is capped at 0, but unmarked mismatches can be at 0 too (design §7.5).
+  const marked = (i: ResultItem) => (i.wrongProduct ? 1 : 0);
+  items.sort(
+    (a, b) =>
+      marked(a) - marked(b) ||
+      levelOrder(a) - levelOrder(b) ||
+      sort(a, b) ||
+      a.listingId - b.listingId,
+  );
 
   let groups: Results["groups"] = null;
   if (q.groupByProduct) {

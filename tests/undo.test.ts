@@ -124,6 +124,54 @@ describe("undo", () => {
     expect(w.db.query("SELECT COUNT(*) AS n FROM feedback").get()).toEqual({ n: 0 });
   });
 
+  test("claims about several listings are one action, undone together", async () => {
+    const other = newListing("b");
+    const third = newListing("c");
+    // An assistant's claims need evidence, in bulk too.
+    expect(
+      (
+        await refusal(
+          w.call("add_claims", w.ownerAgent, {
+            listingIds: [listing, other],
+            attr: "model",
+            value: "none",
+          }),
+        )
+      )?.status,
+    ).toBe(400);
+    await w.call("add_claim", w.owner, { listingId: third, attr: "model", value: "none" });
+    const made = await w.call<{ claims: { listingId: number; value: string }[] }>(
+      "add_claims",
+      w.ownerAgent,
+      {
+        listingIds: [listing, other, third],
+        attr: "model",
+        value: "none",
+        evidence: "titles: battery holders",
+      },
+    );
+    expect(made.claims.map((c) => c.listingId)).toEqual([listing, other, third]);
+    const agentClaims = () =>
+      w.db
+        .query<{ n: number }, []>(
+          "SELECT COUNT(*) AS n FROM claims WHERE source = 'agent' AND withdrawn_at IS NULL",
+        )
+        .get()?.n;
+    expect(agentClaims()).toBe(3);
+    const acts = await activity();
+    expect(acts[0]).toMatchObject({ op: "add_claims", undoable: true });
+    await undo(acts[0]?.id as number);
+    expect(agentClaims()).toBe(0);
+    // The owner's own claim on the third listing stays.
+    expect(
+      w.db
+        .query<{ n: number }, []>(
+          "SELECT COUNT(*) AS n FROM claims WHERE source = 'user' AND withdrawn_at IS NULL",
+        )
+        .get()?.n,
+    ).toBe(1);
+  });
+
   test("a claim, and the claim it replaced", async () => {
     await w.call("add_claim", w.owner, { listingId: listing, attr: "model", value: "none" });
     const firstClaim = w.db.query<{ id: number }, []>("SELECT id FROM claims").get()?.id;

@@ -3,7 +3,7 @@
 // with reasons, hide in a search, "want this kind", "bought it", add to a comparison.
 import type { OpInput } from "../api.ts";
 import type { Ctx } from "../context.ts";
-import { ask, toast } from "../dom.ts";
+import { ask, confirmBox, toast } from "../dom.ts";
 import { FEEDBACK_REASONS, money, parseMoney } from "../format.ts";
 
 interface Listingish {
@@ -148,6 +148,28 @@ export async function thumbsDown(
     if (!r) return;
   }
   ctx.changed();
+}
+
+/**
+ * "Not a product": these listings are no catalog product at all (an accessory, a repair part, a
+ * manual). Shared, so it asks first; undoing it from Activity takes them all back.
+ */
+export async function notAProduct(ctx: Ctx, listingIds: number[]): Promise<boolean> {
+  const n = listingIds.length;
+  const ok = await confirmBox(
+    `Say ${n === 1 ? "this listing is" : `these ${n} listings are`} no product in the catalog, like an accessory, a part or a manual? Everyone sees it: they leave wants and price comparisons.`,
+    "Not a product",
+  );
+  if (!ok) return false;
+  const r = await ctx.run(
+    ctx.call("add_claims", { listingIds, attr: "model", value: "none", evidence: null }),
+  );
+  if (!r) return false;
+  ctx.changed();
+  toast(
+    `${n === 1 ? "Marked as not a product" : `${n} marked as not a product`} (undo from Activity).`,
+  );
+  return true;
 }
 
 /** ✕ hides a listing in one search, with Undo in the toast. */

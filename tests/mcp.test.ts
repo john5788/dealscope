@@ -302,6 +302,8 @@ describe("calling tools", () => {
   test("get_listing with includePhotos returns the photos as images (design §10.5)", async () => {
     const w = opsWorld({ sources: [] });
     w.env.sources = [w.facebook];
+    // Like the real Facebook source, it can fetch a listing's details.
+    w.facebook.capabilities = new Set([...w.facebook.capabilities, "details"]);
     w.facebook.script = [page(item("a", 300))];
     const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin fenix" });
     await w.call("run_search", w.owner, { searchId: s.id });

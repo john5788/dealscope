@@ -217,6 +217,25 @@ describe("a search, end to end through the operations", () => {
     expect(got.config.sources.facebook.enabled).toBe(false);
   });
 
+  test("listings marked wrong come after every unmarked one, whatever the scores", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    w.facebook.script = [page(item("a", 600), item("b", 900), item("c", 950))];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin fenix" });
+    await w.call("run_search", w.owner, { searchId: s.id });
+    type Rows = { items: { listingId: number; score: number; title: string }[] };
+    const rows = () => w.call<Rows>("get_results", w.owner, { searchId: s.id });
+    const cheap = (await rows()).items.find((i) => i.title.endsWith(" a"))?.listingId as number;
+    // A cap high enough that the marked, cheaper listing still outscores the other.
+    await w.call("update_instance_settings", w.owner, {
+      ranking: { wrongProduct: 0, wrongProductCap: 100 },
+    });
+    await w.call("mark_wrong_product", w.owner, { searchId: s.id, listingIds: [cheap] });
+    const r = (await rows()).items;
+    expect(r.map((i) => i.listingId).at(-1)).toBe(cheap);
+    expect(r.find((i) => i.listingId === cheap)?.score).toBeGreaterThan(r[0]?.score ?? 0);
+  });
+
   test("wrong product sinks a listing in that search only", async () => {
     const w = opsWorld({ sources: [] });
     w.env.sources = [w.facebook];

@@ -366,8 +366,12 @@ export async function listingPhotos(
     : listing.image_url
       ? [listing.image_url]
       : [];
+  // Only some sites can be asked for a listing's details: elsewhere the thumbnail is all there is.
+  const canFetch = env.sources.find((s) => s.name === listing.source)?.capabilities.has("details");
   const note = !details
-    ? "Only the thumbnail: fetch the description and every photo with listings → details first."
+    ? canFetch
+      ? "Only the thumbnail: fetch the description and every photo with listings → details first."
+      : `Only the thumbnail: ${listing.source} listings' details can't be fetched, so open the listing on its site for more photos.`
     : all.length === 0
       ? "This listing has no photos."
       : null;
