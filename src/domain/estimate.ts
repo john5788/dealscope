@@ -168,10 +168,21 @@ export interface AskingSummary {
   p40: number;
 }
 
+/**
+ * An asking price under this share of the median is left out: a placeholder ($9.99), an accessory
+ * that read as the product, or a broken unit. As a score treats a price far under a search's others.
+ */
+export const ASKING_FLOOR_SHARE = 0.3;
+
 export function askingSummary(
-  asks: readonly { price: number; ageDays: number | null }[],
+  all: readonly { price: number; ageDays: number | null }[],
 ): AskingSummary | null {
-  if (asks.length === 0) return null;
+  if (all.length === 0) return null;
+  const middle = weightedQuantile(
+    all.map((a) => ({ value: a.price, weight: 1 })),
+    0.5,
+  );
+  const asks = all.filter((a) => a.price >= middle * ASKING_FLOOR_SHARE);
   const fresh = (age: number | null) =>
     age === null || age <= FRESH_ASKING_DAYS
       ? 1

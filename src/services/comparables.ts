@@ -104,7 +104,7 @@ export async function comparablesFor(
   const ebay = env.ebay();
   if (ebay && (opts.refresh || !getAsking(db, tg.modelId, tg.condition, now()))) {
     try {
-      await refreshAsking({ db, ebay, now: env.now }, tg);
+      await fetchShared(env, ebay, tg);
       refreshed = true;
     } catch {
       // eBay being down leaves the other sources; the answer says asking prices weren't fetched.
@@ -140,7 +140,7 @@ const RETRY_AFTER_MS = 10 * 60_000;
 const EMPTY_FOR_MS = 6 * 3600_000;
 
 interface FetchState {
-  inFlight: Map<string, Promise<unknown>>;
+  inFlight: Map<string, ReturnType<typeof refreshAsking>>;
   emptyUntil: Map<string, number>;
   failedAt: number | null;
 }
@@ -152,6 +152,25 @@ function fetchState(db: object): FetchState {
     fetchStates.set(db, s);
   }
   return s;
+}
+
+/**
+ * Fetch a product's asking prices, sharing a fetch already under way for it: views and
+ * get_comparables asking at once make one eBay request, not one each.
+ */
+function fetchShared(
+  env: Env,
+  ebay: NonNullable<ReturnType<Env["ebay"]>>,
+  t: CompsTarget,
+): ReturnType<typeof refreshAsking> {
+  const st = fetchState(env.db);
+  const k = `${t.modelId}|${t.condition}`;
+  let p = st.inFlight.get(k);
+  if (!p) {
+    p = refreshAsking({ db: env.db, ebay, now: env.now }, t).finally(() => st.inFlight.delete(k));
+    st.inFlight.set(k, p);
+  }
+  return p;
 }
 
 /**
@@ -177,13 +196,8 @@ export async function refreshExpiredAsking(
     const k = `${t.modelId}|${t.condition}`;
     if ((st.emptyUntil.get(k) ?? 0) > nowMs()) continue;
     if (getAsking(env.db, t.modelId, t.condition, env.now().toISOString())) continue;
-    let p = st.inFlight.get(k);
-    if (!p) {
-      p = refreshAsking({ db: env.db, ebay, now: env.now }, t).finally(() => st.inFlight.delete(k));
-      st.inFlight.set(k, p);
-    }
     try {
-      const got = await p;
+      const got = await fetchShared(env, ebay, t);
       if (!got) st.emptyUntil.set(k, nowMs() + EMPTY_FOR_MS);
     } catch {
       st.failedAt = nowMs();

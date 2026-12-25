@@ -145,6 +145,12 @@ describe("asking prices and the estimate", () => {
     expect(e?.basis).toContain("calibration from 30 sales");
   });
 
+  test("a price far under the others is left out: a placeholder, an accessory or a broken unit", () => {
+    const s = askingSummary(asks([9.99, 500, 520, 540, 560, 580, 600]));
+    expect(s?.count).toBe(6);
+    expect(s?.low).toBe(500);
+  });
+
   test("uncalibrated estimates say so and are less confident", () => {
     const s = askingSummary(asks([500, 520, 540, 560, 580, 600]));
     const e = estimateFromAsking(s, { factor: 1, points: 0, calibrated: false }, {});

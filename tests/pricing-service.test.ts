@@ -10,7 +10,11 @@ import { insertSearch } from "../src/db/repo/searches.ts";
 import { recordAvailabilityCheck } from "../src/services/availability.ts";
 import { applyMining } from "../src/services/catalog.ts";
 import { addClaim } from "../src/services/claims.ts";
-import { refreshAskingForListings, refreshWantAsking } from "../src/services/comparables.ts";
+import {
+  comparablesFor,
+  refreshAskingForListings,
+  refreshWantAsking,
+} from "../src/services/comparables.ts";
 import {
   type CompsTarget,
   calibrationFor,
@@ -305,6 +309,35 @@ describe("a want's asking prices", () => {
     // 7 hours on, it's expired and fetched again.
     at = LATER;
     expect(await refreshWantAsking(env, me, w.wantId)).toBe(1);
+  });
+
+  test("a view and get_comparables asking at once share one eBay request", async () => {
+    const ids = await observe(
+      me,
+      [500, 510, 520].map((p) => fenix(p)),
+    );
+    let calls = 0;
+    const { http } = fakeHttp(ebayAskingRoute(ASKING, NOW));
+    const env = {
+      db,
+      ebay: () => ({
+        source: {
+          comps: async (...args: Parameters<typeof ebay.comps>) => {
+            calls++;
+            return ebay.comps(...args);
+          },
+        },
+        ctx: ctx(http),
+      }),
+      now: () => new Date(NOW),
+    } as unknown as Env;
+    const [, view] = await Promise.all([
+      refreshAskingForListings(env, me, ids),
+      comparablesFor(env, me, { modelId: f51, condition: "used" }, { refresh: true }),
+    ]);
+    expect(calls).toBe(1);
+    expect(view.refreshedAsking).toBe(true);
+    expect(view.comparables?.asking?.summary.count).toBe(10);
   });
 
   test("showing listings fetches what their products are missing, sparingly", async () => {
