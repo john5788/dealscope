@@ -56,6 +56,7 @@ import { byExactScore, type RankingWeights, type ScorePart } from "../domain/ran
 import { wantDue } from "../domain/schedule.ts";
 import { type SearchParams, SearchParamsSchema } from "../domain/source-settings.ts";
 import { type CompCondition, conditionGroup, pricingTargets } from "./comps.ts";
+import { beyondRadiusOf } from "./distance.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { scoreListings } from "./ranking.ts";
 
@@ -333,6 +334,7 @@ export function setWantQueries(
   if (wanted.length === 0 || wanted.length > 6) throw new WantError("Give one to six queries.");
   for (const q of wanted) parseQuery(q);
   return db.transaction(() => {
+    updateWant(db, userId, wantId, {}, at);
     const existing = listSearches(db, userId, { wantId, includeArchived: true });
     for (const s of existing) {
       if (!wanted.includes(s.query) || s.archived_at) deleteSearchRow(db, userId, s.id);
@@ -398,7 +400,24 @@ function poolFor(
     // A temporary want reads the whole pool's titles.
     for (const r of db.query<{ id: number }, []>("SELECT id FROM listings").all()) ids.add(r.id);
   }
-  return [...ids].sort((a, b) => a - b);
+  // Another search (a wider one, or someone else's) may have found it farther away than the
+  // want's own radius: the want leaves it out, as its own run would have (design §6.3).
+  const far = farFor(db, want);
+  const rows = getListings(db, [...ids]);
+  return [...ids].filter((id) => !far(rows.get(id))).sort((a, b) => a - b);
+}
+
+/** Whether a listing is beyond the radius the want's settings ask of its site. */
+function farFor(
+  db: Database,
+  want: Pick<WantRow, "userId" | "paramsJson">,
+): (l: Parameters<ReturnType<typeof beyondRadiusOf>>[0] | undefined) => boolean {
+  const beyond = beyondRadiusOf(
+    db,
+    want.userId,
+    SearchParamsSchema.parse(JSON.parse(want.paramsJson)),
+  );
+  return (l) => l !== undefined && beyond(l);
 }
 
 /**
@@ -613,10 +632,11 @@ export function wantLevelsForListing(
   const catalog = loadCatalog(db);
   const view = viewsFor(db, userId, [listingId], catalog).get(listingId);
   if (!view) return [];
+  const row = getListings(db, [listingId]).get(listingId);
   const out: { wantId: number; name: string; level: MatchLevel; reasons: string[] }[] = [];
   const level = judge(catalog);
   for (const want of listWants(db, userId)) {
-    if (want.status !== "active") continue;
+    if (want.status !== "active" || farFor(db, want)(row)) continue;
     const spec = liveSpec(db, want);
     const r = level(
       spec,

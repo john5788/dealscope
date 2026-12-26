@@ -100,7 +100,7 @@ describe("feedback", () => {
     );
     expect(getMarks(db, me, [id as number]).get(id as number)).toMatchObject({
       targetPrice: 560,
-      priceAtVerdict: 640,
+      priceAtTooMuch: 640,
       tooMuchAt: NOW,
     });
     expect(score(me, id as number)?.reasons).toContain("above your $560 target");

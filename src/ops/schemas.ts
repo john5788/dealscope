@@ -176,7 +176,7 @@ export const MarkOut = z
   .object({
     verdict: z.enum(["saved", "passed", "bought"]).nullable(),
     targetPrice: z.number().nullable(),
-    priceAtVerdict: z.number().nullable(),
+    priceAtTooMuch: z.number().nullable(),
     tooMuchAt: z.string().nullable(),
   })
   .nullable();

@@ -201,7 +201,10 @@ describe("creating wants", () => {
       editWant(db, me, w.wantId, { productIds: [f51, f47], targetPrice: 550 }, T1),
     ).toMatchObject({ productIds: [f51, f47], targetPrice: 550 });
     expect(editWant(db, me, w.wantId, { line: "garmin|fenix 8" }, T1).line).toBe("garmin|fenix 8");
-    setWantQueries(db, me, w.wantId, ["fenix 8", "fenix 8 51mm amoled"], T1);
+    const T2 = "2026-12-15T10:00:00.000Z";
+    setWantQueries(db, me, w.wantId, ["fenix 8", "fenix 8 51mm amoled"], T2);
+    // Its queries are part of the want: changing them changes it.
+    expect(getWant(db, me, w.wantId)?.updatedAt).toBe(T2);
     expect(listSearches(db, me, { wantId: w.wantId }).map((s) => s.query)).toEqual([
       "fenix 8 51mm amoled",
       "fenix 8",

@@ -311,13 +311,44 @@ function lineWords(line: ProductLine, brand: string): string[] {
 }
 
 /**
- * Whether the title has this product word: the word itself, or its number alone ("6.0" for "6ah"
- * or "xc6.0", since titles often leave the unit or the prefix off).
+ * The numbers a title states: every number on its own ("3" in "3/8 in.", "6.0"), and the measured
+ * ones, written with a decimal or a unit ("6.0", "xc6.0", "3ah"). A whole number alone is often a
+ * fraction or a count ("3/8", "3-Tool", "3 Pack"), never a capacity like "3.0".
  */
-function hasWord(title: readonly string[], numbers: ReadonlySet<number>, word: string): boolean {
+interface TitleNumbers {
+  all: ReadonlySet<number>;
+  measured: ReadonlySet<number>;
+}
+
+function titleNumbers(tokens: readonly string[]): TitleNumbers {
+  return {
+    all: new Set(tokens.filter((t) => /^\d+(?:\.\d+)?$/.test(t)).map((t) => Number(t))),
+    measured: new Set([
+      ...decimalsOf(tokens),
+      ...tokens.flatMap((t) => {
+        const u = unitOf(t);
+        return u ? [u.number] : [];
+      }),
+    ]),
+  };
+}
+
+/** Whether a title's number stands for the product's: a decimal of its name ("3.0" in "CP3.0") only when measured. */
+function agrees(numbers: TitleNumbers, n: number, decimal: boolean): boolean {
+  return decimal ? numbers.measured.has(n) : numbers.all.has(n);
+}
+
+/**
+ * Whether the title has this product word: the word itself, or its number alone ("6.0" for "6ah"
+ * or "xc6.0", since titles often leave the unit or the prefix off). A decimal ("xc6.0") needs a
+ * measured number: "3/8 in." and "3-Tool" don't say "CP3.0".
+ */
+function hasWord(title: readonly string[], numbers: TitleNumbers, word: string): boolean {
   if (title.includes(word) || title.some((t) => canonical(t) === word)) return true;
   const n = /^[a-z]*(\d+(?:\.\d+)?)[a-z]*$/.exec(word);
-  return n !== null && /[a-z]/.test(word) && numbers.has(Number(n[1]));
+  return (
+    n !== null && /[a-z]/.test(word) && agrees(numbers, Number(n[1]), /\./.test(n[1] as string))
+  );
 }
 
 /** A measured product word the title contradicts: "47mm" in the title for a 51mm product. */
@@ -334,6 +365,17 @@ function contradicts(title: readonly string[], word: string): boolean {
 function contradicted(title: readonly string[], p: IndexedProduct): boolean {
   if (p.sizes.some((w) => contradicts(title, w))) return true;
   return p.decimals.size > 0 && decimalsOf(title).some((d) => !p.decimals.has(d));
+}
+
+/**
+ * The title states sizes or capacities, and none is the product's: "4.0" for the 3.0, but not
+ * "4.0 3.0 2.0 and 1.5 batteries", which offers it among others.
+ */
+function statesNoneOf(title: readonly string[], p: IndexedProduct): boolean {
+  if (!contradicted(title, p)) return false;
+  const own =
+    p.sizes.some((w) => title.includes(w)) || decimalsOf(title).some((d) => p.decimals.has(d));
+  return !own;
 }
 
 /**
@@ -408,11 +450,7 @@ function otherEdition(
 }
 
 /** The product's own words the title has. */
-function wordsIn(
-  title: readonly string[],
-  numbers: ReadonlySet<number>,
-  p: IndexedProduct,
-): string[] {
+function wordsIn(title: readonly string[], numbers: TitleNumbers, p: IndexedProduct): string[] {
   return p.words.filter((w) => hasWord(title, numbers, w));
 }
 
@@ -471,7 +509,7 @@ export function classify(
     const stated = [...normalizeMpns(listing.mpn), ...codesIn(listing.title)].filter(
       (c) => !c.startsWith("G"),
     );
-    const numbers = new Set(tokens.filter((t) => /^\d+(?:\.\d+)?$/.test(t)).map((t) => Number(t)));
+    const numbers = titleNumbers(tokens);
     let scored: {
       p: IndexedProduct;
       score: number;
@@ -529,7 +567,7 @@ export function classify(
     }
     // Nothing tells them apart, but the title names their line: the products whose numbers agree
     // with the title's ("6.0" in "Milwaukee M18 6.0 battery") are the candidates.
-    if (scored.length === 0 && numbers.size) {
+    if (scored.length === 0 && numbers.all.size) {
       for (const p of index.products) {
         if (!p.lineTokens.length) continue;
         const span = findLine(tokens, p.lineTokens);
@@ -539,7 +577,11 @@ export function classify(
         if (otherEdition(tokens, span, p, index.brands)) continue;
         if (contradicted(tokens, p) || otherCode(stated, p)) continue;
         if (
-          [...numbers].every((n) => p.numbers.has(n) || p.lineTokens.some((t) => t === String(n)))
+          [...numbers.all].every(
+            (n) =>
+              (p.numbers.has(n) && agrees(numbers, n, p.decimals.has(n))) ||
+              p.lineTokens.some((t) => t === String(n)),
+          )
         )
           scored.push({ p, score: MIN_SCORE, has: [], against: 0, at: span.start });
       }
@@ -597,10 +639,11 @@ export function classify(
 }
 
 /**
- * Whether a listing's title rules a product out, as step 2 of classify() does: it names the
- * product's line but another generation or edition, states a size or capacity the product doesn't
- * have, or a part number of its shape that isn't its own. A want uses it for listings whose exact
- * product isn't known ("Milwaukee M12 battery 4.0" isn't the M12 3.0 wanted).
+ * Whether a listing's title rules a product out, much as step 2 of classify() does: it names the
+ * product's line but another generation or edition, states sizes or capacities and none is the
+ * product's, or a part number of its shape that isn't its own. A want uses it for listings whose
+ * exact product isn't known ("Milwaukee M12 battery 4.0" isn't the M12 3.0 wanted; a lot of
+ * "4.0 3.0 2.0" batteries may be). Unlike classify(), a title offering several sizes keeps them.
  */
 export function titleRulesOut(
   listing: { title: string; mpn: string | null },
@@ -621,7 +664,7 @@ export function titleRulesOut(
   const stated = [...normalizeMpns(listing.mpn), ...codesIn(listing.title)].filter(
     (c) => !c.startsWith("G"),
   );
-  return contradicted(tokens, p) || otherCode(stated, p);
+  return statesNoneOf(tokens, p) || otherCode(stated, p);
 }
 
 /** Where a product's name starts in a title: its line, else its own name. */

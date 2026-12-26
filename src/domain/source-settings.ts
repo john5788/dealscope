@@ -117,6 +117,18 @@ function pick<K extends keyof SourceLayer>(
   return undefined;
 }
 
+/** Where a source searches from and how far: the search's own place and radius, else your home's. */
+export function searchLocation(
+  home: Place | null,
+  homeRadiusMiles: number | null,
+  override: SourceLayer | undefined,
+): SearchLocation | null {
+  const place = override?.place !== undefined ? override.place : home;
+  const requested = override?.radiusMiles ?? homeRadiusMiles ?? DEFAULT_RADIUS_MILES;
+  const radiusMiles = Math.min(MAX_RADIUS, Math.max(MIN_RADIUS, requested));
+  return place ? { ...place, radiusMiles } : null;
+}
+
 export function mergeSourceSettings<S>(input: MergeInput<S>): EffectiveSourceSettings<S> {
   const { owner, user, override } = input;
   const notes: string[] = [];
@@ -125,10 +137,7 @@ export function mergeSourceSettings<S>(input: MergeInput<S>): EffectiveSourceSet
   if (!owner.enabled) notes.push("turned off by the owner");
   const enabled = owner.enabled && wanted;
 
-  const place = override?.place !== undefined ? override.place : input.home;
-  const requested = override?.radiusMiles ?? input.homeRadiusMiles ?? DEFAULT_RADIUS_MILES;
-  const radiusMiles = Math.min(MAX_RADIUS, Math.max(MIN_RADIUS, requested));
-  const location = place ? { ...place, radiusMiles } : null;
+  const location = searchLocation(input.home, input.homeRadiusMiles, override);
 
   const askedPages = override?.maxPages ?? input.defaultMaxPages ?? owner.maxPages;
   const maxPages = Math.max(1, Math.min(askedPages, owner.maxPages));

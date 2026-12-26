@@ -199,6 +199,8 @@ interface SourceOutcome {
   distances: Map<string, number | null>;
   /** A local site's search location, to judge the search's earlier finds by: null otherwise. */
   radius: SearchLocation | null;
+  /** Source listing ids this run dropped as beyond the radius: already counted. */
+  far: Set<string>;
 }
 
 /** Step 3 and 4 for one source. Never throws: every failure becomes part of the result. */
@@ -216,8 +218,10 @@ async function runSource(
     listings,
     distances,
     radius,
+    far,
   });
   const distances = new Map<string, number | null>();
+  const far = new Set<string>();
   let radius: SearchLocation | null = null;
   let eff: EffectiveSourceSettings<unknown>;
   try {
@@ -325,6 +329,7 @@ async function runSource(
       const place = l.location ? placeDistance(l.location, eff.location) : null;
       if (place && place.edgeMiles > eff.location.radiusMiles) {
         result.outsideRadius++;
+        far.add(l.sourceListingId);
         continue;
       }
       distances.set(l.sourceListingId, place ? place.miles : null);
@@ -550,9 +555,14 @@ async function run(
         const linked = getListings(db, searchListingIds(db, search.id));
         const outside = [...linked.values()]
           .filter((l) => l.source === o.result.source && !kept.has(l.id) && l.location)
-          .filter((l) => beyondRadius(l.location as string, o.radius as SearchLocation))
-          .map((l) => l.id);
-        o.result.outsideRadius += unlinkListings(db, search.id, outside);
+          .filter((l) => beyondRadius(l.location as string, o.radius as SearchLocation));
+        unlinkListings(
+          db,
+          search.id,
+          outside.map((l) => l.id),
+        );
+        // Counted once: one this run fetched and dropped is already in the count.
+        o.result.outsideRadius += outside.filter((l) => !o.far.has(l.source_listing_id)).length;
       }
 
       // Step 6: classification and condition signals.

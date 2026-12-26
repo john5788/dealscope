@@ -14,7 +14,7 @@ import { findPlaces, type Place } from "../src/domain/places.ts";
 import { cleanup } from "../src/services/cleanup.ts";
 import { executeRun, type RunDeps } from "../src/services/runs.ts";
 import { searchResults } from "../src/services/search-results.ts";
-import { createWant, restoreWant } from "../src/services/wants.ts";
+import { createWant, restoreWant, wantMatches } from "../src/services/wants.ts";
 import { T0, testDb } from "./helpers/db.ts";
 import { TEST_ENV } from "./helpers/fake-http.ts";
 import { type FakeSource, fakeSource, item, owner, page } from "./helpers/fake-source.ts";
@@ -247,5 +247,51 @@ describe("the radius on a local site", () => {
       .get(s, listingId("near"))?.d;
     expect(d).toBeGreaterThan(10);
     expect(d).toBeLessThan(25);
+  });
+
+  test("a find the run drops that the search had before counts once", async () => {
+    fb.local = true;
+    const s = insertSearch(db, {
+      userId: me,
+      kind: "saved",
+      name: "fenix",
+      query: "garmin fenix",
+      paramsJson: JSON.stringify({ sources: { facebook: { radiusMiles: 300 } } }),
+      createdBy: "user",
+      createdAt: T0,
+    });
+    const at = (id: string, location: string) => ({ ...item(id, 200), location });
+    fb.script = [
+      page(at("near", "Round Rock, TX"), at("far", "Dallas, TX")),
+      page(at("near", "Round Rock, TX"), at("far", "Dallas, TX")),
+    ];
+    await run(s);
+    db.run("UPDATE searches SET params_json = '{}' WHERE id = ?", [s]);
+    const r = await run(s);
+    expect(r.sources[0]).toMatchObject({ fetched: 2, kept: 1, outsideRadius: 1 });
+  });
+
+  test("a want leaves out what a wider search found beyond its own radius", async () => {
+    fb.local = true;
+    const w = createWant(db, me, { spec: "garmin fenix words", createdBy: "user" }, T0);
+    const wide = insertSearch(db, {
+      userId: me,
+      kind: "saved",
+      name: "wide",
+      query: "garmin fenix",
+      paramsJson: JSON.stringify({ sources: { facebook: { radiusMiles: 300 } } }),
+      createdBy: "user",
+      createdAt: T0,
+    });
+    const at = (id: string, location: string) => ({
+      ...item(id, 200, "Garmin Fenix words"),
+      location,
+    });
+    fb.script = [
+      page(at("near", "Round Rock, TX"), at("far", "Dallas, TX"), at("where", "uptown")),
+    ];
+    await run(wide);
+    const ids = wantMatches(db, me, w.wantId).map((m) => m.listingId);
+    expect(ids.sort()).toEqual([listingId("near"), listingId("where")].sort());
   });
 });

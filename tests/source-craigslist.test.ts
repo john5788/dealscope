@@ -174,7 +174,7 @@ describe("parsing results", () => {
       price: 1380,
       shipping: null,
       currency: "USD",
-      location: "Round Rock",
+      location: "Round Rock, TX",
       condition: "used",
       seller: null,
       delivery: ["local"],
@@ -191,6 +191,12 @@ describe("parsing results", () => {
       "https://images.craigslist.org/00e0e_edge_600x450.jpg", // a single string, not a list
       null, // not in the JSON-LD
     ]);
+  });
+
+  test("places come from the JSON-LD with their state, matched by title in page order", async () => {
+    // The cards name the town alone ("Round Rock"), which can't be placed (design §6.3).
+    const gps = (await run()).filter((l) => l.title === "Garmin gps");
+    expect(gps.map((l) => l.location)).toEqual(["Kyle", "Buda, TX"]);
   });
 
   test("listings sharing a title stay separate (review decision 5)", async () => {

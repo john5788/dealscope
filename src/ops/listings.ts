@@ -121,7 +121,7 @@ export const markListingOp = op({
       mark: mark && {
         verdict: mark.verdict,
         targetPrice: mark.targetPrice,
-        priceAtVerdict: mark.priceAtVerdict,
+        priceAtTooMuch: mark.priceAtTooMuch,
         tooMuchAt: mark.tooMuchAt,
       },
     };

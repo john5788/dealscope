@@ -72,6 +72,20 @@ describe("batteries (the acceptance cases)", () => {
     expect(oneOf(run("Milwaukee M18 High Output 6.0 battery"))).toEqual(ids(HO, TWO));
   });
 
+  test("a whole number alone is a fraction or a count, not a capacity", () => {
+    for (const title of [
+      "Milwaukee M18 FUEL 6-1/2 in. Circular Saw (Tool Only)",
+      "Milwaukee M18 6-Tool Combo Kit",
+      "Milwaukee M18 6 Pack of blades",
+    ]) {
+      const c = run(title);
+      expect([title, product(c), c.candidates]).toEqual([title, null, []]);
+      expect(c.line).toBe("milwaukee|m18");
+    }
+    // With a unit it's the capacity.
+    expect(oneOf(run("Milwaukee M18 6ah battery"))).toEqual(ids(HO, XC, TWO));
+  });
+
   test("a different capacity is no product, only the line", () => {
     const c = run("Milwaukee M18 5.0 battery");
     expect(product(c)).toBeNull();
@@ -323,6 +337,12 @@ describe("titleRulesOut: what a want asks of a title whose product isn't known",
   test("a title that says nothing against it doesn't", () => {
     expect(rulesOut("Milwaukee M18 battery", HO)).toBe(false);
     expect(rulesOut("Milwaukee M18 6.0 battery", HO)).toBe(false);
+  });
+  test("a title offering several capacities, its own among them, doesn't", () => {
+    expect(rulesOut("Milwaukee M18 5.0 6.0 and 2.0 batteries", HO)).toBe(false);
+    expect(rulesOut("Milwaukee M18 5.0 and 2.0 batteries", HO)).toBe(true);
+    // Classifying stays strict: a lot of sizes isn't the one battery.
+    expect(product(run("Milwaukee M18 5.0 6.0 and 2.0 batteries"))).toBeNull();
   });
   test("an unknown product id rules nothing out", () => {
     expect(titleRulesOut({ title: "anything 5.0", mpn: null }, 424242, index)).toBe(false);

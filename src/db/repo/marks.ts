@@ -19,13 +19,13 @@ export function setMark(
   },
 ): void {
   db.run(
-    `INSERT INTO listing_marks (user_id, listing_id, verdict, target_price, price_at_verdict,
+    `INSERT INTO listing_marks (user_id, listing_id, verdict, target_price, price_at_too_much,
        too_much_at, updated_by, updated_at)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
      ON CONFLICT (user_id, listing_id) DO UPDATE SET
        verdict = CASE WHEN ?9 THEN excluded.verdict ELSE verdict END,
        target_price = CASE WHEN ?10 THEN excluded.target_price ELSE target_price END,
-       price_at_verdict = CASE WHEN ?11 THEN excluded.price_at_verdict ELSE price_at_verdict END,
+       price_at_too_much = CASE WHEN ?11 THEN excluded.price_at_too_much ELSE price_at_too_much END,
        too_much_at = CASE WHEN ?11 THEN excluded.too_much_at ELSE too_much_at END,
        updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
     [
@@ -47,7 +47,7 @@ export function setMark(
 export interface MarkRow {
   verdict: Verdict | null;
   targetPrice: number | null;
-  priceAtVerdict: number | null;
+  priceAtTooMuch: number | null;
   tooMuchAt: string | null;
 }
 
@@ -58,7 +58,7 @@ export function getMarks(
 ): Map<number, MarkRow> {
   const out = new Map<number, MarkRow>();
   const stmt = db.query<MarkRow, [number, number]>(
-    `SELECT verdict, target_price AS targetPrice, price_at_verdict AS priceAtVerdict,
+    `SELECT verdict, target_price AS targetPrice, price_at_too_much AS priceAtTooMuch,
        too_much_at AS tooMuchAt FROM listing_marks WHERE user_id = ? AND listing_id = ?`,
   );
   for (const id of listingIds) {
@@ -103,7 +103,7 @@ export interface StoredMark extends MarkRow {
 export function getStoredMark(db: Database, userId: number, listingId: number): StoredMark | null {
   return db
     .query<StoredMark, [number, number]>(
-      `SELECT verdict, target_price AS targetPrice, price_at_verdict AS priceAtVerdict,
+      `SELECT verdict, target_price AS targetPrice, price_at_too_much AS priceAtTooMuch,
          too_much_at AS tooMuchAt, updated_by AS updatedBy, updated_at AS updatedAt
        FROM listing_marks WHERE user_id = ? AND listing_id = ?`,
     )
@@ -120,14 +120,14 @@ export function restoreMark(
   db.run("DELETE FROM listing_marks WHERE user_id = ? AND listing_id = ?", [userId, listingId]);
   if (!m) return;
   db.run(
-    `INSERT INTO listing_marks (user_id, listing_id, verdict, target_price, price_at_verdict,
+    `INSERT INTO listing_marks (user_id, listing_id, verdict, target_price, price_at_too_much,
        too_much_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       userId,
       listingId,
       m.verdict,
       m.targetPrice,
-      m.priceAtVerdict,
+      m.priceAtTooMuch,
       m.tooMuchAt,
       m.updatedBy,
       m.updatedAt,
@@ -140,7 +140,7 @@ export function listMarks(db: Database, userId: number): (MarkRow & { listingId:
   return db
     .query<MarkRow & { listingId: number }, [number]>(
       `SELECT listing_id AS listingId, verdict, target_price AS targetPrice,
-         price_at_verdict AS priceAtVerdict, too_much_at AS tooMuchAt
+         price_at_too_much AS priceAtTooMuch, too_much_at AS tooMuchAt
        FROM listing_marks WHERE user_id = ? ORDER BY updated_at DESC, listing_id DESC`,
     )
     .all(userId);

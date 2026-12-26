@@ -132,9 +132,53 @@ function ldImages(html: string): Map<string, string[]> {
   return images;
 }
 
+/**
+ * Title -> queue of places ("Irvine, CA"), in page order, from the JSON-LD result list: the cards
+ * name the town without its state, which can't be placed. Null where an item names none.
+ */
+function ldPlaces(html: string): Map<string, (string | null)[]> {
+  const $ = load(html);
+  const places = new Map<string, (string | null)[]>();
+  let data: unknown;
+  try {
+    data = JSON.parse($("script#ld_searchpage_results").first().text());
+  } catch {
+    return places;
+  }
+  const entries = (data as { itemListElement?: unknown })?.itemListElement;
+  if (!Array.isArray(entries)) return places;
+  for (const entry of entries) {
+    const item = (
+      entry as {
+        item?: {
+          name?: unknown;
+          offers?: {
+            availableAtOrFrom?: {
+              address?: { addressLocality?: unknown; addressRegion?: unknown };
+            };
+          };
+        };
+      }
+    )?.item;
+    if (!item) continue;
+    const name = load(String(item.name ?? ""))
+      .text()
+      .trim();
+    if (!name) continue;
+    const a = item.offers?.availableAtOrFrom?.address;
+    const town = typeof a?.addressLocality === "string" ? a.addressLocality.trim() : "";
+    const state = typeof a?.addressRegion === "string" ? a.addressRegion.trim() : "";
+    const queue = places.get(name) ?? [];
+    queue.push(town && state ? `${town}, ${state}` : null);
+    places.set(name, queue);
+  }
+  return places;
+}
+
 export function parseSearch(html: string, region: string, limit: number): RawListing[] {
   const $ = load(html);
   const images = ldImages(html);
+  const places = ldPlaces(html);
   const out: RawListing[] = [];
   $("li.cl-static-search-result").each((_, el) => {
     if (out.length >= limit) return false;
@@ -159,7 +203,7 @@ export function parseSearch(html: string, region: string, limit: number): RawLis
       shipping: null,
       currency: "USD",
       imageUrl: images.get(title)?.shift() ?? null,
-      location: location || region,
+      location: places.get(title)?.shift() || location || region,
       condition: "used",
       seller: null,
       delivery: ["local"],

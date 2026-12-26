@@ -108,7 +108,8 @@ export interface ListingView {
   mark: {
     verdict: string | null;
     targetPrice: number | null;
-    priceAtVerdict: number | null;
+    /** The price when you marked it "too much"; null when you haven't. */
+    priceAtTooMuch: number | null;
     tooMuchAt: string | null;
   } | null;
   notes: { id: number; author: Actor; topic: string; body: string; createdAt: string }[];
@@ -233,7 +234,7 @@ export function getListingView(
       ? {
           verdict: mark.verdict,
           targetPrice: mark.targetPrice,
-          priceAtVerdict: mark.priceAtVerdict,
+          priceAtTooMuch: mark.priceAtTooMuch,
           tooMuchAt: mark.tooMuchAt,
         }
       : null,

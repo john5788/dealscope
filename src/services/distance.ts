@@ -5,7 +5,8 @@
 import type { Database } from "bun:sqlite";
 import { type ListingRow, linkDistances } from "../db/repo/listings.ts";
 import { getUserSettings } from "../db/repo/settings.ts";
-import { placeDistance } from "../domain/places.ts";
+import { beyondRadius, placeDistance } from "../domain/places.ts";
+import { overrideFor, type SearchParams, searchLocation } from "../domain/source-settings.ts";
 import { isSourceName, SOURCES } from "../sources/registry.ts";
 
 export interface Distance {
@@ -49,4 +50,28 @@ export function distancesFor(
     );
   }
   return out;
+}
+
+/**
+ * Whether a local site's listing is beyond the radius these search settings ask of that site, for
+ * one user: what a run drops (design §6.3), for a want's listings that other searches found. An
+ * unknown place isn't beyond anything.
+ */
+export function beyondRadiusOf(
+  db: Database,
+  userId: number,
+  params: SearchParams,
+): (l: Pick<ListingRow, "source" | "location">) => boolean {
+  const user = getUserSettings(db, userId);
+  const bySource = new Map<string, ReturnType<typeof searchLocation>>();
+  return (l) => {
+    if (!l.location || !isLocalSource(l.source)) return false;
+    if (!bySource.has(l.source))
+      bySource.set(
+        l.source,
+        searchLocation(user.home, user.radiusMiles, overrideFor(params, l.source)),
+      );
+    const at = bySource.get(l.source);
+    return at != null && beyondRadius(l.location, at);
+  };
 }

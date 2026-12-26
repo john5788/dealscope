@@ -487,7 +487,7 @@ CREATE TABLE listing_marks (
   listing_id       INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
   verdict          TEXT    CHECK (verdict IN ('saved', 'passed', 'bought')),
   target_price     REAL,
-  price_at_verdict REAL,
+  price_at_too_much REAL,
   too_much_at      TEXT,
   updated_by       TEXT    NOT NULL CHECK (updated_by IN ('user', 'agent')),
   updated_at       TEXT    NOT NULL,
