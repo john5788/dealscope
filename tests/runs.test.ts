@@ -305,6 +305,8 @@ describe("failures are isolated", () => {
   test("blocked three runs in a row: the source is marked blocked", async () => {
     const s = newSearch();
     for (let i = 0; i < 3; i++) {
+      // Each failure pauses it (1 h, doubling): the next run comes after the pause.
+      deps.now = frozenClock(new Date(Date.parse(T0) + i * 24 * 3600_000).toISOString());
       fb.script = [new SourceBlocked("facebook: login wall")];
       cl.script = [page(item("c1", 1))];
       await run(s);
@@ -313,12 +315,28 @@ describe("failures are isolated", () => {
       status: "blocked",
       consecutive_failures: 3,
     });
-    fb.script = [page()];
+    expect(fb.queries).toHaveLength(3);
+  });
+
+  test("a paused source is skipped by every run, asked for or not, until a success clears it", async () => {
+    const s = newSearch();
+    fb.script = [new SourceError("HTTP 429")];
+    cl.script = [page(item("c1", 1))];
     await run(s);
-    expect(getSourceHealth(db, "facebook")).toMatchObject({
-      status: "ok",
-      consecutive_failures: 0,
+    fb.script = [page(item("f1", 1))];
+    cl.script = [page(item("c1", 1))];
+    const again = await run(s);
+    expect(fb.queries).toHaveLength(1);
+    expect(again.sources.find((r) => r.source === "facebook")).toMatchObject({
+      status: "skipped",
+      error: expect.stringContaining("paused until"),
     });
+    // After the pause, it's tried again; a success clears the record.
+    deps.now = frozenClock(new Date(Date.parse(T0) + 3600_000 + 1000).toISOString());
+    cl.script = [page(item("c1", 1))];
+    await run(s);
+    expect(fb.queries).toHaveLength(2);
+    expect(getSourceHealth(db, "facebook")).toMatchObject({ consecutive_failures: 0 });
   });
 
   test("every source fails: the run failed, writes nothing, and the latest run stays the last good one", async () => {

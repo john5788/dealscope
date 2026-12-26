@@ -270,3 +270,20 @@ export function forTheSearched(query: string, title: string): string | null {
   }
   return null;
 }
+
+/**
+ * How many units a title says it is: "2 Pack", "2-Pack", "2PK", "4pcs", "Pack of 2", "Set of 3",
+ * "Lot of 2", "2x", "x2", "Pair", "Twin Pack". 1 when it says no count. General English, not
+ * product words: a 2-pack priced as one battery would double what one is worth.
+ */
+export function unitCount(title: string): number {
+  const t = title.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const n =
+    /(?:^| )(\d{1,2}) ?(?:pack|packs|pk|pks|pcs|pc|pieces|count|ct)(?: |$)/.exec(t)?.[1] ??
+    /(?:^| )(?:pack|set|lot) of (\d{1,2})(?: |$)/.exec(t)?.[1] ??
+    /(?:^| )(\d) ?x(?: |$)/.exec(t)?.[1] ??
+    /(?:^| )x ?(\d)(?: |$)/.exec(t)?.[1] ??
+    (/(?:^| )(?:pair|twin pack|twinpack)(?: |$)/.test(t) ? "2" : null);
+  const count = n === null ? 1 : Number(n);
+  return count >= 2 ? count : 1;
+}

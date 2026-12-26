@@ -85,13 +85,13 @@ export function sourcesView(ctx: Ctx): View {
               hs.consecutiveFailures > 0 && ` · ${hs.consecutiveFailures} failures in a row`,
             ),
           hs?.lastError && h("p", { class: "error small" }, hs.lastError),
-          hs?.scheduledRunsSkip &&
+          hs?.paused &&
             h(
               "p",
               { class: "warn small" },
-              hs.scheduledRunsSkip.until
-                ? `Scheduled runs skip it for now; they try it again ${until(hs.scheduledRunsSkip.until)}. Refreshing by hand still tries it.`
-                : "Scheduled runs skip it until a test succeeds. Refreshing by hand still tries it.",
+              hs.paused.until
+                ? `Paused: runs skip it until ${until(hs.paused.until)}. Test it to try it now.`
+                : "Paused: runs skip it until a test succeeds.",
             ),
           h("div", { class: "toolbar" }, q, btn),
           last && testResult(last),

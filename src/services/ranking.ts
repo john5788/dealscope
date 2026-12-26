@@ -165,10 +165,16 @@ export function scoreListings(
           ...(ctx.relevanceQueries ? { relevanceQueries: ctx.relevanceQueries } : {}),
           comparable,
           peerPrices: peerPrices.filter((p) => p !== price),
+          // Judged on the product's own range: "one of these" products' prices aren't evidence.
           outlier:
             price !== null &&
-            comparable !== null &&
-            isOutlier(price, comparable, comps?.bounds.low ?? null),
+            !!model &&
+            (range ?? est) !== null &&
+            isOutlier(
+              price,
+              range ?? { low: est?.low ?? 0, count: est?.count ?? 0, source: "estimated" },
+              comps?.bounds.low ?? null,
+            ),
           flags: v.flags,
           signals: v.signals,
           mark: mark ? { verdict: mark.verdict, targetPrice: mark.targetPrice } : null,

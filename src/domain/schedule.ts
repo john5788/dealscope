@@ -62,11 +62,14 @@ export interface SourceHold {
   reason: string;
 }
 
-/** Whether scheduled runs skip this source now (design §6.1). Manual runs and tests never do. */
+/**
+ * Whether runs skip this source now (design §6.1): every run, scheduled or asked for, so a site
+ * that's limiting us isn't hit again before it's had time. Tests never do, and a success clears it.
+ */
 export function sourceHold(health: HealthLike | null, now: Date): SourceHold | null {
   if (!health) return null;
   if (health.status === "blocked") {
-    return { until: null, reason: "blocked: scheduled runs skip it until a test succeeds" };
+    return { until: null, reason: "is blocked: runs skip it until a test succeeds" };
   }
   if (health.status !== "degraded" || !health.last_error_at || health.consecutive_failures < 1) {
     return null;
@@ -76,6 +79,6 @@ export function sourceHold(health: HealthLike | null, now: Date): SourceHold | n
   if (until <= now) return null;
   return {
     until: until.toISOString(),
-    reason: `${health.consecutive_failures} failure${health.consecutive_failures === 1 ? "" : "s"} in a row: scheduled runs skip it until ${until.toISOString()}`,
+    reason: `${health.consecutive_failures} failure${health.consecutive_failures === 1 ? "" : "s"} in a row: paused until ${until.toISOString()}; test it from Sources to try now`,
   };
 }

@@ -479,9 +479,8 @@ async function run(
     }
     const user = getUserSettings(db, req.userId);
     const layers = getUserSourceLayers(db, req.userId);
-    // Scheduled runs leave out failing and blocked sources; manual runs try every source.
-    const holdFor = (name: SourceName) =>
-      req.trigger === "schedule" ? sourceHold(getSourceHealth(db, name), clock()) : null;
+    // Every run leaves out failing and blocked sources until their pause ends (design §6.1).
+    const holdFor = (name: SourceName) => sourceHold(getSourceHealth(db, name), clock());
 
     // Sources are different sites, so they run side by side; each one pages on its own.
     const outcomes = await Promise.all(

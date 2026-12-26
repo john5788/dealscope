@@ -10,6 +10,7 @@ import {
   normalizeText,
   parsePrice,
   titleSimilarity,
+  unitCount,
 } from "../src/domain/text.ts";
 
 describe("parsePrice", () => {
@@ -270,5 +271,31 @@ describe("isUsableAlias", () => {
     expect(isUsableAlias(["high", "output"])).toBe(true);
     expect(trimFiller(["for", "zap", "4", "only"])).toEqual(["zap", "4"]);
     expect(trimFiller(["for"])).toEqual([]);
+  });
+});
+
+describe("unitCount: how many units a title says it is", () => {
+  test("counts sellers write", () => {
+    for (const [title, n] of [
+      ["Milwaukee 48-11-2430 M12 REDLITHIUM 3.0 Battery 2 Pack", 2],
+      ["M12 CP3.0 2-Pack", 2],
+      ["Milwaukee M12 battery 2PK", 2],
+      ["Fenix band 4pcs", 4],
+      ["Pack of 2 Milwaukee batteries", 2],
+      ["Lot of 3 batteries", 3],
+      ["2X M12 USB Power Source", 2],
+      ["Milwaukee XC3.0 and XC4.0 Battery Pair", 2],
+    ] as const)
+      expect([title, unitCount(title)]).toEqual([title, n]);
+  });
+
+  test("no count is one; a battery pack or a capacity isn't a count", () => {
+    for (const title of [
+      "Milwaukee M12 REDLITHIUM CP3.0 Battery Pack",
+      "Milwaukee M12 2x3.0 battery",
+      "Garmin Fenix 8 51mm",
+      "Milwaukee M18 1 Pack battery",
+    ])
+      expect([title, unitCount(title)]).toEqual([title, 1]);
   });
 });

@@ -42,6 +42,12 @@ export function setMark(
       mark.tooMuch !== undefined ? 1 : 0,
     ],
   );
+  // A mark with nothing left on it is no mark: it would still list the listing as marked.
+  db.run(
+    `DELETE FROM listing_marks WHERE user_id = ? AND listing_id = ?
+       AND verdict IS NULL AND target_price IS NULL AND too_much_at IS NULL`,
+    [userId, listingId],
+  );
 }
 
 export interface MarkRow {

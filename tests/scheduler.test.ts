@@ -332,17 +332,17 @@ describe("the scheduler", () => {
     expect(r.runId).toBe(all[0]?.id ?? -1);
   });
 
-  test("scheduled runs leave out a failing source; asking by hand still tries it", async () => {
-    const { w, scheduler, at } = world();
+  test("runs leave out a failing source until its pause ends, asked for or not", async () => {
+    const { w, scheduler, at, advance } = world();
     const offerup = fakeSource("offerup");
     w.env.sources = [w.facebook, offerup];
     const id = await saved(w, "garmin fenix", 60);
     recordSourceFailure(w.db, "offerup", { blocked: false, message: "HTTP 500" }, at());
 
     const sources = await w.call<{ sources: SourceInfo[] }>("list_sources", w.owner);
-    expect(
-      sources.sources.find((s) => s.name === "offerup")?.health?.scheduledRunsSkip?.until,
-    ).toBe(new Date(Date.parse(T0) + HOUR).toISOString());
+    expect(sources.sources.find((s) => s.name === "offerup")?.health?.paused?.until).toBe(
+      new Date(Date.parse(T0) + HOUR).toISOString(),
+    );
 
     scheduler.tick();
     await w.env.queue.idle();
@@ -352,6 +352,10 @@ describe("the scheduler", () => {
     expect(run?.sourceResults).toContainEqual(
       expect.objectContaining({ source: "offerup", status: "skipped", complete: false }),
     );
+    // Asking by hand skips it too, while it's paused.
+    await w.call<{ status: string }>("run_search", w.owner, { searchId: id });
+    expect(offerup.queries).toHaveLength(0);
+    advance(HOUR + 1000);
     const manual = await w.call<{ status: string }>("run_search", w.owner, { searchId: id });
     expect(manual.status).toBe("ok");
     expect(offerup.queries).toHaveLength(1);

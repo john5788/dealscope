@@ -5,7 +5,7 @@
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { listingPrices, searchSpans, upsertListing } from "../src/db/repo/listings.ts";
-import { setMark } from "../src/db/repo/marks.ts";
+import { listMarks, setMark } from "../src/db/repo/marks.ts";
 import { newestRunId } from "../src/db/repo/runs.ts";
 import { deleteSearchRow, getSearch, insertSearch } from "../src/db/repo/searches.ts";
 import { setHome, setUserSourceLayer } from "../src/db/repo/settings.ts";
@@ -186,6 +186,20 @@ describe("the daily cleanup", () => {
     clock = later(200);
     expect(cleanup(db, clock, () => true).searchesArchived).toBe(0);
     expect(cleanup(db, clock).searchesArchived).toBe(1);
+  });
+});
+
+describe("marks", () => {
+  test("a mark with everything cleared is gone, not listed as marked", async () => {
+    const s = newSearch();
+    fb.script = [page(item("a", 100))];
+    await run(s);
+    const id = listingId("a");
+    setMark(db, me, id, { verdict: "saved", targetPrice: 80, by: "user", at: T0 });
+    setMark(db, me, id, { verdict: null, by: "user", at: T0 });
+    expect(listMarks(db, me).map((m) => m.listingId)).toEqual([id]);
+    setMark(db, me, id, { targetPrice: null, by: "user", at: T0 });
+    expect(listMarks(db, me)).toEqual([]);
   });
 });
 

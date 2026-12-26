@@ -48,6 +48,7 @@ import {
   timingAdvice,
 } from "../domain/market.ts";
 import { sellerName } from "../domain/matching.ts";
+import { unitCount } from "../domain/text.ts";
 import type { EbaySource } from "../sources/ebay.ts";
 import type { SourceContext } from "../sources/types.ts";
 import { loadFacts, modelResolver, viewsFor } from "./listing-facts.ts";
@@ -112,6 +113,8 @@ function localSold(
       continue;
     if (facts.signals.some((s) => EXCLUDED_SIGNALS.has(s)) || conditionGroup(l.condition) !== cond)
       continue;
+    // A 2-pack sold isn't what one is worth.
+    if (unitCount(l.title) !== unitCount(model.displayName)) continue;
     const history = listingPrices(db, id);
     const last = history.at(-1);
     if (!last || last.price === null || !listingGone(db, id)) continue;
@@ -304,6 +307,8 @@ export async function refreshAsking(
     );
     if (k.modelId !== model.id || k.flags.includes("accessory") || k.flags.includes("ambiguous"))
       continue;
+    // "48-11-2430 2 Pack" names the product's part number, but it's two of them: not its price.
+    if (unitCount(c.title) !== unitCount(model.displayName)) continue;
     if (
       extractConditionSignals({ title: c.title, description: null, condition: c.condition }).some(
         (s) => EXCLUDED_SIGNALS.has(s.signal),

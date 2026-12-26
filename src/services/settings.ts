@@ -196,7 +196,8 @@ export interface SourceInfo {
     lastError: string | null;
     consecutiveFailures: number;
     /** Scheduled runs are leaving it out (design §6.1); until null: until a test succeeds. */
-    scheduledRunsSkip: { until: string | null; reason: string } | null;
+    /** Failing or blocked: every run skips it until then, or until a test succeeds (until null). */
+    paused: { until: string | null; reason: string } | null;
   } | null;
   /** The source's own options as JSON Schema, with labels, for the settings form (design §6.3). */
   settingsSchema: unknown;
@@ -249,7 +250,7 @@ export function listSources(env: Env, userId: number): SourceInfo[] {
             lastErrorAt: h.last_error_at,
             lastError: h.last_error,
             consecutiveFailures: h.consecutive_failures,
-            scheduledRunsSkip: sourceHold(h, env.now()),
+            paused: sourceHold(h, env.now()),
           }
         : null,
       settingsSchema: z.toJSONSchema(s.settings, { io: "input", unrepresentable: "any" }),

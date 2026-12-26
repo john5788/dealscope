@@ -4,6 +4,7 @@
 // eBay asking prices come through the real eBay source (fake HTTP).
 import { expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
+import { getModelByKey } from "../src/db/repo/catalog.ts";
 import { getCalibrationRow } from "../src/db/repo/comps.ts";
 import { getWant } from "../src/db/repo/wants.ts";
 import { applyMining } from "../src/services/catalog.ts";
@@ -95,4 +96,32 @@ test("milestone 5: pasted sold prices change a want's range and offer, and calib
   expect(cal?.factor).toBeCloseTo(542.5 / 645, 2);
   expect(after?.comparables.calibration).toMatchObject({ calibrated: true, points: 6 });
   expect(after?.comparables.estimate?.basis).toContain("calibration from 6 sales");
+});
+
+test("a multi-pack with the product's part number isn't one of it in the asking prices", async () => {
+  const { db } = testDb();
+  const s = garminSample();
+  const mined = mineSample(s.items);
+  const sample = { query: "garmin fenix 8", items: s.items.length, details: s.details };
+  applyMining(db, mined, sample, T0);
+  applyMining(db, mined, sample, T0);
+  const product = getModelByKey(db, "code:0100290500")?.id ?? 0;
+  const { http } = fakeHttp(
+    ebayAskingRoute(
+      [
+        ...[600, 610, 620, 630, 640, 650].map((price) => ({
+          title: "Garmin Fenix 8 51mm AMOLED 010-02905-00",
+          price,
+        })),
+        { title: "Garmin Fenix 8 51mm AMOLED 010-02905-00 2 Pack", price: 1250 },
+        { title: "Lot of 3 Garmin Fenix 8 51mm AMOLED 010-02905-00", price: 1800 },
+      ],
+      NOW,
+    ),
+  );
+  const cached = await refreshAsking(
+    { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) },
+    { modelId: product, condition: "used" },
+  );
+  expect(cached?.summary).toMatchObject({ count: 6, high: 650 });
 });

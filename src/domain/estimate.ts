@@ -346,12 +346,22 @@ export function suggestOffer(input: {
   };
 }
 
-/** Far below the comparable range: a possible scam or broken unit, unless a reported low covers it. */
+/**
+ * An estimate from fewer asking prices than this is good enough to price against, not to call a
+ * listing a possible scam: five asking prices, one of them a 2-pack, aren't evidence of anything.
+ */
+export const OUTLIER_MIN_ASKING = 10;
+
+/**
+ * Far below the comparable range: a possible scam or broken unit, unless a reported low covers it.
+ * Real sales always count; an estimate from asking prices only with OUTLIER_MIN_ASKING of them.
+ */
 export function isOutlier(
   price: number,
-  range: Pick<Range, "typical" | "low" | "high">,
+  range: Pick<Range, "low" | "count"> & { source: RangeSource },
   reportedLow: number | null,
 ): boolean {
   if (reportedLow !== null && price >= reportedLow) return false;
+  if (range.source === "estimated" && range.count < OUTLIER_MIN_ASKING) return false;
   return price < 0.7 * range.low;
 }

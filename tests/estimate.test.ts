@@ -239,10 +239,16 @@ describe("suggested offers", () => {
 });
 
 describe("outliers", () => {
-  const range = { typical: 520, low: 480, high: 560 };
+  const range = { low: 480, count: 6, source: "local_sold" as const };
   test("far below the range is flagged, unless a reported low covers it", () => {
     expect(isOutlier(250, range, null)).toBe(true);
     expect(isOutlier(450, range, null)).toBe(false);
     expect(isOutlier(250, range, 240)).toBe(false);
+  });
+
+  test("an estimate from a few asking prices isn't enough to call it a scam", () => {
+    const thin = { low: 480, count: 5, source: "estimated" as const };
+    expect(isOutlier(250, thin, null)).toBe(false);
+    expect(isOutlier(250, { ...thin, count: 10 }, null)).toBe(true);
   });
 });
