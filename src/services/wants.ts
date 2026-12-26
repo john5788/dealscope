@@ -140,6 +140,19 @@ function liveSpec(db: Database, w: WantRow): WantSpec {
   return { ...s, productIds: s.productIds.map((id) => resolveModelId(db, id) ?? -1) };
 }
 
+/**
+ * What a want's listings are matched against for relevance: the names of its products, else its
+ * line's, else its words. Not its searches, which are broad on purpose ("m12" finds every M12).
+ */
+function wantNames(db: Database, userId: number, wantId: number): string[] {
+  const want = getWant(db, userId, wantId);
+  if (!want) return [];
+  const { products, line } = wantTargets(db, want);
+  if (products.length) return products.map((p) => p.displayName);
+  if (line) return [line.name];
+  return want.textFilter ? [want.textFilter] : [];
+}
+
 /** Live product ids for the given ones, checked against the catalog. */
 function checkProducts(db: Database, catalog: Catalog, ids: readonly number[]): number[] {
   const out: number[] = [];
@@ -505,7 +518,13 @@ export function wantResults(
     db,
     userId,
     matches.map((m) => m.listingId),
-    { query: null, wantLevels: levels, now, ...(weights ? { weights } : {}) },
+    {
+      query: null,
+      relevanceQueries: wantNames(db, userId, wantId),
+      wantLevels: levels,
+      now,
+      ...(weights ? { weights } : {}),
+    },
   );
   const order: Record<MatchLevel, number> = { match: 0, likely: 1, mismatch: 2 };
   return matches

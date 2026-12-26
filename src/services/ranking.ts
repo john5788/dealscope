@@ -23,6 +23,8 @@ export interface RankContext {
   query: string | null;
   /** Each listing's level for the want being viewed. */
   wantLevels?: ReadonlyMap<number, { level: MatchLevel; reasons: readonly string[] }>;
+  /** What a want is for (its products' names), for relevance in its view (query is null there). */
+  relevanceQueries?: readonly string[];
   /** Listings you said are the wrong product for the search being viewed. */
   wrongHere?: ReadonlyMap<number, "user" | "agent">;
   now: string;
@@ -75,6 +77,34 @@ export function scoreListings(
     .filter((p): p is number => typeof p === "number");
 
   const compsCache = new Map<string, Comparables | null>();
+  const compsOf = (modelId: number, condition: string | null): Comparables | null => {
+    const cond = conditionGroup(condition);
+    const key = `${modelId}|${cond}`;
+    if (!compsCache.has(key))
+      compsCache.set(key, comparables(db, userId, { modelId, condition: cond }, ctx.now));
+    return compsCache.get(key) ?? null;
+  };
+  /**
+   * "One of these products": the middle of their typical prices, between the lowest and highest,
+   * when any of them has one.
+   */
+  const candidatesComparable = (ids: readonly number[], condition: string | null) => {
+    const typicals = ids
+      .map((m) => {
+        const c = compsOf(m, condition);
+        return c?.range?.typical ?? c?.estimate?.value ?? null;
+      })
+      .filter((t): t is number => t !== null)
+      .sort((a, b) => a - b);
+    if (typicals.length === 0) return null;
+    return {
+      typical: typicals[Math.floor(typicals.length / 2)] as number,
+      low: typicals[0] as number,
+      high: typicals.at(-1) as number,
+      count: typicals.length,
+      label: "the products it could be",
+    };
+  };
   const out = new Map<number, Score>();
   for (const id of listingIds) {
     const v = views.get(id);
@@ -85,43 +115,40 @@ export function scoreListings(
     let notes: ReturnType<typeof visibleModelNotes> = [];
     let obs: ReturnType<typeof visibleObservations> = [];
     if (model) {
-      const cond = conditionGroup(l.condition);
-      const key = `${model.id}|${cond}`;
-      if (!compsCache.has(key)) {
-        compsCache.set(
-          key,
-          comparables(db, userId, { modelId: model.id, condition: cond }, ctx.now),
-        );
-      }
-      comps = compsCache.get(key) ?? null;
+      comps = compsOf(model.id, l.condition);
       notes = visibleModelNotes(db, userId, { modelIds: [model.id] });
       obs = visibleObservations(db, userId, { modelIds: [model.id] });
     }
     const price = prices.get(id)?.current ?? null;
     const range = comps?.range ?? null;
     const est = comps?.estimate ?? null;
-    const comparable = range
-      ? {
-          typical: range.typical,
-          low: range.low,
-          high: range.high,
-          count: range.count,
-          label:
-            range.source === "estimated"
-              ? "the estimated sale price"
-              : range.source === "local_sold"
-                ? "local sales"
-                : "reported sales",
-        }
-      : est
+    const identity = model ? "product" : v.candidates.length > 0 ? "candidates" : "unknown";
+    const comparable = !model
+      ? identity === "candidates"
+        ? candidatesComparable(v.candidates, l.condition)
+        : null
+      : range
         ? {
-            typical: est.value,
-            low: est.low,
-            high: est.high,
-            count: est.count,
-            label: "the estimated sale price",
+            typical: range.typical,
+            low: range.low,
+            high: range.high,
+            count: range.count,
+            label:
+              range.source === "estimated"
+                ? "the estimated sale price"
+                : range.source === "local_sold"
+                  ? "local sales"
+                  : "reported sales",
           }
-        : null;
+        : est
+          ? {
+              typical: est.value,
+              low: est.low,
+              high: est.high,
+              count: est.count,
+              label: "the estimated sale price",
+            }
+          : null;
     const fb = feedback.get(id);
     const mark = marks.get(id);
     out.set(
@@ -134,6 +161,8 @@ export function scoreListings(
           shipping: prices.get(id)?.shipping ?? null,
           condition: l.condition,
           firstPrice: prices.get(id)?.first ?? null,
+          identity,
+          ...(ctx.relevanceQueries ? { relevanceQueries: ctx.relevanceQueries } : {}),
           comparable,
           peerPrices: peerPrices.filter((p) => p !== price),
           outlier:

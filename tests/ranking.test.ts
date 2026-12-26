@@ -17,6 +17,7 @@ const base = (over: Partial<RankInput> = {}): RankInput => ({
   shipping: null,
   condition: "used",
   firstPrice: 520,
+  identity: "product",
   comparable: { typical: 520, low: 480, high: 560, count: 18, label: "the estimated sale price" },
   peerPrices: [],
   outlier: false,
@@ -320,7 +321,61 @@ describe("adjustments", () => {
   });
 
   test("the weight set carries a version", () => {
-    expect(RANKING_WEIGHTS.version).toBe(6);
+    expect(RANKING_WEIGHTS.version).toBe(7);
+  });
+});
+
+describe("a price counts as much as Dealscope knows what the item is", () => {
+  const cheap = { price: 20, comparable: null, peerPrices: [40, 40, 40] };
+  const pricePart = (over: Partial<RankInput>) =>
+    rank(base(over)).parts.find((p) => p.label.startsWith("price:"));
+
+  test("a known product: the whole swing", () => {
+    expect(pricePart({ ...cheap, identity: "product" })?.points).toBe(50);
+  });
+
+  test("one of several products: half the swing, against their typical prices", () => {
+    expect(pricePart({ ...cheap, identity: "candidates" })?.points).toBe(37.5);
+    const vs = pricePart({
+      identity: "candidates",
+      price: 30,
+      comparable: { typical: 40, low: 30, high: 50, count: 3, label: "the products it could be" },
+    });
+    expect(vs?.label).toContain("counting 50%: one of several products");
+    expect(vs?.points).toBeCloseTo(25 + 0.5 * 12.5);
+  });
+
+  test("unknown in a search: as much as the title matches the search", () => {
+    const strong = pricePart({ ...cheap, identity: "unknown", title: "Garmin Fenix 8 watch" });
+    const weak = pricePart({ ...cheap, identity: "unknown", title: "Garmin charger cable" });
+    expect(strong?.points ?? 0).toBeGreaterThan(weak?.points ?? 0);
+    expect(weak?.points ?? 0).toBeGreaterThan(25);
+  });
+
+  test("unknown without a search (a want, your saved listings): not judged", () => {
+    const part = pricePart({ ...cheap, identity: "unknown", query: null });
+    expect(part).toMatchObject({ points: 25, label: "price: not judged: the product isn't known" });
+  });
+
+  test("a want's view matches the title with what the want is for", () => {
+    const s = rank(
+      base({
+        query: null,
+        relevanceQueries: ["Milwaukee M12 REDLITHIUM CP3.0 Battery"],
+        title: "Milwaukee M12 Lithium-Ion Battery Charger",
+      }),
+    );
+    const real = rank(
+      base({
+        query: null,
+        relevanceQueries: ["Milwaukee M12 REDLITHIUM CP3.0 Battery"],
+        title: "Milwaukee M12 REDLITHIUM 12V 3.0 Ah Lithium-Ion Battery (48-11-2430)",
+      }),
+    );
+    expect(s.parts[0]?.label).toContain("with what the want is for");
+    expect(real.parts[0]?.points ?? 0).toBeGreaterThan(s.parts[0]?.points ?? 0);
+    // Without them (your saved listings), the flat part stays.
+    expect(rank(base({ query: null })).parts[0]?.label).toBe("no search words to match");
   });
 });
 

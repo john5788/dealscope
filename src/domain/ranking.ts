@@ -14,7 +14,7 @@ import { forTheSearched, modelCheck, titleSimilarity } from "./text.ts";
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
-  version: 6,
+  version: 7,
   relevance: 20,
   relevanceWithoutQuery: 15,
   priceNeutral: 25,
@@ -26,6 +26,12 @@ export const RANKING_WEIGHTS = {
    * outlier: a placeholder ($1), another item, a scam or a broken unit.
    */
   peerOutlierShare: 0.3,
+  /**
+   * A low price only counts as much as Dealscope knows what the item is: "one of these products"
+   * gets this share of the price's swing from neutral. A known product gets all of it; an unknown
+   * one, in a search, the share its title matches the search, and none in a want.
+   */
+  candidatesPriceShare: 0.5,
   conditionNew: 8,
   conditionUsed: 4,
   freeShipping: 5,
@@ -86,6 +92,13 @@ export interface RankInput {
   shipping: number | null;
   condition: string | null;
   firstPrice: number | null;
+  /**
+   * What Dealscope knows the item is: a product, one of several ("candidates"), or nothing.
+   * It decides how much the price counts (candidatesPriceShare).
+   */
+  identity: "product" | "candidates" | "unknown";
+  /** What a want is for (its products' names): in its view, relevance is the best title match. */
+  relevanceQueries?: readonly string[];
   /** The comparable range in use (design §8), or null. */
   comparable: { typical: number; low: number; high: number; count: number; label: string } | null;
   /** Other results' prices (accessories left out), for when there are no comparables. */
@@ -172,19 +185,37 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     base += n;
     parts.push({ label, points: n, kind: "base" });
   };
-  if (input.query) {
-    const sim = titleSimilarity(input.query, input.title);
+  const matchWith = input.query
+    ? [input.query]
+    : input.relevanceQueries?.length
+      ? input.relevanceQueries
+      : null;
+  let sim = 0;
+  if (matchWith) {
+    sim = Math.max(...matchWith.map((q) => titleSimilarity(q, input.title)));
     const match =
       sim >= 0.75
         ? "strong title match"
         : sim >= 0.45
           ? "reasonable title match"
           : "weak title match";
-    addBase(sim * w.relevance, `${match} (${Math.round(sim * 100)}% of ${w.relevance})`);
+    const of = input.query ? "" : " with what the want is for";
+    addBase(sim * w.relevance, `${match}${of} (${Math.round(sim * 100)}% of ${w.relevance})`);
     reasons.push(match);
   } else {
     addBase(w.relevanceWithoutQuery, "no search words to match");
   }
+  // How much the price counts: all of it for a known product, some for one of several, and for an
+  // unknown one as much as its title matches the search; nothing without a search (a want, your
+  // saved listings), where the other listings are too mixed to compare with.
+  const sure =
+    input.identity === "product"
+      ? 1
+      : input.identity === "candidates"
+        ? w.candidatesPriceShare
+        : input.query
+          ? sim
+          : 0;
 
   // The price part: computed as for any listing, then for an auction blended with neutral by how
   // close it is to ending.
@@ -195,6 +226,9 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
   if (input.price === null) {
     pricePoints = w.noPrice;
     priceWarnings.push("no price");
+  } else if (sure === 0) {
+    pricePoints = w.priceNeutral;
+    priceReasons.push("not judged: the product isn't known");
   } else {
     const total = input.price + (input.shipping ?? 0);
     const what = input.shipping ? `shipped total ${money(total)} is ` : "";
@@ -229,14 +263,21 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       );
     } else if (against) {
       const ratio = total / against.price;
-      pricePoints = clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);
+      const full = clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);
+      pricePoints = w.priceNeutral + sure * (full - w.priceNeutral);
+      const counting =
+        sure >= 1
+          ? ""
+          : input.identity === "candidates"
+            ? `, counting ${Math.round(sure * 100)}%: one of several products`
+            : `, counting ${Math.round(sure * 100)}%: as much as the title matches`;
       if (against.text) {
         const diff = against.price - total;
         priceReasons.push(
-          `${what}${money(Math.abs(diff))} ${diff >= 0 ? "under" : "over"} ${against.text}`,
+          `${what}${money(Math.abs(diff))} ${diff >= 0 ? "under" : "over"} ${against.text}${counting}`,
         );
       } else {
-        priceReasons.push("compared with the other results: no comparables yet");
+        priceReasons.push(`compared with the other results: no comparables yet${counting}`);
       }
     } else {
       pricePoints = w.priceNeutral;

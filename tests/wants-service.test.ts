@@ -216,6 +216,15 @@ describe("creating wants", () => {
 });
 
 describe("matches", () => {
+  test("relevance in a want's view is the title against its products' names", () => {
+    const w = createWant(db, me, { productIds: [f51], createdBy: "user" }, T0);
+    listing("Garmin Fenix 8 51mm AMOLED");
+    listing("Garmin Fenix 8 smartwatch");
+    const [exact, vague] = wantResults(db, me, w.wantId, T1);
+    expect(exact?.parts[0]?.label).toContain("with what the want is for");
+    expect(exact?.parts[0]?.points ?? 0).toBeGreaterThan(vague?.parts[0]?.points ?? 0);
+  });
+
   test("a listing tells the want's level only when the want's results draw on it", () => {
     const w = createWant(db, me, { productIds: [f51], createdBy: "user" }, T0);
     // One of its products, perhaps: among its results, and likely in get_listing.
