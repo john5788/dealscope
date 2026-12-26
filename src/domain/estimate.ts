@@ -171,18 +171,31 @@ export interface AskingSummary {
 /**
  * An asking price under this share of the median is left out: a placeholder ($9.99), an accessory
  * that read as the product, or a broken unit. As a score treats a price far under a search's others.
+ * One over the median divided by it is left out too: a kit or bundle that read as the product.
  */
 export const ASKING_FLOOR_SHARE = 0.3;
 
-export function askingSummary(
-  all: readonly { price: number; ageDays: number | null }[],
-): AskingSummary | null {
-  if (all.length === 0) return null;
+/**
+ * The asking prices an estimate keeps: none under ASKING_FLOOR_SHARE of the median (a placeholder,
+ * an accessory, a broken unit) or over the median divided by it (a kit or bundle that read as the
+ * product). The same share both ways.
+ */
+export function cleanAsking<T extends { price: number }>(all: readonly T[]): T[] {
+  if (all.length === 0) return [];
   const middle = weightedQuantile(
     all.map((a) => ({ value: a.price, weight: 1 })),
     0.5,
   );
-  const asks = all.filter((a) => a.price >= middle * ASKING_FLOOR_SHARE);
+  return all.filter(
+    (a) => a.price >= middle * ASKING_FLOOR_SHARE && a.price <= middle / ASKING_FLOOR_SHARE,
+  );
+}
+
+export function askingSummary(
+  all: readonly { price: number; ageDays: number | null }[],
+): AskingSummary | null {
+  const asks = cleanAsking(all);
+  if (asks.length === 0) return null;
   const fresh = (age: number | null) =>
     age === null || age <= FRESH_ASKING_DAYS
       ? 1

@@ -271,15 +271,60 @@ export function forTheSearched(query: string, title: string): string | null {
   return null;
 }
 
+const NUMBER_WORDS: Record<string, number> = {
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  ten: 10,
+  twelve: 12,
+};
+
+/**
+ * The condition a title states, for a site that doesn't say (Facebook's and Craigslist's search
+ * results): only new is new (the owner's rule). New takes a plain sign: "Brand New", "Sealed",
+ * "NIB", "New in box", "(New)", or "NEW" shouted in a title that isn't all capitals. A brand word
+ * like "New Balance" isn't one. "Like new", "Open box", "New other" and "New without box" are used.
+ */
+export function conditionFromTitle(title: string): "new" | "used" {
+  const t = title.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  if (
+    /(?:^| )(?:like|as|almost|nearly|near) new(?: |$)|(?:^| )open box(?: |$)|(?:^| )new (?:other|without|open)(?: |$)|(?:^| )(?:nwob|used|refurbished|refurb|parts)(?: |$)/.test(
+      t,
+    )
+  )
+    return "used";
+  if (
+    /(?:^| )(?:brand new|factory new|sealed|nib|bnib|nisb|nwt|new in box|new in package|new with tags)(?: |$)/.test(
+      t,
+    )
+  )
+    return "new";
+  if (/\(\s*new\s*\)/i.test(title)) return "new";
+  const shouting = title !== title.toUpperCase() && /(?:^|[^A-Za-z])NEW(?:[^A-Za-z]|$)/.test(title);
+  return shouting ? "new" : "used";
+}
+
 /**
  * How many units a title says it is: "2 Pack", "2-Pack", "2PK", "4pcs", "Pack of 2", "Set of 3",
- * "Lot of 2", "2x", "x2", "Pair", "Twin Pack". 1 when it says no count. General English, not
+ * "Lot of 2", "2x", "x2", "Pair", "Twin Pack", "(2) New …", "2 New Genuine …", "Two New …". 1 when it
+ * says no count. General English, not
  * product words: a 2-pack priced as one battery would double what one is worth.
  */
 export function unitCount(title: string): number {
   const t = title.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  const word =
+    /^(two|three|four|five|six|ten|twelve) (?:new|brand|genuine|oem|sealed|original|authentic) /.exec(
+      t,
+    )?.[1];
   const n =
     /(?:^| )(\d{1,2}) ?(?:pack|packs|pk|pks|pcs|pc|pieces|count|ct)(?: |$)/.exec(t)?.[1] ??
+    // "(2) New Genuine …", "Two (2) NEW …": a count in brackets.
+    /\((\d{1,2})\)/.exec(title)?.[1] ??
+    // "2 New Genuine …": a count leading the title, before words about the listing.
+    /^(\d{1,2}) (?:new|brand|genuine|oem|sealed|original|authentic) /.exec(t)?.[1] ??
+    (word ? String(NUMBER_WORDS[word]) : undefined) ??
     /(?:^| )(?:pack|set|lot) of (\d{1,2})(?: |$)/.exec(t)?.[1] ??
     /(?:^| )(\d) ?x(?: |$)/.exec(t)?.[1] ??
     /(?:^| )x ?(\d)(?: |$)/.exec(t)?.[1] ??

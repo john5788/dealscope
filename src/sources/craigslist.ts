@@ -4,7 +4,7 @@
 // the cursor is the index of the next region. Photos come only from the JSON-LD result list.
 import { load } from "cheerio/slim";
 import { z } from "zod";
-import { parsePrice } from "../domain/text.ts";
+import { conditionFromTitle, parsePrice } from "../domain/text.ts";
 import {
   type Availability,
   type ListingCondition,
@@ -204,7 +204,8 @@ export function parseSearch(html: string, region: string, limit: number): RawLis
       currency: "USD",
       imageUrl: images.get(title)?.shift() ?? null,
       location: places.get(title)?.shift() || location || region,
-      condition: "used",
+      // The search result doesn't say: the title may.
+      condition: conditionFromTitle(title),
       seller: null,
       delivery: ["local"],
       raw: { region, priceText },

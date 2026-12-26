@@ -360,6 +360,15 @@ describe("a price counts as much as Dealscope knows what the item is", () => {
     expect(known?.points).toBe(50);
   });
 
+  test("a 2-pack of a single product is judged per unit", () => {
+    const one = { typical: 63, low: 60, high: 79, count: 11, label: "the estimated sale price" };
+    const pair = pricePart({ price: 126, comparable: one, units: { listing: 2, product: 1 } });
+    expect(pair?.label).toContain("$126 for 2, $63 for 1, is $0 under");
+    expect(pair?.points).toBe(25);
+    // Without it, $126 would be twice the single's price.
+    expect(pricePart({ price: 126, comparable: one })?.points ?? 0).toBeLessThan(25);
+  });
+
   test("unknown in a search: as much as the title matches the search", () => {
     const strong = pricePart({ ...cheap, identity: "unknown", title: "Garmin Fenix 8 watch" });
     const weak = pricePart({ ...cheap, identity: "unknown", title: "Garmin charger cable" });

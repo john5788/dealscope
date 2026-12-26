@@ -45,6 +45,7 @@ import {
   type CompPoint,
   calibrationFrom,
   chooseRange,
+  cleanAsking,
   type Estimate,
   estimateFromAsking,
   isOutlier,
@@ -182,7 +183,7 @@ export interface MarketPoint {
   source: string;
   price: number;
   title: string;
-  /** How long it's been listed, for weighting fresh listings up. */
+  /** How long it's been listed, for weighting fresh listings up. (price: with shipping.) */
   ageDays: number;
   /** eBay's item id, so an eBay search's copy of it isn't counted twice. */
   ebayItemId: string | null;
@@ -224,7 +225,8 @@ export function marketListings(
     out.push({
       listingId: id,
       source: l.source,
-      price: l.price,
+      // What it costs to get it, as a score judges a listing: price and shipping.
+      price: l.price + (l.shipping ?? 0),
       title: l.title,
       ageDays: days(l.first_seen_at, now),
       ebayItemId: l.source === "ebay" ? l.source_listing_id : null,
@@ -454,8 +456,19 @@ export interface AskingDeps {
  * eBay's catalogue title for a 2-pack doesn't always say so, but what sets it apart in sellers'
  * titles does.
  */
-function productUnits(model: CatalogModel): number {
+export function productUnits(model: CatalogModel): number {
   return Math.max(unitCount(model.displayName), ...model.aliases.map(unitCount));
+}
+
+/**
+ * What a listing costs per one of the product, as its comparables are priced: price and shipping,
+ * divided by how many it is ("2 Pack" of a single: half), so a 2-pack is judged per unit.
+ */
+export function perProductCost(
+  l: { title: string; price: number; shipping: number | null },
+  model: CatalogModel,
+): number {
+  return ((l.price + (l.shipping ?? 0)) * productUnits(model)) / unitCount(l.title);
 }
 
 /** The product's own part numbers and barcodes, normalized. */
@@ -523,7 +536,7 @@ export async function refreshAsking(
       continue;
     kept.push({
       itemId: c.itemId,
-      price: c.price,
+      price: c.price + (c.shipping ?? 0),
       ageDays: c.listedAt ? days(c.listedAt, now) : null,
       category: c.categoryId,
     });
@@ -538,14 +551,24 @@ export async function refreshAsking(
       (a, b) => categories.filter((x) => x === b).length - categories.filter((x) => x === a).length,
     )[0] ?? null;
   return deps.db.transaction(() => {
-    const summary = askingSummary([...market, ...added]);
+    const all = [
+      ...market.map((m) => ({ ...m, ebay: false })),
+      ...added.map((a) => ({ ...a, ebay: true })),
+    ];
+    const summary = askingSummary(all);
+    const counted = cleanAsking(all);
+    const ebayCounted = counted.filter((c) => c.ebay).length;
     // Nothing on eBay is this product now: the old prices go too, rather than pass for fresh.
-    if (summary && added.length)
+    if (summary && ebayCounted)
       putAsking(
         deps.db,
         model.id,
         target.condition,
-        { summary, category, from: { market: market.length, ebay: added.length } },
+        {
+          summary,
+          category,
+          from: { market: counted.length - ebayCounted, ebay: ebayCounted },
+        },
         now,
       );
     else clearAsking(deps.db, { modelId: model.id, condition: target.condition });
@@ -646,6 +669,10 @@ export function listingPricing(
     now,
   );
   const notes = visibleModelNotes(db, userId, { modelIds: [model.id] });
+  const outlierAt = (cost: number) =>
+    !!comps?.range &&
+    isOutlier(cost, comps.range, comps.bounds.low ?? null) &&
+    !pricedLikeOthers(comps.market, { listingId, price: cost, title: listing.title });
   const obs = visibleObservations(db, userId, { modelIds: [model.id] });
   const comparable = comps?.range?.typical ?? comps?.estimate?.value ?? null;
   return {
@@ -658,8 +685,9 @@ export function listingPricing(
     // Far under the range, unless another seller asks about the same: then it's the market's price.
     outlier:
       price !== null && comps?.range
-        ? isOutlier(price, comps.range, comps.bounds.low ?? null) &&
-          !pricedLikeOthers(comps.market, { listingId, price, title: listing.title })
+        ? outlierAt(
+            perProductCost({ title: listing.title, price, shipping: listing.shipping }, model),
+          )
         : false,
     questions: sellerQuestions(notes),
     timing: timingAdvice(obs, now),

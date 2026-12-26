@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { isUsableAlias, trimFiller } from "../src/domain/normalize.ts";
 import {
+  conditionFromTitle,
   forTheSearched,
   isModelTokenMismatch,
   modelCheck,
@@ -285,6 +286,10 @@ describe("unitCount: how many units a title says it is", () => {
       ["Lot of 3 batteries", 3],
       ["2X M12 USB Power Source", 2],
       ["Milwaukee XC3.0 and XC4.0 Battery Pair", 2],
+      ["(2) New Milwaukee M12 CP2.0 Batteries", 2],
+      ["2 New Genuine Milwaukee M12 CP2.0 Batteries", 2],
+      ["Two (2) NEW Milwaukee M12 CP2.0 Batteries 48-11-2420", 2],
+      ["Three Brand New Garmin bands", 3],
     ] as const)
       expect([title, unitCount(title)]).toEqual([title, n]);
   });
@@ -295,7 +300,35 @@ describe("unitCount: how many units a title says it is", () => {
       "Milwaukee M12 2x3.0 battery",
       "Garmin Fenix 8 51mm",
       "Milwaukee M18 1 Pack battery",
+      "Garmin Fenix 8 (2024)",
+      "2 in 1 charger",
+      "Two Rivers fishing reel",
     ])
       expect([title, unitCount(title)]).toEqual([title, 1]);
+  });
+});
+
+describe("conditionFromTitle: what a title says when the site doesn't", () => {
+  test("plain signs of new", () => {
+    for (const title of [
+      "Milwaukee M12 CP3.0 Battery NEW",
+      "Brand new sealed M12 battery",
+      "Garmin Fenix 8 - new in box",
+      "Sony a7 IV body (new)",
+      "Fenix 8 NIB",
+    ])
+      expect([title, conditionFromTitle(title)]).toEqual([title, "new"]);
+  });
+
+  test("anything else is used, and a brand word isn't a sign", () => {
+    for (const title of [
+      "New Balance 990v5 size 10",
+      "NEW BALANCE 990",
+      "Like new M12 battery",
+      "New open box Fenix 8",
+      "NEW OTHER Fenix 8",
+      "M12 CP3.0 battery",
+    ])
+      expect([title, conditionFromTitle(title)]).toEqual([title, "used"]);
   });
 });

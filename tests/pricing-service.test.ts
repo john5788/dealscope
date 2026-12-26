@@ -604,6 +604,39 @@ describe("the live market sets the estimate (design §8.2)", () => {
     expect(comparables(db, me, target, at(7))?.market).toHaveLength(0);
   });
 
+  test("a listing's shipping counts in its market price, as a score judges it", async () => {
+    const [shipped] = await observe(me, [{ ...fenix(480), shipping: 20 }], "ebay");
+    seenNowOnEbay();
+    expect(comparables(db, me, target, NOW)?.market).toMatchObject([
+      { listingId: shipped, price: 500 },
+    ]);
+  });
+
+  test("the basis counts only the prices the estimate kept", async () => {
+    await observe(me, [fenix(505)]);
+    const { http } = fakeHttp(
+      ebayAskingRoute(
+        [
+          ...[600, 610, 620, 630, 640, 650, 660, 670, 680, 690].map((price) => ({
+            title: "Garmin Fenix 8 51mm AMOLED",
+            price,
+          })),
+          // A placeholder price: left out of the summary, so not counted in its basis either.
+          { title: "Garmin Fenix 8 51mm AMOLED", price: 9 },
+        ],
+        NOW,
+      ),
+    );
+    const cached = await refreshAsking(
+      { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) },
+      target,
+    );
+    expect(cached).toMatchObject({
+      summary: { count: 11, low: 505 },
+      from: { market: 1, ebay: 10 },
+    });
+  });
+
   test("gone listings and ones unseen for 30 days aren't the live market", async () => {
     const [down, old, ...rest] = await observe(
       me,

@@ -14,8 +14,14 @@ import { friendWarnings } from "../domain/feedback.ts";
 import { pricedToGo, scamWarnings } from "../domain/market.ts";
 import type { MatchLevel } from "../domain/matching.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
-import { forTheSearched } from "../domain/text.ts";
-import { type Comparables, comparables, conditionGroup } from "./comps.ts";
+import { forTheSearched, unitCount } from "../domain/text.ts";
+import {
+  type Comparables,
+  comparables,
+  conditionGroup,
+  perProductCost,
+  productUnits,
+} from "./comps.ts";
 import { viewsFor } from "./listing-facts.ts";
 
 export interface RankContext {
@@ -151,6 +157,15 @@ export function scoreListings(
           : null;
     const fb = feedback.get(id);
     const mark = marks.get(id);
+    const cost =
+      price !== null && model
+        ? perProductCost(
+            { title: l.title, price, shipping: prices.get(id)?.shipping ?? null },
+            model,
+          )
+        : null;
+    // A 2-pack of a single is priced per unit against the single's comparables.
+    const units = model ? { listing: unitCount(l.title), product: productUnits(model) } : null;
     out.set(
       id,
       rank(
@@ -162,21 +177,22 @@ export function scoreListings(
           condition: l.condition,
           firstPrice: prices.get(id)?.first ?? null,
           identity,
+          ...(units && units.listing !== units.product ? { units } : {}),
           ...(ctx.relevanceQueries ? { relevanceQueries: ctx.relevanceQueries } : {}),
           comparable,
           peerPrices: peerPrices.filter((p) => p !== price),
           // Judged on the product's own range: "one of these" products' prices aren't evidence.
           // Unless another seller asks about the same: then it's the market's price.
+          // Judged per one of the product, shipping included, as its comparables are.
           outlier:
-            price !== null &&
-            !!model &&
+            cost !== null &&
             (range ?? est) !== null &&
             isOutlier(
-              price,
+              cost,
               range ?? { low: est?.low ?? 0, count: est?.count ?? 0, source: "estimated" },
               comps?.bounds.low ?? null,
             ) &&
-            !pricedLikeOthers(comps?.market ?? [], { listingId: id, price, title: l.title }),
+            !pricedLikeOthers(comps?.market ?? [], { listingId: id, price: cost, title: l.title }),
           flags: v.flags,
           signals: v.signals,
           mark: mark ? { verdict: mark.verdict, targetPrice: mark.targetPrice } : null,

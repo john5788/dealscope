@@ -6,7 +6,7 @@
 import { load } from "cheerio/slim";
 import { z } from "zod";
 import { milesToKm } from "../domain/location.ts";
-import { parsePrice } from "../domain/text.ts";
+import { conditionFromTitle, parsePrice } from "../domain/text.ts";
 import { withoutQuery } from "./http.ts";
 import {
   type Availability,
@@ -261,7 +261,8 @@ export function parseResults(
       currency: "USD",
       imageUrl: str(obj(photo?.image)?.uri) ?? str(photo?.uri) ?? null,
       location: locationOf(item),
-      condition: "used",
+      // The search result doesn't say: the title may.
+      condition: conditionFromTitle(title),
       seller: str(obj(item.marketplace_listing_seller)?.name) ?? null,
       raw: item,
     };

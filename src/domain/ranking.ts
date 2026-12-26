@@ -103,6 +103,11 @@ export interface RankInput {
    * It decides how much the price counts (candidatesPriceShare).
    */
   identity: "product" | "candidates" | "unknown";
+  /**
+   * How many the listing is against how many the product is, when they differ ("2 Pack" of a
+   * single): its price is judged per one of the product.
+   */
+  units?: { listing: number; product: number };
   /** What a want is for (its products' names): in its view, relevance is the best title match. */
   relevanceQueries?: readonly string[];
   /** The comparable range in use (design §8), or null. */
@@ -236,8 +241,14 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     pricePoints = w.priceNeutral;
     priceReasons.push("not judged: the product isn't known");
   } else {
-    const total = input.price + (input.shipping ?? 0);
-    const what = input.shipping ? `shipped total ${money(total)} is ` : "";
+    const shipped = input.price + (input.shipping ?? 0);
+    const per = input.units ? input.units.product / input.units.listing : 1;
+    const total = shipped * per;
+    const what = input.units
+      ? `${money(shipped)}${input.shipping ? " shipped" : ""} for ${input.units.listing}, ${money(total)} for ${input.units.product}, is `
+      : input.shipping
+        ? `shipped total ${money(total)} is `
+        : "";
     if (input.comparable)
       typical = { price: input.comparable.typical, label: input.comparable.label };
     const against = input.comparable

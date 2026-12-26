@@ -143,7 +143,16 @@ describe("asking prices and the estimate", () => {
     expect(e?.high).toBeGreaterThan(e?.value ?? 0);
     expect(e?.confidence).toBe("medium");
     expect(e?.basis).toContain("8 eBay asking prices");
+    expect(
+      estimateFromAsking(s, { factor: 1, points: 0, calibrated: false }, {}, { market: 5, ebay: 3 })
+        ?.basis,
+    ).toContain("5 live listings on the marketplaces and 3 eBay asking prices");
     expect(e?.basis).toContain("calibration from 30 sales");
+  });
+
+  test("a price far over the others is left out too: a kit or bundle read as the product", () => {
+    const s = askingSummary(asks([24, 28, 30, 32, 35, 38, 219]));
+    expect(s).toMatchObject({ count: 6, high: 38 });
   });
 
   test("a price far under the others is left out: a placeholder, an accessory or a broken unit", () => {
