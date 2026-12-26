@@ -15,15 +15,19 @@ type Comparison = OpOutput<"list_comparisons">["items"][number];
 export interface SidebarData {
   wants: Want[];
   searches: Search[];
+  /** Archived wants and saved searches (unused for 90 days, or archived by you). */
+  archivedWants: Want[];
+  archivedSearches: Search[];
   saved: number;
   comparisons: Comparison[];
   suggestions: number;
 }
 
 export async function loadSidebar(ctx: Ctx): Promise<SidebarData> {
-  const [wants, searches, saved, comparisons, suggestions] = await Promise.all([
+  const [wants, archivedWants, searches, saved, comparisons, suggestions] = await Promise.all([
     ctx.call("list_wants", { limit: 200 }),
-    ctx.call("list_searches", { limit: 500 }),
+    ctx.call("list_wants", { status: "archived", limit: 200 }),
+    ctx.call("list_searches", { includeArchived: true, limit: 500 }),
     ctx.call("get_results", {
       savedOnly: true,
       includeGone: true,
@@ -35,7 +39,9 @@ export async function loadSidebar(ctx: Ctx): Promise<SidebarData> {
   ]);
   return {
     wants: wants.items,
-    searches: searches.items,
+    searches: searches.items.filter((s) => !s.archivedAt),
+    archivedWants: archivedWants.items,
+    archivedSearches: searches.items.filter((s) => s.archivedAt && s.kind === "saved"),
     saved: saved.total,
     comparisons: comparisons.items,
     suggestions: suggestions.total,
@@ -175,6 +181,27 @@ export function renderSidebar(ctx: Ctx, el: HTMLElement, d: SidebarData, route: 
               "Promote",
             ),
           ),
+        ),
+      ),
+    d.archivedWants.length + d.archivedSearches.length > 0 &&
+      h(
+        "details",
+        { class: "nav-group archived" },
+        h(
+          "summary",
+          { title: "Unused for 90 days, or archived by you. Open one to restore it." },
+          `Archived (${d.archivedWants.length + d.archivedSearches.length})`,
+        ),
+        d.archivedWants.map((w) =>
+          link(
+            `#/want/${w.id}`,
+            route,
+            h("span", { class: "nav-name" }, w.name),
+            h("span", { class: "muted small" }, " want"),
+          ),
+        ),
+        d.archivedSearches.map((s) =>
+          link(`#/search/${s.id}`, route, h("span", { class: "nav-name" }, s.name)),
         ),
       ),
     h(

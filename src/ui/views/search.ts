@@ -562,15 +562,32 @@ export function searchView(ctx: Ctx, searchId: number): View {
           },
           "Make a want",
         ),
-        h(
-          "button",
-          {
-            type: "button",
-            onclick: () =>
-              void edit({ archived: !s.archivedAt }, s.archivedAt ? "Unarchived." : "Archived."),
-          },
-          s.archivedAt ? "Unarchive" : "Archive",
-        ),
+        s.archivedAt
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: "primary",
+                title: "Run it again on its schedule, and run it now",
+                onclick: async () => {
+                  const r = await ctx.run(
+                    ctx.call("restore_search", { searchId: s.id }),
+                    "Restored and run.",
+                  );
+                  if (r) ctx.changed();
+                },
+              },
+              "Restore",
+            )
+          : h(
+              "button",
+              {
+                type: "button",
+                title: "Stop running it; it lets go of its listings until you restore it",
+                onclick: () => void edit({ archived: true }, "Archived."),
+              },
+              "Archive",
+            ),
         h(
           "button",
           {

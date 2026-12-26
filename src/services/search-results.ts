@@ -4,13 +4,14 @@ import type { Database } from "bun:sqlite";
 import {
   getListings,
   listingChecks,
-  listingObservations,
-  searchObservations,
+  listingGone,
+  listingPrices,
+  searchSpans,
 } from "../db/repo/listings.ts";
 import { getTargetPrice } from "../db/repo/marks.ts";
 import { listRuns } from "../db/repo/runs.ts";
 import { getSearch, wrongInSearch } from "../db/repo/searches.ts";
-import { isGone, latestRun, priceState, searchListingStates, targetMet } from "../domain/derive.ts";
+import { latestRun, priceState, searchListingStates, targetMet } from "../domain/derive.ts";
 import { scoringText } from "../domain/query-syntax.ts";
 import { byExactScore, type RankingWeights, type ScorePart } from "../domain/ranking.ts";
 import { scoreListings } from "./ranking.ts";
@@ -65,17 +66,17 @@ export function searchResults(
   if (!search) throw new SearchNotFoundError(`no search ${searchId} for this user`);
   const runs = listRuns(db, search.id);
   const latest = latestRun(runs);
-  const observations = searchObservations(db, search.id);
-  const listings = getListings(db, [...new Set(observations.map((o) => o.listingId))]);
-
-  const global = new Map(
-    [...listings.keys()].map((id) => [id, listingObservations(db, id)] as const),
+  const spans = searchSpans(db, search.id);
+  const listings = getListings(
+    db,
+    spans.map((s) => s.listingId),
   );
+  const lastRunOf = new Map(spans.map((s) => [s.listingId, s.lastRunId]));
   const states = searchListingStates({
     runs,
-    observations,
+    spans,
     sourceOf: (id) => listings.get(id)?.source ?? "",
-    isGone: (id) => isGone(listingChecks(db, id), global.get(id) ?? []),
+    isGone: (id) => listingGone(db, id),
   });
 
   const scores = scoreListings(db, userId, [...listings.keys()], {
@@ -89,11 +90,9 @@ export function searchResults(
     listings: states.map((s) => {
       const l = listings.get(s.listingId);
       if (!l) throw new Error(`listing ${s.listingId} vanished`);
-      const p = priceState(global.get(s.listingId) ?? [], latest?.id);
+      const p = priceState(listingPrices(db, s.listingId), latest?.id);
       const target = getTargetPrice(db, userId, s.listingId);
-      const lastRun = Math.max(
-        ...observations.filter((o) => o.listingId === s.listingId).map((o) => o.runId),
-      );
+      const lastRun = lastRunOf.get(s.listingId) ?? -1;
       const newest = listingChecks(db, s.listingId)
         .filter((c) => c.result !== "unknown")
         .at(-1);

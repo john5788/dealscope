@@ -18,6 +18,7 @@ export interface SearchRow {
   created_by: Actor;
   created_at: string;
   archived_at: string | null;
+  last_used_at: string;
 }
 
 export interface NewSearch {
@@ -37,8 +38,8 @@ export function insertSearch(db: Database, s: NewSearch): number {
   const row = db
     .query<{ id: number }, (string | number | null)[]>(
       `INSERT INTO searches (user_id, kind, want_id, name, query, params_json, schedule_minutes,
-         expires_at, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+         expires_at, created_by, created_at, last_used_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     )
     .get(
       s.userId,
@@ -50,6 +51,7 @@ export function insertSearch(db: Database, s: NewSearch): number {
       s.scheduleMinutes ?? null,
       s.expiresAt ?? null,
       s.createdBy,
+      s.createdAt,
       s.createdAt,
     );
   if (!row) throw new Error("insert into searches returned no id");
@@ -186,7 +188,7 @@ export function wrongInSearch(db: Database, searchId: number): Map<number, "user
   );
 }
 
-/** Delete one of the user's searches with its runs, observations, hides and changes (cascades). */
+/** Delete one of the user's searches with its runs, links, hides and changes (cascades). */
 export function deleteSearchRow(db: Database, userId: number, searchId: number): boolean {
   return (
     db.run("DELETE FROM searches WHERE id = ? AND user_id = ?", [searchId, userId]).changes > 0
@@ -228,4 +230,52 @@ export function unhideInSearch(
       db.run("DELETE FROM search_hides WHERE search_id = ? AND listing_id = ?", [searchId, id])
         .changes > 0,
   );
+}
+
+/** Note that the user or their assistant used these searches now (design §5.3). */
+export function touchSearches(
+  db: Database,
+  userId: number,
+  searchIds: readonly number[],
+  at: string,
+): void {
+  const stmt = db.prepare(
+    "UPDATE searches SET last_used_at = ? WHERE id = ? AND user_id = ? AND last_used_at < ?",
+  );
+  for (const id of new Set(searchIds)) stmt.run(at, id, userId, at);
+}
+
+/** The want ids behind some of the user's searches (a want's own searches). */
+export function wantsOfSearches(
+  db: Database,
+  userId: number,
+  searchIds: readonly number[],
+): number[] {
+  const out = new Set<number>();
+  const stmt = db.query<{ w: number | null }, [number, number]>(
+    "SELECT want_id AS w FROM searches WHERE id = ? AND user_id = ?",
+  );
+  for (const id of new Set(searchIds)) {
+    const w = stmt.get(id, userId)?.w;
+    if (w != null) out.add(w);
+  }
+  return [...out];
+}
+
+/** SYSTEM QUERY: saved searches, anyone's, unused since the cutoff and not archived yet. */
+export function unusedSavedSearches(
+  db: Database,
+  cutoff: string,
+): { searchId: number; userId: number }[] {
+  return db
+    .query<{ searchId: number; userId: number }, [string]>(
+      `SELECT id AS searchId, user_id AS userId FROM searches
+       WHERE kind = 'saved' AND archived_at IS NULL AND last_used_at < ? ORDER BY id`,
+    )
+    .all(cutoff);
+}
+
+/** SYSTEM QUERY: drop an archived search's links; its listings lapse like any other. */
+export function dropSearchLinks(db: Database, searchId: number): number {
+  return db.run("DELETE FROM search_listings WHERE search_id = ?", [searchId]).changes;
 }

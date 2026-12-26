@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Builds the embedded US places list (design §6.3) from the US Census Bureau Gazetteer files
-// (public domain). Downloads into .cache/census/ (gitignored) and writes two compact files:
-//   src/domain/data/places.txt   name|state|lat|lon|zip|landSqMi   (one line per Census place)
-//   src/domain/data/zips.txt     zip|lat|lon                       (one line per ZIP area)
-// A place's ZIP is the ZIP area nearest its centre. Run: bun scripts/build-places.ts
+// (public domain) and GeoNames' US postal codes (CC BY 4.0). Downloads into .cache/ (gitignored)
+// and writes three compact files:
+//   src/domain/data/places.txt     name|state|lat|lon|zip|landSqMi  (one line per Census place)
+//   src/domain/data/zips.txt       zip|lat|lon                      (one line per ZIP area)
+//   src/domain/data/zipnames.txt   name|state|lat|lon|zip|landSqMi  (ZIP mailing names that
+//                                  aren't Census places in their state: "Tujunga, CA")
+// A place's ZIP is the ZIP area nearest its centre. A ZIP name's position and land area are its
+// Census ZIP area's when there is one. Run: bun scripts/build-places.ts
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { normalizeText } from "../src/domain/text.ts";
 
 const YEAR = 2025;
 const BASE = `https://www2.census.gov/geo/docs/maps-data/data/gazetteer/${YEAR}_Gazetteer`;
@@ -55,7 +60,12 @@ export function cleanName(name: string): string {
 
 const zipsRaw = rows(await download(`${YEAR}_Gaz_zcta_national`));
 const zips = zipsRaw
-  .map((r) => ({ zip: r.GEOID ?? "", lat: Number(r.INTPTLAT), lon: Number(r.INTPTLONG) }))
+  .map((r) => ({
+    zip: r.GEOID ?? "",
+    lat: Number(r.INTPTLAT),
+    lon: Number(r.INTPTLONG),
+    land: Math.round(Number(r.ALAND_SQMI) * 10) / 10 || 0,
+  }))
   .filter((z) => /^\d{5}$/.test(z.zip) && Number.isFinite(z.lat) && Number.isFinite(z.lon));
 
 // 1-degree grid for the nearest-ZIP lookup.
@@ -114,4 +124,74 @@ writeFileSync(
   join(outDir, "zips.txt"),
   note + zips.map((z) => [z.zip, z.lat.toFixed(4), z.lon.toFixed(4)].join("|")).join("\n") + "\n",
 );
-console.log(`places: ${places.length}, zips: ${zips.length} -> ${outDir}`);
+
+// ZIP mailing names (GeoNames US postal codes): neighbourhoods such as Tujunga or Northridge are
+// part of a bigger city, so the Census lists no place by that name; their ZIPs carry it.
+const GEONAMES = "https://download.geonames.org/export/zip/US.zip";
+async function geonames(): Promise<string> {
+  const dir = join(root, ".cache", "geonames");
+  const zip = join(dir, "US.zip");
+  mkdirSync(dir, { recursive: true });
+  if (!existsSync(zip)) {
+    const res = await fetch(GEONAMES);
+    if (!res.ok) throw new Error(`GeoNames: HTTP ${res.status}`);
+    await Bun.write(zip, res);
+  }
+  // Extracted into its own folder; the archive is untrusted data.
+  const out = join(dir, "US-extracted");
+  mkdirSync(out, { recursive: true });
+  const p = Bun.spawnSync(["unzip", "-o", "-q", zip, "-d", out]);
+  if (p.exitCode !== 0) throw new Error(`unzip GeoNames failed: ${p.stderr.toString()}`);
+  return readFileSync(join(out, "US.txt"), "utf8");
+}
+const census = new Set(places.map((p) => `${normalizeText(p.name)}|${p.state}`));
+const byZip = new Map(zips.map((z) => [z.zip, z]));
+const seen = new Set<string>();
+const named = (await geonames())
+  .split(/\r?\n/)
+  .map((l) => l.split("\t"))
+  .map(([, zip = "", name = "", , state = "", , , , , lat = "", lon = ""]) => {
+    const z = byZip.get(zip);
+    return {
+      name: name.trim(),
+      state,
+      zip,
+      area: z !== undefined,
+      lat: z?.lat ?? Number(lat),
+      lon: z?.lon ?? Number(lon),
+      land: z?.land ?? 0,
+    };
+  })
+  .filter((n) => n.name && /^[A-Z]{2}$/.test(n.state) && /^\d{5}$/.test(n.zip))
+  .filter((n) => Number.isFinite(n.lat) && Number.isFinite(n.lon))
+  .filter((n) => !census.has(`${normalizeText(n.name)}|${n.state}`));
+// A ZIP without a Census area (PO boxes, single buildings) has only GeoNames' position, which can be
+// far off; it's used only for a name no ZIP area carries.
+const withArea = new Set(
+  named.filter((n) => n.area).map((n) => `${normalizeText(n.name)}|${n.state}`),
+);
+const zipNames = named
+  .filter((n) => n.area || !withArea.has(`${normalizeText(n.name)}|${n.state}`))
+  .filter((n) => {
+    // PO-box ZIPs often share a position: one line each.
+    const k = `${normalizeText(n.name)}|${n.state}|${n.lat.toFixed(3)}|${n.lon.toFixed(3)}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  })
+  .sort(
+    (a, b) =>
+      a.name.localeCompare(b.name) || a.state.localeCompare(b.state) || a.zip.localeCompare(b.zip),
+  );
+writeFileSync(
+  join(outDir, "zipnames.txt"),
+  "# GeoNames US postal codes (CC BY 4.0, https://www.geonames.org), with US Census Bureau ZIP areas.\n" +
+    "# Generated by scripts/build-places.ts; do not edit.\n" +
+    zipNames
+      .map((n) => [n.name, n.state, n.lat.toFixed(4), n.lon.toFixed(4), n.zip, n.land].join("|"))
+      .join("\n") +
+    "\n",
+);
+console.log(
+  `places: ${places.length}, zips: ${zips.length}, zip names: ${zipNames.length} -> ${outDir}`,
+);

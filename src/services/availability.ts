@@ -4,16 +4,16 @@
 import type { Database } from "bun:sqlite";
 import { insertChange } from "../db/repo/changes.ts";
 import {
+  currentPrice,
   getListings,
   insertCheck,
-  listingChecks,
-  listingObservations,
+  listingGone,
   listingTrackers,
-  searchObservations,
+  searchSpans,
 } from "../db/repo/listings.ts";
 import { listRuns, newestRunId } from "../db/repo/runs.ts";
 import { hiddenListings } from "../db/repo/searches.ts";
-import { isGone, searchListingStates } from "../domain/derive.ts";
+import { searchListingStates } from "../domain/derive.ts";
 import type {
   Availability,
   ListingRef,
@@ -50,8 +50,7 @@ export function recordAvailabilityCheck(
   at: string,
 ): { checkId: number; becameGone: boolean } {
   return db.transaction(() => {
-    const observations = listingObservations(db, listingId);
-    const wasGone = isGone(listingChecks(db, listingId), observations);
+    const wasGone = listingGone(db, listingId);
     const checkId = insertCheck(db, {
       listingId,
       checkedAt: at,
@@ -60,9 +59,9 @@ export function recordAvailabilityCheck(
       detail: availability.detail || null,
       afterRunId: newestRunId(db),
     });
-    const becameGone = !wasGone && isGone(listingChecks(db, listingId), observations);
+    const becameGone = !wasGone && listingGone(db, listingId);
     if (becameGone) {
-      const lastPrice = observations.at(-1)?.price ?? null;
+      const lastPrice = currentPrice(db, listingId);
       for (const t of listingTrackers(db, listingId)) {
         insertChange(db, {
           userId: t.userId,
@@ -137,15 +136,17 @@ async function checkAndRecord(
 export async function availabilityPass(deps: CheckDeps, searchId: number): Promise<CheckTally> {
   const { db } = deps;
   const runs = listRuns(db, searchId);
-  const observations = searchObservations(db, searchId);
-  const ids = [...new Set(observations.map((o) => o.listingId))];
-  const listings = getListings(db, ids);
+  const spans = searchSpans(db, searchId);
+  const listings = getListings(
+    db,
+    spans.map((s) => s.listingId),
+  );
   const hidden = hiddenListings(db, searchId);
   const states = searchListingStates({
     runs,
-    observations,
+    spans,
     sourceOf: (id) => listings.get(id)?.source ?? "",
-    isGone: (id) => isGone(listingChecks(db, id), listingObservations(db, id)),
+    isGone: (id) => listingGone(db, id),
   });
   const candidates = states
     .filter((s) => s.missing && !s.gone && !hidden.has(s.listingId))

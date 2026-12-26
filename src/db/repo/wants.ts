@@ -3,7 +3,17 @@
 import type { Database } from "bun:sqlite";
 import type { Actor } from "./searches.ts";
 
-export type WantStatus = "active" | "paused" | "found";
+export type WantStatus = "active" | "paused" | "found" | "archived";
+
+/** What an archived want had found, kept when its listings are pruned (design §5.3). */
+export interface WantSnapshot {
+  /** Matches and likely matches still up when it was archived. */
+  matches: number;
+  likely: number;
+  /** The lowest current price among its matches, and the middle one. */
+  bestPrice: number | null;
+  typicalPrice: number | null;
+}
 
 export interface WantRow {
   id: number;
@@ -23,9 +33,16 @@ export interface WantRow {
   createdBy: Actor;
   createdAt: string;
   updatedAt: string;
+  /** When you or your assistant last used it; scheduled runs don't count (design §5.3). */
+  lastUsedAt: string;
+  archivedAt: string | null;
+  snapshot: WantSnapshot | null;
 }
 
-type Raw = Omit<WantRow, "productIds"> & { products: string | null };
+type Raw = Omit<WantRow, "productIds" | "snapshot"> & {
+  products: string | null;
+  snapshot: string | null;
+};
 
 const COLUMNS = `id, user_id AS userId, name, line_key AS line,
   (SELECT group_concat(model_id) FROM (SELECT model_id FROM want_products p
@@ -33,11 +50,13 @@ const COLUMNS = `id, user_id AS userId, name, line_key AS line,
   text_filter AS textFilter, target_price AS targetPrice,
   max_price AS maxPrice, condition, params_json AS paramsJson, status,
   schedule_minutes AS scheduleMinutes, created_by AS createdBy, created_at AS createdAt,
-  updated_at AS updatedAt`;
+  updated_at AS updatedAt, last_used_at AS lastUsedAt, archived_at AS archivedAt,
+  snapshot_json AS snapshot`;
 
-const parse = ({ products, ...r }: Raw): WantRow => ({
+const parse = ({ products, snapshot, ...r }: Raw): WantRow => ({
   ...r,
   productIds: products ? products.split(",").map(Number) : [],
+  snapshot: snapshot ? (JSON.parse(snapshot) as WantSnapshot) : null,
 });
 
 export interface NewWant {
@@ -59,8 +78,9 @@ export function insertWant(db: Database, w: NewWant): number {
   const row = db
     .query<{ id: number }, (string | number | null)[]>(
       `INSERT INTO wants (user_id, name, line_key, text_filter, target_price,
-         max_price, condition, params_json, schedule_minutes, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+         max_price, condition, params_json, schedule_minutes, created_by, created_at, updated_at,
+         last_used_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
     )
     .get(
       w.userId,
@@ -73,6 +93,7 @@ export function insertWant(db: Database, w: NewWant): number {
       w.paramsJson ?? "{}",
       w.scheduleMinutes ?? null,
       w.createdBy,
+      w.createdAt,
       w.createdAt,
       w.createdAt,
     );
@@ -110,7 +131,8 @@ export interface WantPatch {
   targetPrice?: number | null;
   maxPrice?: number | null;
   condition?: string | null;
-  status?: WantStatus;
+  /** Archiving has its own path (archiveWantRow), since it keeps a snapshot. */
+  status?: Exclude<WantStatus, "archived">;
   scheduleMinutes?: number | null;
 }
 
@@ -185,14 +207,13 @@ export function wantsUsingProduct(db: Database, modelId: number): number {
   );
 }
 
-/** Listings observed by this want's own generated searches. */
+/** Listings this want's own generated searches link to. */
 export function wantObservedListings(db: Database, userId: number, wantId: number): number[] {
   return db
     .query<{ id: number }, [number, number]>(
-      `SELECT DISTINCT o.listing_id AS id FROM observations o
-       JOIN runs r ON r.id = o.run_id JOIN searches s ON s.id = r.search_id
-       WHERE s.want_id = ? AND s.user_id = ? AND r.status IN ('ok', 'partial')
-       ORDER BY o.listing_id`,
+      `SELECT DISTINCT sl.listing_id AS id FROM search_listings sl
+       JOIN searches s ON s.id = sl.search_id
+       WHERE s.want_id = ? AND s.user_id = ? ORDER BY sl.listing_id`,
     )
     .all(wantId, userId)
     .map((r) => r.id);
@@ -235,4 +256,56 @@ export function updateWantParams(
       userId,
     ]).changes > 0
   );
+}
+
+/** Note that the user or their assistant used these wants now (design §5.3). */
+export function touchWants(
+  db: Database,
+  userId: number,
+  wantIds: readonly number[],
+  at: string,
+): void {
+  const stmt = db.prepare(
+    "UPDATE wants SET last_used_at = ? WHERE id = ? AND user_id = ? AND last_used_at < ?",
+  );
+  for (const id of new Set(wantIds)) stmt.run(at, id, userId, at);
+}
+
+/** Archive a want with what it had found; the caller deletes its searches. */
+export function archiveWantRow(
+  db: Database,
+  userId: number,
+  wantId: number,
+  snapshot: WantSnapshot,
+  at: string,
+): boolean {
+  return (
+    db.run(
+      `UPDATE wants SET status = 'archived', archived_at = ?, snapshot_json = ?, updated_at = ?
+       WHERE id = ? AND user_id = ? AND status <> 'archived'`,
+      [at, JSON.stringify(snapshot), at, wantId, userId],
+    ).changes > 0
+  );
+}
+
+/** Bring an archived want back to active, used now; the caller regenerates its searches. */
+export function restoreWantRow(db: Database, userId: number, wantId: number, at: string): boolean {
+  return (
+    db.run(
+      `UPDATE wants SET status = 'active', archived_at = NULL, snapshot_json = NULL,
+         updated_at = ?, last_used_at = ?
+       WHERE id = ? AND user_id = ? AND status = 'archived'`,
+      [at, at, wantId, userId],
+    ).changes > 0
+  );
+}
+
+/** SYSTEM QUERY: wants, anyone's, unused since the cutoff and not archived yet. */
+export function unusedWants(db: Database, cutoff: string): { wantId: number; userId: number }[] {
+  return db
+    .query<{ wantId: number; userId: number }, [string]>(
+      `SELECT id AS wantId, user_id AS userId FROM wants
+       WHERE status <> 'archived' AND last_used_at < ? ORDER BY id`,
+    )
+    .all(cutoff);
 }

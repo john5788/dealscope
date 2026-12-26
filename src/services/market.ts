@@ -4,17 +4,14 @@
 // or the owner can change an item.
 import type { Database } from "bun:sqlite";
 import { loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
-import { getListings, listingObservations } from "../db/repo/listings.ts";
+import { currentPrice, getListings } from "../db/repo/listings.ts";
 import {
   deleteModelNoteRow,
   deleteObservationRow,
-  deletePurchaseRow,
   getModelNote,
   getObservation,
   insertModelNote,
   insertObservationRow,
-  insertPurchase,
-  listPurchases,
   type NewObservation,
   type ObservationPatch,
   restoreObservationRow,
@@ -23,7 +20,6 @@ import {
   visibleModelNotes,
   visibleObservations,
 } from "../db/repo/market.ts";
-import { setMark } from "../db/repo/marks.ts";
 import { insertNote, type NoteTopic, deleteNote as removeNote } from "../db/repo/notes.ts";
 import type { Actor } from "../db/repo/searches.ts";
 import { getUser } from "../db/repo/users.ts";
@@ -249,42 +245,6 @@ export function retireModelNote(db: Database, userId: number, id: number, at: st
   updateModelNoteRow(db, id, { retiredAt: at });
 }
 
-export interface PurchaseInput {
-  listingId?: number | null;
-  modelId?: number | null;
-  price: number;
-  condition?: string | null;
-  boughtAt?: string;
-  /** Share the price as a local sale for friends' comparables (default yes). */
-  share?: boolean;
-}
-
-/** "Bought it": the price actually paid, a local sale (design §8.1). Marks the listing bought. */
-export function recordPurchase(db: Database, userId: number, p: PurchaseInput, at: string): number {
-  if (!(p.price > 0)) throw new MarketError("Give the price you paid.");
-  if (p.listingId == null && p.modelId == null)
-    throw new MarketError("Say which listing or product you bought.");
-  if (p.listingId != null && !getListings(db, [p.listingId]).has(p.listingId))
-    throw new MarketError("No such listing.");
-  const model = p.modelId == null ? null : liveModel(db, p.modelId);
-  return db.transaction(() => {
-    const id = insertPurchase(db, {
-      userId,
-      listingId: p.listingId ?? null,
-      modelId: model?.id ?? null,
-      price: p.price,
-      condition: p.condition ?? "used",
-      boughtAt: p.boughtAt ?? at,
-      share: p.share ?? true,
-    });
-    if (p.listingId != null) {
-      setMark(db, userId, p.listingId, { verdict: "bought", by: "user", at });
-    }
-    recalibrate(db, at);
-    return id;
-  })();
-}
-
 /** Notes on a listing; seller notes (topic "seller") are always personal (design §7.9 group 4). */
 export function addListingNote(
   db: Database,
@@ -309,8 +269,7 @@ export function deleteListingNote(db: Database, userId: number, noteId: number):
 }
 
 /** The current price, for recording what a listing cost when something was said about it. */
-export const currentPrice = (db: Database, listingId: number) =>
-  listingObservations(db, listingId).at(-1)?.price ?? null;
+export { currentPrice };
 
 // ------------------------------------------------------------------------------ reads and undo
 
@@ -337,10 +296,6 @@ export function modelNotesVisible(
   opts: { modelIds?: number[]; kinds?: NoteKind[] } = {},
 ): ModelNote[] {
   return visibleModelNotes(db, userId, opts);
-}
-
-export function purchasesOf(db: Database, userId: number) {
-  return listPurchases(db, userId);
 }
 
 /** Undo add_market_observations: the rows go, and calibration is re-learned. */
@@ -374,12 +329,4 @@ export function putModelNoteBack(db: Database, n: ModelNote): void {
     sourceLabel: n.sourceLabel,
     retiredAt: n.retiredAt,
   });
-}
-
-/** Undo "Bought it": the purchase goes, and the listing's mark goes back as it was. */
-export function removePurchase(db: Database, userId: number, id: number, at: string): void {
-  db.transaction(() => {
-    if (!deletePurchaseRow(db, userId, id)) throw new MarketError("No such purchase.");
-    recalibrate(db, at);
-  })();
 }

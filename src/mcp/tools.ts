@@ -60,13 +60,13 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   searches: {
     title: "Searches",
     intro:
-      "The user's saved searches and your scratch searches: list, create, edit, run, and see past runs. Prefer an existing search over a near-duplicate; use a scratch search (kind: scratch) to explore. For a specific product, make a want instead (wants → create).",
+      "The user's saved searches and your scratch searches: list, create, edit, run, and see past runs. Prefer an existing search over a near-duplicate; use a scratch search (kind: scratch) to explore. For a specific product, make a want instead (wants → create). A saved search nobody used for 90 days is archived (it stops running and lets go of its listings); restore brings it back and runs it.",
     example: { action: "create", query: "garmin fenix 8 -band", kind: "scratch" },
   },
   wants: {
     title: "Wants",
     intro:
-      'What the user wants to buy: specific catalog products, any of which will do ("Fenix 8 51mm AMOLED under $600"), or a whole product line ("any Fenix 8", lineId). Dealscope makes the queries, runs them, and matches every listing in the shared pool. Find products with catalog → search (or lookup) first; never invent products.',
+      'What the user wants to buy: specific catalog products, any of which will do ("Fenix 8 51mm AMOLED under $600"), or a whole product line ("any Fenix 8", lineId). Dealscope makes the queries, runs them, and matches every listing in the shared pool. Find products with catalog → search (or lookup) first; never invent products. A want nobody used for 90 days is archived with a snapshot of what it found; restore rebuilds its queries and runs it.',
     example: {
       action: "create",
       productIds: [14],
@@ -100,7 +100,7 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   market: {
     title: "Market knowledge",
     intro:
-      "What's known about a product's market: observations (sold prices, offers, retail sales, how fast things sell), product notes (how to identify it, known issues, scam patterns), and the user's purchases. Set scope to line for something about the product's whole line. When the user shares a screenshot or a statement, show what you understood and save only after they confirm. Never invent figures.",
+      "What's known about a product's market: observations (sold prices, offers, retail sales, how fast things sell) and product notes (how to identify it, known issues, scam patterns). Set scope to line for something about the product's whole line. When the user shares a screenshot or a statement, show what you understood and save only after they confirm. Never invent figures.",
     example: {
       action: "add_observations",
       items: [

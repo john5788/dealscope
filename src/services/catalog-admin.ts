@@ -180,8 +180,8 @@ export interface DeletedModel {
 /**
  * Delete a product for good (delete_model): unlike a reject, nothing remembers it, so a later
  * lookup may learn it again. Its names, part numbers, barcodes and cached prices go with it, and
- * so do products merged into it. Claims that listings are it are withdrawn, reported sales and
- * purchases stay but no longer point at a product, and listings filed under it are re-checked.
+ * so do products merged into it. Claims that listings are it are withdrawn, reported sales stay
+ * but no longer point at a product, and listings filed under it are re-checked.
  * Refused while wants or price notes use it: those are people's own, and would break.
  */
 export function deleteModel(
@@ -221,7 +221,6 @@ export function deleteModel(
     ).changes;
     db.run(`DELETE FROM classifications WHERE model_id IN (${marks})`, ids);
     db.run(`UPDATE market_observations SET model_id = NULL WHERE model_id IN (${marks})`, ids);
-    db.run(`UPDATE purchases SET model_id = NULL WHERE model_id IN (${marks})`, ids);
     // Merged-away products first: they point at the one being deleted.
     for (const id of [...ids].reverse()) db.run("DELETE FROM catalog_models WHERE id = ?", [id]);
     bumpCatalogVersion(db, at);
@@ -290,7 +289,6 @@ export interface MergeRecord {
   wants: number[];
   marketObservations: number[];
   modelNotes: number[];
-  purchases: number[];
 }
 
 function repoint(db: Database, table: string, from: number, to: number): number[] {
@@ -336,7 +334,6 @@ export function mergeModels(
       wants: repointWants(db, from, into),
       marketObservations: repoint(db, "market_observations", from, into),
       modelNotes: repoint(db, "model_notes", from, into),
-      purchases: repoint(db, "purchases", from, into),
     };
     db.run("DELETE FROM comps_cache WHERE model_id = ?", [from]);
     db.run("UPDATE catalog_models SET merged_into = ?, updated_at = ? WHERE id = ?", [
@@ -368,7 +365,6 @@ export function undoMerge(db: Database, userId: number, r: MergeRecord, at: stri
     }
     repointIds(db, "market_observations", r.marketObservations, r.from);
     repointIds(db, "model_notes", r.modelNotes, r.from);
-    repointIds(db, "purchases", r.purchases, r.from);
     bumpCatalogVersion(db, at);
     reclassifyStale(db, at);
   })();

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Market knowledge (design §7.9, §9.2): observations, model notes and purchases. Shared unless
+// Market knowledge (design §7.9, §9.2): observations and model notes. Shared unless
 // marked private; only the reporter or the owner can change an item.
 import { z } from "zod";
 import type { MarketObservation, ModelNote } from "../domain/market.ts";
-import { getMarkRow, putMarkBack } from "../services/listings.ts";
 import {
   addMarketObservations,
   addModelNote,
@@ -12,13 +11,10 @@ import {
   modelNotesVisible,
   observationForEdit,
   observationsVisible,
-  purchasesOf,
   putModelNoteBack,
   putObservationBack,
-  recordPurchase,
   removeModelNote,
   removeObservations,
-  removePurchase,
   retireModelNote,
   updateMarketObservation,
   updateModelNote,
@@ -258,70 +254,6 @@ export const retireModelNoteOp = op({
   },
 });
 
-const PurchaseOut = z.object({
-  id: z.number(),
-  listingId: z.number().nullable(),
-  modelId: z.number().nullable(),
-  price: z.number(),
-  condition: z.string().nullable(),
-  boughtAt: z.string(),
-  share: z.boolean(),
-});
-
-export const recordPurchaseOp = op({
-  name: "record_purchase",
-  summary: '"Bought it": the price you paid, a local sale for comparables',
-  input: z
-    .object({
-      listingId: Id.nullable().optional(),
-      modelId: Id.nullable().optional(),
-      price: z.number().positive(),
-      condition: z.string().nullable().optional(),
-      boughtAt: z.string().optional(),
-      share: z.boolean().optional(),
-    })
-    .strict(),
-  output: z.object({ id: z.number() }),
-  rest: { method: "POST", path: "/api/purchases" },
-  mcp: { tool: "market", action: "record_purchase" },
-  permission: "member",
-  writes: true,
-  undo(ctx, e) {
-    const b = e.before as {
-      id: number;
-      listingId: number | null;
-      mark: ReturnType<typeof getMarkRow>;
-    };
-    removePurchase(ctx.env.db, ctx.caller.userId, b.id, ctx.at);
-    if (b.listingId !== null) putMarkBack(ctx.env.db, ctx.caller.userId, b.listingId, b.mark);
-  },
-  handler(ctx, i) {
-    const listingId = i.listingId ?? null;
-    const mark = listingId === null ? null : getMarkRow(ctx.env.db, ctx.caller.userId, listingId);
-    const id = recordPurchase(ctx.env.db, ctx.caller.userId, defined(i), ctx.at);
-    ctx.log({ target: `purchase:${id}`, before: { id, listingId, mark } });
-    return { id };
-  },
-});
-
-export const listPurchasesOp = op({
-  name: "list_purchases",
-  summary: "Your purchases",
-  input: z.object({ ...ListOpts }).strict(),
-  output: listOf(PurchaseOut),
-  rest: { method: "GET", path: "/api/purchases" },
-  mcp: { tool: "market", action: "list_purchases" },
-  permission: "member",
-  writes: false,
-  handler: (ctx, i) =>
-    page(
-      purchasesOf(ctx.env.db, ctx.caller.userId)
-        .reverse()
-        .map(({ userId: _u, ...p }) => p),
-      i,
-    ),
-});
-
 export const MARKET_OPS = [
   addObservations,
   listObservations,
@@ -331,6 +263,4 @@ export const MARKET_OPS = [
   listModelNotes,
   updateModelNoteOp,
   retireModelNoteOp,
-  recordPurchaseOp,
-  listPurchasesOp,
 ];

@@ -10,12 +10,12 @@ import { MCP_ONLY, OPS } from "../src/ops/registry.ts";
 // or scratch search's words (§7.1).
 const EXPECTED = `
 get_context whats_changed
-list_searches create_search update_search delete_search run_search run_all list_runs get_results
-list_wants create_want update_want delete_want run_want get_want_matches want_from_listing want_from_search
+list_searches create_search update_search delete_search restore_search run_search run_all list_runs get_results
+list_wants create_want update_want delete_want run_want restore_want get_want_matches want_from_listing want_from_search
 get_listing get_listing_details mark_listing hide_listing unhide_listing mark_wrong_product unmark_wrong_product add_note delete_note
 give_feedback clear_feedback add_claim add_claims withdraw_claim resolve_attribute
 add_market_observations list_market_observations update_market_observation delete_market_observation
-add_model_note list_model_notes update_model_note retire_model_note record_purchase list_purchases
+add_model_note list_model_notes update_model_note retire_model_note
 search_catalog get_product request_catalog_lookup find_product add_product list_rejected_models restore_model delete_model recheck_listings list_new_models reject_model merge_models split_model rename_product move_product_line
 catalog_report get_comparables
 list_comparisons create_comparison update_comparison delete_comparison

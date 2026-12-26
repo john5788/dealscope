@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // City and ZIP lookup from the embedded US places list (design §6.3). Offline: no geocoding
-// service is called. Built from the Census Gazetteer by scripts/build-places.ts.
+// service is called. Built from the Census Gazetteer and GeoNames' ZIP mailing names by
+// scripts/build-places.ts.
 import placesText from "./data/places.txt" with { type: "text" };
+import zipNamesText from "./data/zipnames.txt" with { type: "text" };
 import zipsText from "./data/zips.txt" with { type: "text" };
 import { distanceMiles, type SearchLocation } from "./location.ts";
 import { normalizeText } from "./text.ts";
@@ -21,6 +23,7 @@ interface PlaceRow extends Place {
 }
 
 let placeRows: PlaceRow[] | null = null;
+let zipNameRows: PlaceRow[] | null = null;
 let zipRows: Map<string, { lat: number; lon: number }> | null = null;
 
 function dataLines(text: string): string[][] {
@@ -30,20 +33,29 @@ function dataLines(text: string): string[][] {
     .map((l) => l.split("|"));
 }
 
+const toRow = ([city = "", state = "", lat = "", lon = "", zip = "", land = ""]: string[]) => ({
+  label: `${city}, ${state}`,
+  city,
+  state,
+  zip: zip || null,
+  lat: Number(lat),
+  lon: Number(lon),
+  key: normalizeText(city),
+  land: Number(land) || 0,
+});
+
 function places(): PlaceRow[] {
-  placeRows ??= dataLines(placesText).map(
-    ([city = "", state = "", lat = "", lon = "", zip = "", land = ""]) => ({
-      label: `${city}, ${state}`,
-      city,
-      state,
-      zip: zip || null,
-      lat: Number(lat),
-      lon: Number(lon),
-      key: normalizeText(city),
-      land: Number(land) || 0,
-    }),
-  );
+  placeRows ??= dataLines(placesText).map(toRow);
   return placeRows;
+}
+
+/**
+ * ZIP mailing names that aren't Census places in their state ("Tujunga, CA", inside Los Angeles):
+ * one row per ZIP area. Only for placing listings; your home is chosen from Census places.
+ */
+function zipNames(): PlaceRow[] {
+  zipNameRows ??= dataLines(zipNamesText).map(toRow);
+  return zipNameRows;
 }
 
 function zips(): Map<string, { lat: number; lon: number }> {
@@ -178,8 +190,8 @@ const STATE_NAMES: Record<string, string> = {
 
 /**
  * The places a listing's "City, ST" or "City, State" names: exact names only, every place of
- * that name in the state (a few states have two). Anything else ("Irvine area", a neighbourhood)
- * names none.
+ * that name in the state (a few states have two), or every ZIP area carrying it as its mailing
+ * name (a neighbourhood: "Tujunga, CA"). Anything else ("Irvine area") names none.
  */
 function placesNamed(label: string): PlaceRow[] {
   const m = /^\s*([^,]+),\s*([A-Za-z .]+?)\s*$/.exec(label);
@@ -190,19 +202,35 @@ function placesNamed(label: string): PlaceRow[] {
     : STATE_NAMES[rawState.toLowerCase()];
   if (!state) return [];
   const key = normalizeText(m[1] as string);
-  return places().filter((p) => p.key === key && p.state === state);
+  const census = places().filter((p) => p.key === key && p.state === state);
+  return census.length ? census : zipNames().filter((p) => p.key === key && p.state === state);
 }
 
 /**
- * Whether a listing's place is beyond the search's radius: even its nearest edge (the place as a
- * circle of its land area) is farther than the radius. False when the place can't be found.
+ * How far a listing's place is from the search's location, for the nearest place of that name:
+ * `miles` to its centre, and `edgeMiles` to its nearest edge (the place as a circle of its land
+ * area, never below 0). Null when the place can't be found.
+ */
+export function placeDistance(
+  label: string,
+  from: { lat: number; lon: number },
+): { miles: number; edgeMiles: number } | null {
+  let best: { miles: number; edgeMiles: number } | null = null;
+  for (const p of placesNamed(label)) {
+    const miles = distanceMiles(from, p);
+    const edgeMiles = Math.max(0, miles - Math.sqrt(p.land / Math.PI));
+    if (!best || edgeMiles < best.edgeMiles) best = { miles, edgeMiles };
+  }
+  return best;
+}
+
+/**
+ * Whether a listing's place is beyond the search's radius: even its nearest edge is farther than
+ * the radius. False when the place can't be found: an unknown place is kept, never dropped.
  */
 export function beyondRadius(label: string, search: SearchLocation): boolean {
-  const found = placesNamed(label);
-  if (found.length === 0) return false;
-  return found.every(
-    (p) => distanceMiles(search, p) - Math.sqrt(p.land / Math.PI) > search.radiusMiles,
-  );
+  const d = placeDistance(label, search);
+  return d !== null && d.edgeMiles > search.radiusMiles;
 }
 
 export function toSearchLocation(place: Place, radiusMiles: number): SearchLocation {

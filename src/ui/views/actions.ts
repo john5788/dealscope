@@ -247,38 +247,6 @@ export async function wantThisKind(ctx: Ctx, listingId: number) {
   ctx.go(`#/want/${r.want.id}`);
 }
 
-/** "Bought it", with the price paid; sharing it (anonymously) is optional (design §13). */
-export async function boughtIt(ctx: Ctx, l: { listingId: number; price: number | null }) {
-  const v = await ask({
-    title: "Bought it",
-    fields: [
-      {
-        name: "price",
-        label: "Price you paid",
-        type: "number",
-        value: l.price === null ? "" : String(l.price),
-        required: true,
-      },
-      {
-        name: "share",
-        label: "Share the price (without your name) so friends' comparables learn from it",
-        type: "checkbox",
-        value: true,
-      },
-    ],
-    ok: "Record it",
-  });
-  if (!v) return;
-  const price = parseMoney(v.price);
-  if (price === null || price instanceof Error)
-    return toast("Give the price you paid.", { kind: "error" });
-  const r = await ctx.run(
-    ctx.call("record_purchase", { listingId: l.listingId, price, share: v.share === true }),
-    "Recorded. It's marked bought.",
-  );
-  if (r) ctx.changed();
-}
-
 /** Add listings to a comparison: a new one (named) or an existing one. */
 export async function addToComparison(ctx: Ctx, listingIds: number[]): Promise<boolean> {
   const list = await ctx.run(ctx.call("list_comparisons", { limit: 100 }));

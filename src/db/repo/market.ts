@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Market knowledge (design §7.9): observations, model notes and purchases. Shared unless marked
+// Market knowledge (design §7.9): observations and model notes. Shared unless marked
 // private; a reader only ever gets shared items plus their own private ones.
 import type { Database } from "bun:sqlite";
 import type {
@@ -251,67 +251,9 @@ export function updateModelNoteRow(
   db.run(`UPDATE model_notes SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
 }
 
-// ---------------------------------------------------------------------------------- purchases
-
-export interface PurchaseRow {
-  id: number;
-  userId: number;
-  listingId: number | null;
-  modelId: number | null;
-  price: number;
-  condition: string | null;
-  boughtAt: string;
-  share: boolean;
-}
-
-type RawPurchase = Omit<PurchaseRow, "share"> & { share: number };
-const PURCHASE_COLUMNS = `id, user_id AS userId, listing_id AS listingId, model_id AS modelId,
-  price, condition, bought_at AS boughtAt, share`;
-const parsePurchase = (r: RawPurchase): PurchaseRow => ({ ...r, share: r.share === 1 });
-
-export function insertPurchase(db: Database, p: Omit<PurchaseRow, "id">): number {
-  const row = db
-    .query<{ id: number }, (string | number | null)[]>(
-      `INSERT INTO purchases (user_id, listing_id, model_id, price, condition, bought_at, share)
-       VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-    )
-    .get(p.userId, p.listingId, p.modelId, p.price, p.condition, p.boughtAt, p.share ? 1 : 0);
-  if (!row) throw new Error("insert into purchases returned no id");
-  return row.id;
-}
-
-export function listPurchases(db: Database, userId: number): PurchaseRow[] {
-  return db
-    .query<RawPurchase, [number]>(
-      `SELECT ${PURCHASE_COLUMNS} FROM purchases WHERE user_id = ? ORDER BY id`,
-    )
-    .all(userId)
-    .map(parsePurchase);
-}
-
-/** Purchases usable as comparables for this user: everyone's shared ones, plus their own. */
-export function comparablePurchases(
-  db: Database,
-  userId: number,
-  modelIds: readonly number[],
-): PurchaseRow[] {
-  if (modelIds.length === 0) return [];
-  return db
-    .query<RawPurchase, (number | string)[]>(
-      `SELECT ${PURCHASE_COLUMNS} FROM purchases
-       WHERE (share = 1 OR user_id = ?) AND model_id IN (${modelIds.map(() => "?").join(",")})`,
-    )
-    .all(userId, ...modelIds)
-    .map(parsePurchase);
-}
-
 export type { Visibility };
 
-/** Undo helpers. A purchase or note row is removed outright; an observation goes back as it was. */
-export function deletePurchaseRow(db: Database, userId: number, id: number): boolean {
-  return db.run("DELETE FROM purchases WHERE id = ? AND user_id = ?", [id, userId]).changes > 0;
-}
-
+/** Undo helpers. A note row is removed outright; an observation goes back as it was. */
 export function deleteModelNoteRow(db: Database, id: number): void {
   db.run("DELETE FROM model_notes WHERE id = ?", [id]);
 }

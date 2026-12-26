@@ -10,6 +10,7 @@ import {
   ago,
   buyingBadges,
   claimSource,
+  distanceText,
   fromLabel,
   isAuctionOnly,
   money,
@@ -23,7 +24,7 @@ type ListingView = OpOutput<"get_listing">;
 type Pricing = NonNullable<ListingView["pricing"]>;
 
 const RANGE_SOURCES: Record<string, string> = {
-  local_sold: "local sales (listings that went away, and purchases)",
+  local_sold: "local sales (listings that went away)",
   reported_sold: "reported sales",
   estimated: "estimated sale price, from live eBay asking prices",
 };
@@ -808,7 +809,14 @@ export function createDrawer(ctx: Ctx, onChange: () => void): Drawer {
         h(
           "p",
           { class: "muted" },
-          [sourceLabel(L.source), L.location, L.condition].filter(Boolean).join(" · "),
+          [
+            sourceLabel(L.source),
+            L.location,
+            distanceText({ distanceMiles: L.distanceMiles, distanceUnknown: L.distanceUnknown }),
+            L.condition,
+          ]
+            .filter(Boolean)
+            .join(" · "),
           ` · first seen ${ago(L.firstSeenAt)}, last seen ${ago(L.lastSeenAt)}`,
         ),
         h(
@@ -862,8 +870,12 @@ export function createDrawer(ctx: Ctx, onChange: () => void): Drawer {
         ),
         h(
           "button",
-          { type: "button", class: "small", onclick: () => act.boughtIt(ctx, l) },
-          "Bought it",
+          {
+            type: "button",
+            class: ["small", l.verdict === "bought" && "on"],
+            onclick: () => act.setVerdict(ctx, l, "bought"),
+          },
+          l.verdict === "bought" ? "✓ Bought" : "Bought it",
         ),
         h(
           "button",

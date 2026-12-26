@@ -596,6 +596,34 @@ export function classify(
   };
 }
 
+/**
+ * Whether a listing's title rules a product out, as step 2 of classify() does: it names the
+ * product's line but another generation or edition, states a size or capacity the product doesn't
+ * have, or a part number of its shape that isn't its own. A want uses it for listings whose exact
+ * product isn't known ("Milwaukee M12 battery 4.0" isn't the M12 3.0 wanted).
+ */
+export function titleRulesOut(
+  listing: { title: string; mpn: string | null },
+  productId: number,
+  index: CatalogIndex,
+): boolean {
+  const p = index.products.find((x) => x.model.id === productId);
+  if (!p) return false;
+  const tokens = titleTokens(listing.title);
+  if (p.lineTokens.length) {
+    const span = findLine(tokens, p.lineTokens);
+    if (span) {
+      const gen = generationAfter(tokens, span);
+      if (p.generation && gen && gen !== p.generation) return true;
+      if (otherEdition(tokens, span, p, index.brands)) return true;
+    }
+  }
+  const stated = [...normalizeMpns(listing.mpn), ...codesIn(listing.title)].filter(
+    (c) => !c.startsWith("G"),
+  );
+  return contradicted(tokens, p) || otherCode(stated, p);
+}
+
 /** Where a product's name starts in a title: its line, else its own name. */
 function productStart(tokens: readonly string[], m: CatalogModel): { start: number } | null {
   const brand = new Set(m.brand.split(" "));

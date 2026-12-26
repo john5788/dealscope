@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Derived states (design §5.2), built from hand-made runs, observations and checks.
+// Derived states (design §5.2), built from hand-made runs, sightings, price history and checks.
 import { describe, expect, test } from "bun:test";
 import {
   crossedTarget,
   type DerivedCheck,
-  type DerivedObservation,
   type DerivedRun,
   isGone,
   latestRun,
+  type PricePoint,
   priceChange,
   priceState,
+  type SearchSpan,
   searchListingStates,
   targetMet,
 } from "../src/domain/derive.ts";
@@ -20,11 +21,33 @@ const run = (
   status: DerivedRun["status"] = "ok",
   completeSources: string[] = ["craigslist", "facebook"],
 ): DerivedRun => ({ id, seq, status, completeSources });
-const obs = (runId: number, listingId: number, price: number | null = 100): DerivedObservation => ({
+/** A sighting by a run (its price, when it's a price-history row). */
+const obs = (runId: number, listingId: number, price: number | null = 100): PricePoint => ({
   runId,
   listingId,
   price,
 });
+/** The newest run that saw it: what listings.last_run_id holds. */
+const lastRun = (sightings: PricePoint[]) =>
+  sightings.length ? Math.max(...sightings.map((o) => o.runId)) : null;
+/** A search's links as runs write them: only finished runs record sightings. */
+function spansOf(runs: DerivedRun[], sightings: PricePoint[]): SearchSpan[] {
+  const seq = new Map(
+    runs.filter((r) => r.status === "ok" || r.status === "partial").map((r) => [r.id, r.seq]),
+  );
+  const out = new Map<number, SearchSpan>();
+  for (const o of sightings) {
+    const n = seq.get(o.runId);
+    if (n === undefined) continue;
+    const s = out.get(o.listingId);
+    if (!s) out.set(o.listingId, { listingId: o.listingId, firstSeq: n, lastSeq: n });
+    else {
+      s.firstSeq = Math.min(s.firstSeq, n);
+      s.lastSeq = Math.max(s.lastSeq, n);
+    }
+  }
+  return [...out.values()];
+}
 const check = (
   id: number,
   listingId: number,
@@ -48,35 +71,39 @@ describe("latest run", () => {
 });
 
 describe("gone", () => {
-  test("the newest conclusive check is gone and nothing was observed after it", () => {
-    expect(isGone([check(1, 7, "gone", 3)], [obs(2, 7), obs(3, 7)])).toBe(true);
+  test("the newest conclusive check is gone and no run saw it after", () => {
+    expect(isGone([check(1, 7, "gone", 3)], lastRun([obs(2, 7), obs(3, 7)]))).toBe(true);
   });
-  test("an observation from a later run brings it back", () => {
-    expect(isGone([check(1, 7, "gone", 3)], [obs(3, 7), obs(4, 7)])).toBe(false);
+  test("a sighting in a later run brings it back", () => {
+    expect(isGone([check(1, 7, "gone", 3)], lastRun([obs(3, 7), obs(4, 7)]))).toBe(false);
   });
-  test("a check recorded before any run: every observation comes after it", () => {
-    expect(isGone([check(1, 7, "gone", null)], [obs(1, 7)])).toBe(false);
-    expect(isGone([check(1, 7, "gone", null)], [])).toBe(true);
+  test("a check recorded before any run: every sighting comes after it", () => {
+    expect(isGone([check(1, 7, "gone", null)], lastRun([obs(1, 7)]))).toBe(false);
+    expect(isGone([check(1, 7, "gone", null)], lastRun([]))).toBe(true);
   });
   test("a newer live check overrides an older gone", () => {
-    expect(isGone([check(1, 7, "gone", 3), check(2, 7, "live", 3)], [obs(3, 7)])).toBe(false);
+    expect(isGone([check(1, 7, "gone", 3), check(2, 7, "live", 3)], lastRun([obs(3, 7)]))).toBe(
+      false,
+    );
   });
   test("unknown checks carry no information: they neither confirm nor clear gone", () => {
-    expect(isGone([check(1, 7, "gone", 3), check(2, 7, "unknown", 3)], [obs(3, 7)])).toBe(true);
-    expect(isGone([check(1, 7, "unknown", 3)], [obs(3, 7)])).toBe(false);
+    expect(isGone([check(1, 7, "gone", 3), check(2, 7, "unknown", 3)], lastRun([obs(3, 7)]))).toBe(
+      true,
+    );
+    expect(isGone([check(1, 7, "unknown", 3)], lastRun([obs(3, 7)]))).toBe(false);
   });
   test("no checks: never gone, however long it's been missing", () => {
-    expect(isGone([], [obs(1, 7)])).toBe(false);
+    expect(isGone([], lastRun([obs(1, 7)]))).toBe(false);
   });
 });
 
 describe("search listing states", () => {
   const sourceOf = (id: number) => (id >= 100 ? "facebook" : "craigslist");
-  const states = (runs: DerivedRun[], observations: DerivedObservation[], gone: number[] = []) =>
+  const states = (runs: DerivedRun[], sightings: PricePoint[], gone: number[] = []) =>
     Object.fromEntries(
       searchListingStates({
         runs,
-        observations,
+        spans: spansOf(runs, sightings),
         sourceOf,
         isGone: (id) => gone.includes(id),
       }).map((s) => [s.listingId, s]),
@@ -138,12 +165,12 @@ describe("search listing states", () => {
 });
 
 describe("prices", () => {
-  test("current is the newest observation's price across all searches", () => {
+  test("current is the newest price across all searches", () => {
     // Runs 1 and 3 are one search, run 2 a friend's.
     const p = priceState([obs(1, 1, 300), obs(3, 1, 280), obs(2, 1, 290)]);
     expect(p).toMatchObject({ current: 280, first: 300, dropOverall: true });
   });
-  test("dropped this run compares with the previous observation from any search", () => {
+  test("dropped this run compares with the price before, from any search", () => {
     const o = [obs(1, 1, 300), obs(2, 1, 250), obs(3, 1, 240)];
     expect(priceState(o, 3)).toMatchObject({ inRun: 240, previous: 250, droppedThisRun: true });
     expect(priceState(o, 2)).toMatchObject({ inRun: 250, previous: 300, droppedThisRun: true });
@@ -165,7 +192,7 @@ describe("prices", () => {
       dropOverall: false,
     });
   });
-  test("not observed in the given run: inRun is undefined", () => {
+  test("no price change in the given run: inRun is undefined", () => {
     expect(priceState([obs(1, 1, 100)], 5).inRun).toBeUndefined();
     expect(priceState([]).current).toBeNull();
   });

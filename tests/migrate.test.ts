@@ -55,7 +55,9 @@ describe("migrations", () => {
       1,
     );
     expect(tables(db)).toContain("users");
-    expect(tables(db)).toContain("observations");
+    expect(tables(db)).toContain("listing_prices");
+    expect(tables(db)).toContain("search_listings");
+    expect(tables(db)).not.toContain("observations");
   });
 
   test("running again is a no-op and takes no backup", () => {
@@ -183,7 +185,6 @@ describe("schema rules", () => {
     "user_source_settings",
     "wants",
     "searches",
-    "purchases",
     "listing_marks",
     "notes",
     "preferences",
@@ -196,6 +197,7 @@ describe("schema rules", () => {
   ];
   const PERSONAL_VIA_PARENT: Record<string, string> = {
     runs: "searches",
+    search_listings: "searches",
     search_hides: "searches",
     comparison_items: "comparisons",
   };

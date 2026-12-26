@@ -10,7 +10,6 @@
 //   - After a want's scheduled runs, its live eBay asking prices are refreshed if they've expired.
 //   - Daily, and at startup: expired scratch searches are deleted with their orphaned listings, and
 //     provisional models that active wants point at get another catalog sample.
-import { removeOrphanListings } from "../db/repo/listings.ts";
 import {
   expiredScratchSearches,
   provisionalWantedProducts,
@@ -20,6 +19,7 @@ import {
 import { deleteSearchRow } from "../db/repo/searches.ts";
 import { getSourceHealth } from "../db/repo/source-health.ts";
 import { searchDue, sourceHold, wantDue } from "../domain/schedule.ts";
+import { type CleanupResult, cleanup } from "./cleanup.ts";
 import { refreshWantAsking } from "./comparables.ts";
 import type { Env } from "./env.ts";
 import type { RunResult } from "./runs.ts";
@@ -51,6 +51,8 @@ export interface TickResult {
 export interface MaintenanceResult {
   scratchDeleted: number;
   lookupsRequested: number;
+  /** The daily cleanup (design §5.3). */
+  cleanup: CleanupResult;
 }
 
 export interface SchedulerLog {
@@ -197,17 +199,18 @@ export function createScheduler(
     if (expired.length) {
       env.db.transaction(() => {
         for (const s of expired) deleteSearchRow(env.db, s.userId, s.searchId);
-        removeOrphanListings(env.db);
       })();
       log?.info("deleted expired scratch searches", { searches: expired.length });
     }
+    const tidied = cleanup(env.db, env.now(), (id) => env.queue.busy(id));
+    if (Object.values(tidied).some((n) => n > 0)) log?.info("daily cleanup", { ...tidied });
     let lookupsRequested = 0;
     if (env.lookups) {
       for (const name of provisionalWantedProducts(env.db)) {
         if (env.lookups.request(name)) lookupsRequested++;
       }
     }
-    return { scratchDeleted: expired.length, lookupsRequested };
+    return { scratchDeleted: expired.length, lookupsRequested, cleanup: tidied };
   };
 
   const guarded = (what: string, f: () => unknown) => () => {

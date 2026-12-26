@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Listings, observations and availability checks: shared facts (design §5.1). Personal state
-// (marks, notes, hides) lives in other tables and is always read per user.
+// Listings, their price history, search links and availability checks: shared facts (design
+// §5.1). Personal state (marks, notes, hides) lives in other tables and is always read per user.
 import type { Database } from "bun:sqlite";
-import type { DerivedCheck, DerivedObservation } from "../../domain/derive.ts";
+import {
+  type DerivedCheck,
+  isGone,
+  type PricePoint,
+  type SearchSpan,
+} from "../../domain/derive.ts";
 
 export interface ListingInput {
   source: string;
@@ -30,6 +35,9 @@ export interface ListingRow {
   seller: string | null;
   mpn: string | null;
   category: string | null;
+  price: number | null;
+  shipping: number | null;
+  last_run_id: number | null;
   first_seen_at: string;
   last_seen_at: string;
 }
@@ -96,7 +104,7 @@ export function getListings(db: Database, ids: readonly number[]): Map<number, L
   if (ids.length === 0) return out;
   const stmt = db.query<ListingRow, [number]>(
     `SELECT id, source, source_listing_id, url, title, image_url, location, condition, seller, mpn,
-       category, first_seen_at, last_seen_at FROM listings WHERE id = ?`,
+       category, price, shipping, last_run_id, first_seen_at, last_seen_at FROM listings WHERE id = ?`,
   );
   for (const id of ids) {
     const r = stmt.get(id);
@@ -105,50 +113,174 @@ export function getListings(db: Database, ids: readonly number[]): Map<number, L
   return out;
 }
 
-export function insertObservation(
+/** What a run is about to change: the listing's price and newest sighting before it. */
+export interface Sighting {
+  price: number | null;
+  shipping: number | null;
+  /** No price history yet: this is its first sighting anywhere. */
+  first: boolean;
+  lastRunId: number | null;
+}
+
+export function sightingBefore(db: Database, listingId: number): Sighting {
+  const r = db
+    .query<
+      { price: number | null; shipping: number | null; lastRunId: number | null; n: number },
+      [number]
+    >(
+      `SELECT price, shipping, last_run_id AS lastRunId,
+         (SELECT COUNT(*) FROM listing_prices p WHERE p.listing_id = listings.id) AS n
+       FROM listings WHERE id = ?`,
+    )
+    .get(listingId);
+  return {
+    price: r?.price ?? null,
+    shipping: r?.shipping ?? null,
+    first: !r || r.n === 0,
+    lastRunId: r?.lastRunId ?? null,
+  };
+}
+
+/**
+ * Record a run's sighting of a listing (design §5.1): its newest run, and a price-history row when
+ * it's new or its price or shipping changed. The listing carries the current price.
+ */
+export function recordSighting(
   db: Database,
-  o: {
-    runId: number;
+  s: {
     listingId: number;
+    runId: number;
     price: number | null;
     shipping: number | null;
-    position: number;
+    at: string;
+  },
+  before: Sighting = sightingBefore(db, s.listingId),
+): void {
+  if (before.first || before.price !== s.price || before.shipping !== s.shipping) {
+    db.run(
+      "INSERT INTO listing_prices (listing_id, run_id, price, shipping, seen_at) VALUES (?, ?, ?, ?, ?)",
+      [s.listingId, s.runId, s.price, s.shipping, s.at],
+    );
+  }
+  db.run("UPDATE listings SET price = ?, shipping = ?, last_run_id = ? WHERE id = ?", [
+    s.price,
+    s.shipping,
+    s.runId,
+    s.listingId,
+  ]);
+}
+
+/** Link a search to a listing it saw in this run, or move the link's last sighting on. */
+export function linkListing(
+  db: Database,
+  l: {
+    searchId: number;
+    listingId: number;
+    seq: number;
+    runId: number;
+    distanceMiles: number | null;
+    at: string;
   },
 ): void {
   db.run(
-    "INSERT INTO observations (run_id, listing_id, price, shipping, position) VALUES (?, ?, ?, ?, ?)",
-    [o.runId, o.listingId, o.price, o.shipping, o.position],
+    `INSERT INTO search_listings (search_id, listing_id, first_seq, last_seq, last_run_id,
+       distance_miles, first_seen_at, last_seen_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (search_id, listing_id) DO UPDATE SET last_seq = excluded.last_seq,
+       last_run_id = excluded.last_run_id,
+       distance_miles = COALESCE(excluded.distance_miles, distance_miles),
+       last_seen_at = excluded.last_seen_at`,
+    [l.searchId, l.listingId, l.seq, l.seq, l.runId, l.distanceMiles, l.at, l.at],
   );
 }
 
-/** One search's observations from its finished runs. */
-export function searchObservations(db: Database, searchId: number): DerivedObservation[] {
+/** A search's links, with the run that last saw each listing there. */
+export function searchSpans(
+  db: Database,
+  searchId: number,
+): (SearchSpan & { lastRunId: number })[] {
   return db
-    .query<DerivedObservation, [number]>(
-      `SELECT o.run_id AS runId, o.listing_id AS listingId, o.price AS price, o.shipping AS shipping
-       FROM observations o JOIN runs r ON r.id = o.run_id
-       WHERE r.search_id = ? AND r.status IN ('ok', 'partial')`,
+    .query<SearchSpan & { lastRunId: number }, [number]>(
+      `SELECT listing_id AS listingId, first_seq AS firstSeq, last_seq AS lastSeq,
+         last_run_id AS lastRunId
+       FROM search_listings WHERE search_id = ? ORDER BY listing_id`,
     )
     .all(searchId);
 }
 
-/**
- * A listing's observations from finished runs of every search (prices are shared facts).
- * `exceptRunId` leaves out a run that is still being written.
- */
-export function listingObservations(
-  db: Database,
-  listingId: number,
-  exceptRunId: number | null = null,
-): DerivedObservation[] {
+/** The listings a search links to. */
+export function searchListingIds(db: Database, searchId: number): number[] {
   return db
-    .query<DerivedObservation, [number, number]>(
-      `SELECT o.run_id AS runId, o.listing_id AS listingId, o.price AS price, o.shipping AS shipping
-       FROM observations o JOIN runs r ON r.id = o.run_id
-       WHERE o.listing_id = ? AND r.status IN ('ok', 'partial') AND r.id <> ?
-       ORDER BY o.run_id`,
+    .query<{ id: number }, [number]>(
+      "SELECT listing_id AS id FROM search_listings WHERE search_id = ? ORDER BY listing_id",
     )
-    .all(listingId, exceptRunId ?? -1);
+    .all(searchId)
+    .map((r) => r.id);
+}
+
+/**
+ * Drop a search's links to listings whose place is now outside its radius (a local site's run):
+ * results show only what's within it, even what an earlier, wider run found.
+ */
+export function unlinkListings(
+  db: Database,
+  searchId: number,
+  listingIds: readonly number[],
+): number {
+  let n = 0;
+  const stmt = db.prepare("DELETE FROM search_listings WHERE search_id = ? AND listing_id = ?");
+  for (const id of listingIds) n += stmt.run(searchId, id).changes;
+  return n;
+}
+
+/**
+ * Miles to each listing's place for this user: the nearest of their searches' links that knows it.
+ * A listing none of their links places has no entry.
+ */
+export function linkDistances(
+  db: Database,
+  userId: number,
+  listingIds: readonly number[],
+): Map<number, number> {
+  const out = new Map<number, number>();
+  const stmt = db.query<{ d: number | null }, [number, number]>(
+    `SELECT MIN(sl.distance_miles) AS d FROM search_listings sl
+     JOIN searches s ON s.id = sl.search_id
+     WHERE sl.listing_id = ? AND s.user_id = ?`,
+  );
+  for (const id of listingIds) {
+    const d = stmt.get(id, userId)?.d;
+    if (d != null) out.set(id, d);
+  }
+  return out;
+}
+
+/** A listing's price history from every search, oldest first. */
+export function listingPrices(db: Database, listingId: number): PricePoint[] {
+  return db
+    .query<PricePoint, [number]>(
+      `SELECT run_id AS runId, listing_id AS listingId, price, shipping
+       FROM listing_prices WHERE listing_id = ? ORDER BY id`,
+    )
+    .all(listingId);
+}
+
+/** The listing's current price (its latest sighting's), or null. */
+export function currentPrice(db: Database, listingId: number): number | null {
+  return (
+    db
+      .query<{ p: number | null }, [number]>("SELECT price AS p FROM listings WHERE id = ?")
+      .get(listingId)?.p ?? null
+  );
+}
+
+/** Whether the listing is confirmed gone (design §5.2): the newest conclusive check says so, unseen since. */
+export function listingGone(db: Database, listingId: number): boolean {
+  const last =
+    db
+      .query<{ r: number | null }, [number]>("SELECT last_run_id AS r FROM listings WHERE id = ?")
+      .get(listingId)?.r ?? null;
+  return isGone(listingChecks(db, listingId), last);
 }
 
 export function listingChecks(db: Database, listingId: number): DerivedCheck[] {
@@ -190,25 +322,17 @@ export interface Tracker {
 /**
  * SYSTEM QUERY (crosses users on purpose): who follows a listing, for fanning out shared facts
  * such as price changes and gone/back to each user's change log. Followers are users with an
- * unarchived search that observed it, or a mark on it other than "passed". Returns user and
- * search ids only; nothing personal is read.
+ * unarchived search linked to it, or a mark on it other than "passed". Returns user and search
+ * ids only; nothing personal is read. A run asks before it writes its own links.
  */
-export function listingTrackers(
-  db: Database,
-  listingId: number,
-  exceptRunId: number | null = null,
-): Tracker[] {
+export function listingTrackers(db: Database, listingId: number): Tracker[] {
   const bySearch = db
-    .query<{ userId: number; searchId: number; lastRun: number }, [number, number]>(
-      `SELECT s.user_id AS userId, s.id AS searchId, MAX(r.id) AS lastRun
-       FROM observations o
-       JOIN runs r ON r.id = o.run_id
-       JOIN searches s ON s.id = r.search_id
-       WHERE o.listing_id = ? AND r.id <> ? AND r.status IN ('ok', 'partial')
-         AND s.archived_at IS NULL
-       GROUP BY s.user_id, s.id`,
+    .query<{ userId: number; searchId: number; lastRun: number }, [number]>(
+      `SELECT s.user_id AS userId, s.id AS searchId, sl.last_run_id AS lastRun
+       FROM search_listings sl JOIN searches s ON s.id = sl.search_id
+       WHERE sl.listing_id = ? AND s.archived_at IS NULL`,
     )
-    .all(listingId, exceptRunId ?? -1);
+    .all(listingId);
   const best = new Map<number, { searchId: number; lastRun: number }>();
   for (const r of bySearch) {
     const cur = best.get(r.userId);
@@ -276,16 +400,15 @@ export function putDetails(
   );
 }
 
-/** Price history across every search: observations of finished runs, oldest first. */
+/** Price history across every search, oldest first: each price it has had, and when. */
 export function priceHistory(
   db: Database,
   listingId: number,
 ): { runId: number; price: number | null; at: string }[] {
   return db
     .query<{ runId: number; price: number | null; at: string }, [number]>(
-      `SELECT o.run_id AS runId, o.price, COALESCE(r.finished_at, r.started_at) AS at
-       FROM observations o JOIN runs r ON r.id = o.run_id
-       WHERE o.listing_id = ? AND r.status IN ('ok', 'partial') ORDER BY o.run_id`,
+      `SELECT run_id AS runId, price, seen_at AS at FROM listing_prices
+       WHERE listing_id = ? ORDER BY id`,
     )
     .all(listingId);
 }
@@ -302,22 +425,29 @@ export function checkHistory(
     .all(listingId);
 }
 
+/** How long a link, and a saved or compared listing, lasts without a sighting (design §5.3). */
+export const LAPSE_DAYS = 30;
+
+/** SYSTEM QUERY: drop search links not seen since the cutoff. Returns how many went. */
+export function lapseLinks(db: Database, cutoff: string): number {
+  return db.run("DELETE FROM search_listings WHERE last_seen_at < ?", [cutoff]).changes;
+}
+
 /**
- * SYSTEM QUERY (crosses users on purpose): remove listings nobody needs any more, after a search
- * is deleted (design §5.1): not observed anywhere, and with no marks, notes, feedback, claims,
- * comparisons, want matches or purchases from anyone. Returns how many went.
+ * SYSTEM QUERY (crosses users on purpose): delete listings nothing needs any more (design §5.3):
+ * no search links to it, and it wasn't seen since the cutoff while an active want matched it or
+ * someone saved it or put it in a comparison. Its price history, marks, notes, feedback and claims
+ * go with it; market notes about it stay without it. Returns how many went.
  */
-export function removeOrphanListings(db: Database): number {
+export function pruneListings(db: Database, cutoff: string): number {
   return db.run(
     `DELETE FROM listings WHERE
-       NOT EXISTS (SELECT 1 FROM observations o WHERE o.listing_id = listings.id)
-       AND NOT EXISTS (SELECT 1 FROM listing_marks m WHERE m.listing_id = listings.id)
-       AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.listing_id = listings.id)
-       AND NOT EXISTS (SELECT 1 FROM feedback f WHERE f.listing_id = listings.id)
-       AND NOT EXISTS (SELECT 1 FROM claims c WHERE c.listing_id = listings.id)
-       AND NOT EXISTS (SELECT 1 FROM comparison_items ci WHERE ci.listing_id = listings.id)
-       AND NOT EXISTS (SELECT 1 FROM changes ch WHERE ch.listing_id = listings.id AND ch.kind = 'want_match')
-       AND NOT EXISTS (SELECT 1 FROM purchases p WHERE p.listing_id = listings.id)
-       AND NOT EXISTS (SELECT 1 FROM market_observations mo WHERE mo.listing_id = listings.id)`,
+       NOT EXISTS (SELECT 1 FROM search_listings sl WHERE sl.listing_id = listings.id)
+       AND NOT (last_seen_at >= ? AND (
+         EXISTS (SELECT 1 FROM changes ch JOIN wants w ON w.id = ch.want_id
+                 WHERE ch.listing_id = listings.id AND ch.kind = 'want_match' AND w.status = 'active')
+         OR EXISTS (SELECT 1 FROM listing_marks m WHERE m.listing_id = listings.id AND m.verdict = 'saved')
+         OR EXISTS (SELECT 1 FROM comparison_items ci WHERE ci.listing_id = listings.id)))`,
+    [cutoff],
   ).changes;
 }

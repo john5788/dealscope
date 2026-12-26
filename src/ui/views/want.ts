@@ -185,17 +185,107 @@ export function wantView(ctx: Ctx, wantId: number): View {
     );
   }
 
+  /** An archived want: what it had found, and Restore (design §5.3). */
+  function archivedView(w: Want) {
+    const s = w.snapshot;
+    const what = [
+      ...(w.line ? [`Any ${w.line.name}`] : []),
+      ...w.products.map((p) => p.displayName),
+      ...(w.textFilter && !w.line && w.products.length === 0 ? [`words: ${w.textFilter}`] : []),
+    ];
+    fill(
+      el,
+      h(
+        "header",
+        { class: "view-head" },
+        h(
+          "div",
+          { class: "title-row" },
+          h("h1", null, w.name),
+          h("span", { class: "badge badge-gone" }, "archived"),
+        ),
+        h("p", { class: "muted" }, what.join(" · ")),
+      ),
+      h(
+        "section",
+        { class: "panel" },
+        h(
+          "p",
+          null,
+          `Archived ${w.archivedAt ? w.archivedAt.slice(0, 10) : ""}, after 90 days without use. Its searches stopped and the listings it found may have been cleared.`,
+        ),
+        s &&
+          h(
+            "p",
+            null,
+            `When it was archived: ${s.matches} matching${s.likely ? `, ${s.likely} likely` : ""}`,
+            s.bestPrice !== null ? `, best ${money(s.bestPrice)}` : "",
+            s.typicalPrice !== null ? `, typical ${money(s.typicalPrice)}` : "",
+            ".",
+          ),
+        h(
+          "div",
+          { class: "toolbar" },
+          h(
+            "button",
+            {
+              type: "button",
+              class: "primary",
+              title: "Rebuild its searches from today's catalog and run them",
+              onclick: async () => {
+                const r = await ctx.run(ctx.call("restore_want", { wantId }));
+                if (!r) return;
+                toast(
+                  r.removedProducts.length
+                    ? `Restored. ${r.removedProducts.length} of its products are no longer in the catalog and were dropped.`
+                    : "Restored and run.",
+                );
+                ctx.changed();
+              },
+            },
+            "Restore",
+          ),
+          h(
+            "button",
+            {
+              type: "button",
+              class: "danger",
+              onclick: async () => {
+                if (
+                  !(await confirmBox(
+                    `Delete the want "${w.name}"? This can't be undone.`,
+                    "Delete",
+                    true,
+                  ))
+                )
+                  return;
+                if (await ctx.run(ctx.call("delete_want", { wantId }), "Want deleted.")) {
+                  ctx.changed({ view: false });
+                  ctx.go("#/");
+                }
+              },
+            },
+            "Delete",
+          ),
+        ),
+      ),
+    );
+  }
+
   async function load() {
-    const [list, res, sources] = await Promise.all([
-      ctx.call("list_wants", { limit: 200 }),
+    const list = await ctx.call("list_wants", { limit: 200 });
+    const w = list.items.find((x) => x.id === wantId);
+    if (!w) {
+      const archived = await ctx.call("list_wants", { status: "archived", limit: 200 });
+      const a = archived.items.find((x) => x.id === wantId);
+      if (a) archivedView(a);
+      else fill(el, h("p", { class: "empty" }, "No such want."));
+      return;
+    }
+    const [res, sources] = await Promise.all([
       ctx.call("get_results", { wantId, includeGone: false, limit: 500, sort }),
       ctx.call("list_sources", {}),
     ]);
-    const w = list.items.find((x) => x.id === wantId);
-    if (!w) {
-      fill(el, h("p", { class: "empty" }, "No such want."));
-      return;
-    }
     const comps = await ctx.call("get_comparables", { wantId }).catch(() => null);
     const byLevel = (level: string) => res.items.filter((i) => i.level === level) as ResultItem[];
     const queries = h("textarea", {
@@ -233,7 +323,12 @@ export function wantView(ctx: Ctx, wantId: number): View {
             {
               "aria-label": "Status",
               onchange: (e: Event) =>
-                void edit({ status: (e.target as HTMLSelectElement).value as Want["status"] }),
+                void edit({
+                  status: (e.target as HTMLSelectElement).value as Exclude<
+                    Want["status"],
+                    "archived"
+                  >,
+                }),
             },
             ["active", "paused", "found"].map((s) =>
               h("option", { value: s, selected: s === w.status }, s),

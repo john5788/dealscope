@@ -32,6 +32,8 @@ export function row(over: Partial<ResultItem> = {}): ResultItem {
     url: "https://www.facebook.com/marketplace/item/1",
     imageUrl: null,
     location: "Austin, TX",
+    distanceMiles: null,
+    distanceUnknown: false,
     price: 450,
     shipping: null,
     firstPrice: 450,

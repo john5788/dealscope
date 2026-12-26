@@ -158,6 +158,13 @@ export function matchLevel(
   view: ListingView,
   scope: ReadonlySet<number>,
   lines: ReadonlySet<string>,
+  /**
+   * Whether the listing's title rules a product out (classify's titleRulesOut): another size,
+   * edition or part number. Without it, a listing of unknown product in a wanted line is likely.
+   */
+  ruledOut: (productId: number) => boolean = () => false,
+  /** Each wanted product's line, for the products in the listing's line. */
+  lineOf: (productId: number) => string | null = () => null,
 ): { level: MatchLevel; reasons: string[] } {
   if (isTemporary(want)) {
     return want.textFilter && textFilterPasses(want.textFilter, view.title, true)
@@ -183,6 +190,16 @@ export function matchLevel(
     };
   if (want.textFilter && !textFilterPasses(want.textFilter, view.title, false))
     return { level: "mismatch", reasons: ["the text filter excludes it"] };
+  // The product isn't known, but the title rules out every product the want names in its line
+  // ("4.0" when the 3.0 is wanted). A line want takes any product in the line, so not for those.
+  if (unknown && want.line === null && view.line) {
+    const inLine = [...scope].filter((id) => lineOf(id) === view.line);
+    if (inLine.length > 0 && inLine.every((id) => ruledOut(id)))
+      return {
+        level: "mismatch",
+        reasons: ["the title rules out the wanted products (another size, edition or part number)"],
+      };
+  }
 
   const doubts: string[] = [];
   if (view.modelId === null) {

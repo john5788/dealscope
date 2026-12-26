@@ -8,10 +8,11 @@ import { getModel, loadCatalog } from "../db/repo/catalog.ts";
 import { factualReasonsFor, getFeedback } from "../db/repo/feedback.ts";
 import {
   checkHistory,
+  currentPrice,
   getDetails,
   getListings,
-  listingChecks,
-  listingObservations,
+  listingGone,
+  listingPrices,
   priceHistory,
   putDetails,
   rawJsonFor,
@@ -27,16 +28,17 @@ import {
 } from "../db/repo/searches.ts";
 import { type Buying, buyingOf } from "../domain/buying.ts";
 import type { ClaimFact } from "../domain/claims.ts";
-import { isGone, priceState } from "../domain/derive.ts";
+import { priceState } from "../domain/derive.ts";
 import { friendWarnings, warningTexts } from "../domain/feedback.ts";
 import type { RankingWeights } from "../domain/ranking.ts";
 import { classifyListings } from "./classification.ts";
 import { type ListingPricing, listingPricing } from "./comps.ts";
+import { distancesFor } from "./distance.ts";
 import type { Env } from "./env.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { scoreListings } from "./ranking.ts";
 import { ServiceError } from "./service-error.ts";
-import { wantLevelsForListing } from "./wants.ts";
+import { markUsed, wantLevelsForListing } from "./wants.ts";
 
 export interface ClaimView {
   id: number;
@@ -57,6 +59,10 @@ export interface ListingView {
     title: string;
     imageUrl: string | null;
     location: string | null;
+    /** Local sites: miles to its place, from your search or home; null when unknown or shipped. */
+    distanceMiles: number | null;
+    /** A local site's listing whose place can't be found. */
+    distanceUnknown: boolean;
     condition: string | null;
     seller: string | null;
     firstSeenAt: string;
@@ -152,8 +158,8 @@ export function getListingView(
   const l = requireListing(db, listingId);
   const catalog = loadCatalog(db);
   const view = viewsFor(db, userId, [listingId], catalog).get(listingId);
-  const observations = listingObservations(db, listingId);
-  const p = priceState(observations, undefined);
+  const p = priceState(listingPrices(db, listingId), undefined);
+  const distance = distancesFor(db, userId, new Map([[l.id, l]])).get(l.id);
   const mark = getStoredMark(db, userId, listingId);
   const warnings = friendWarnings(factualReasonsFor(db, [listingId]).get(listingId) ?? [], userId);
   const score = scoreListings(db, userId, [listingId], {
@@ -187,6 +193,8 @@ export function getListingView(
       title: l.title,
       imageUrl: l.image_url,
       location: l.location,
+      distanceMiles: distance?.miles ?? null,
+      distanceUnknown: distance?.unknown ?? false,
       condition: l.condition,
       seller: l.source === "ebay" ? null : l.seller,
       firstSeenAt: l.first_seen_at,
@@ -194,7 +202,7 @@ export function getListingView(
     },
     price: {
       current: p.current,
-      shipping: observations.at(-1)?.shipping ?? null,
+      shipping: l.shipping,
       first: p.first,
       dropOverall: p.dropOverall,
       history: priceHistory(db, listingId),
@@ -202,7 +210,7 @@ export function getListingView(
     buying: buyingOf(l.source, rawJsonFor(db, [listingId]).get(listingId)),
     typical: score?.typical ?? null,
     availability: {
-      gone: isGone(listingChecks(db, listingId), observations),
+      gone: listingGone(db, listingId),
       checks: checkHistory(db, listingId),
     },
     details: getDetails(db, listingId),
@@ -345,7 +353,7 @@ export function markListing(
     throw new ServiceError("Give a verdict, a target price, or tooMuch.");
   }
   const before = getStoredMark(db, userId, listingId);
-  const price = listingObservations(db, listingId).at(-1)?.price ?? null;
+  const price = currentPrice(db, listingId);
   setMark(db, userId, listingId, {
     ...(m.verdict !== undefined ? { verdict: m.verdict } : {}),
     ...(m.targetPrice !== undefined ? { targetPrice: m.targetPrice } : {}),
@@ -379,6 +387,7 @@ export function hideListings(
   by: Actor,
   at: string,
 ): number[] {
+  markUsed(db, userId, { searchIds: [searchId] }, at);
   return hideInSearch(db, userId, searchId, listingIds, by, at);
 }
 
@@ -400,6 +409,7 @@ export function markWrongProduct(
   by: Actor,
   at: string,
 ): number[] {
+  markUsed(db, userId, { searchIds: [searchId] }, at);
   return markWrongInSearch(db, userId, searchId, listingIds, by, at);
 }
 

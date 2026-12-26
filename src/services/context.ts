@@ -3,7 +3,7 @@
 // log (whats_changed). Personal: everything here is the caller's own, plus shared facts.
 import type { Database } from "bun:sqlite";
 import { listChanges, newestChangeId } from "../db/repo/changes.ts";
-import { getListings, listingObservations } from "../db/repo/listings.ts";
+import { currentPrice, getListings } from "../db/repo/listings.ts";
 import { listMarks } from "../db/repo/marks.ts";
 import { listNotes } from "../db/repo/notes.ts";
 import { getPreferences, listSuggestions } from "../db/repo/preferences.ts";
@@ -16,8 +16,7 @@ import { type SearchSummary, searchSummaries } from "./searches.ts";
 import { sourceReadiness } from "./settings.ts";
 import { wantResults, wantTargets } from "./wants.ts";
 
-const price = (db: Database, listingId: number) =>
-  listingObservations(db, listingId).at(-1)?.price ?? null;
+const price = currentPrice;
 
 export interface ContextView {
   user: { username: string; displayName: string; role: string };

@@ -24,7 +24,7 @@ import {
   refreshAsking,
 } from "../src/services/comps.ts";
 import type { Env } from "../src/services/env.ts";
-import { addMarketObservations, addModelNote, recordPurchase } from "../src/services/market.ts";
+import { addMarketObservations, addModelNote } from "../src/services/market.ts";
 import { executeRun } from "../src/services/runs.ts";
 import { createWant } from "../src/services/wants.ts";
 import { ebay } from "../src/sources/ebay.ts";
@@ -227,20 +227,6 @@ describe("real sales", () => {
       [500, 510, 520, 530, 540].map((p) => fenix(p)),
     );
     expect(comparables(db, me, target, NOW)?.range).toBeNull();
-  });
-
-  test("Bought it: shared purchases count for everyone, private ones only for the buyer", async () => {
-    const ids = await observe(
-      me,
-      [500, 510, 520, 530].map((p) => fenix(p)),
-    );
-    for (const id of ids) gone(id);
-    recordPurchase(db, friend, { modelId: f51, price: 480, share: false }, T0);
-    expect(comparables(db, me, target, NOW)?.range).toBeNull();
-    expect(comparables(db, friend, target, NOW)?.range).toMatchObject({
-      source: "local_sold",
-      count: 5,
-    });
   });
 
   test("reported sales; private ones reach only their reporter", () => {

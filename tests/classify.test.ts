@@ -10,6 +10,7 @@ import {
   classify,
   codesIn,
   indexCatalog,
+  titleRulesOut,
 } from "../src/domain/classify.ts";
 import { batterySample, garminSample, sonySample } from "./fixtures/catalog/samples.ts";
 
@@ -309,6 +310,22 @@ describe("a product whose edition the title leaves out", () => {
     expect(classify({ title, description: null, mpn: null, condition: null }, acme).modelId).toBe(
       3,
     );
+  });
+});
+
+describe("titleRulesOut: what a want asks of a title whose product isn't known", () => {
+  const rulesOut = (title: string, code: string) =>
+    titleRulesOut({ title, mpn: null }, idOf(code), index);
+  test("another capacity or a sibling's part number rules a product out", () => {
+    expect(rulesOut("Milwaukee M18 5.0 battery", HO)).toBe(true);
+    expect(rulesOut("Milwaukee M18 battery 48-11-1860", HO)).toBe(true);
+  });
+  test("a title that says nothing against it doesn't", () => {
+    expect(rulesOut("Milwaukee M18 battery", HO)).toBe(false);
+    expect(rulesOut("Milwaukee M18 6.0 battery", HO)).toBe(false);
+  });
+  test("an unknown product id rules nothing out", () => {
+    expect(titleRulesOut({ title: "anything 5.0", mpn: null }, 424242, index)).toBe(false);
   });
 });
 

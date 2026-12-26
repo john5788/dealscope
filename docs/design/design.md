@@ -53,12 +53,12 @@ It's a **self-hosted, open-source** tool for **one person or a small invite-only
   - supply, demand and timing
   - product knowledge: identification tips, known issues, value factors, scam patterns
   - personal seller notes
-- **Estimated sale price** (§8): calibrated from eBay asking prices until enough real sales exist. Plus **suggested offers**, a **"Bought it" action** with the price paid, and manual sold entries.
-- **Comparables** (§8): local sales (listings confirmed gone, plus "Bought it"), reported sales, the estimated sale price, live eBay asking prices, and retail and trade-in bounds. eBay sold data (Marketplace Insights) sits behind a capability check, but is treated as unavailable.
+- **Estimated sale price** (§8): calibrated from eBay asking prices until enough real sales exist. Plus **suggested offers**, a **"Bought it" mark**, and manual sold entries.
+- **Comparables** (§8): local sales (listings confirmed gone), reported sales, the estimated sale price, live eBay asking prices, and retail and trade-in bounds. eBay sold data (Marketplace Insights) sits behind a capability check, but is treated as unavailable.
 - Searches and wants refresh on a schedule or on demand.
 - **Per-user source settings** (§6.3): a home city and radius in miles, typed as a city name, never coordinates; each source on or off; per-source location, radius and options (Craigslist regions, Facebook local-only, eBay buying options and so on), with per-search and per-want overrides.
 - Search operators: `-word`, `+word`, `"phrase"`.
-- Listing history: price observations, seen or not seen per run, and availability checks.
+- Listing history: its price history, which searches saw it and when, and availability checks.
 - **Listing details** on demand: description, all photos, seller info, posted date.
 - **Your marks:**
   - per-search hide
@@ -280,7 +280,7 @@ dealscope/                  the home folder
   - user settings: home location and radius, per-source settings, default schedule
 - **What's shared (facts about the world):**
   - listings and their details
-  - observations and availability checks
+  - price history and availability checks
   - the mined product catalog, classifications and claims, condition signals
   - comparables, source health, the image cache
 - **Classification claims are shared**, and record who made them. If one friend's Claude shows a listing is 47mm, everyone's want matching benefits. Your own claim always wins in your view, and conflicting claims mark the attribute disputed (§7.4). Factual feedback appears to friends as capped warnings; personal reasons stay private (§7.5).
@@ -368,8 +368,14 @@ listings(id INTEGER PK, source TEXT, source_listing_id TEXT, url TEXT,
          title TEXT, image_url TEXT, location TEXT, condition TEXT,
          seller TEXT NULL,                            -- never stored for eBay (§7.7)
          mpn TEXT NULL, category TEXT NULL,           -- from eBay item data where available
+         price REAL NULL, shipping REAL NULL,         -- at the latest sighting: a copy of its newest price row
+         last_run_id INT NULL,                        -- the newest run that saw it, any search (no FK: §5.2 "gone")
          first_seen_at, last_seen_at, raw_json TEXT,
          UNIQUE(source, source_listing_id))
+
+-- Fact: a listing's price history, from whichever search saw it. A row when it's first seen and
+-- each time its price or shipping changes; goes only with the listing (§5.1)
+listing_prices(id PK, listing_id FK, run_id INT, price REAL NULL, shipping REAL NULL, seen_at)
 
 -- Fetched on demand (agent or drawer); refreshed when stale
 listing_details(listing_id PK FK, description TEXT, photos_json TEXT, seller_json TEXT NULL,  -- seller_json never for eBay
@@ -381,9 +387,11 @@ wants(id INTEGER PK, user_id FK, name TEXT,
       text_filter TEXT NULL,                           -- e.g. +"pro 2" for a product the catalog doesn't know yet
       target_price REAL NULL, max_price REAL NULL, condition TEXT NULL,
       params_json TEXT,                                -- source-settings overrides for its generated searches (§6.3)
-      status TEXT,                                    -- active | paused | found
+      status TEXT,                                    -- active | paused | found | archived
       schedule_minutes INT NULL, created_by TEXT,     -- user | agent
-      created_at, updated_at)
+      created_at, updated_at,
+      last_used_at,                                   -- you or your assistant used it (§5.3); scheduled runs don't count
+      archived_at NULL, snapshot_json NULL)           -- archived after 90 days unused, with what it had found
 want_products(want_id FK, model_id FK, PRIMARY KEY(want_id, model_id))  -- any of them will do; none and no
                                                        -- line = a temporary want on its text filter
 
@@ -393,7 +401,8 @@ searches(id INTEGER PK, user_id FK, kind TEXT,                   -- saved | scra
          name TEXT, query TEXT, params_json TEXT,     -- price range, source-settings overrides (§6.3)
          schedule_minutes INT NULL,                   -- NULL = manual only (wants schedule their own searches)
          expires_at NULL,                             -- scratch searches expire unless promoted
-         created_by TEXT, created_at, archived_at NULL)
+         created_by TEXT, created_at, archived_at NULL,
+         last_used_at)                                -- you or your assistant used it (§5.3)
 
 -- One execution of a search
 runs(id INTEGER PK, search_id FK, seq INT,          -- seq = 1,2,3… per search (a counter, not time)
@@ -401,14 +410,17 @@ runs(id INTEGER PK, search_id FK, seq INT,          -- seq = 1,2,3… per search
      started_at, finished_at, status TEXT,           -- running | ok | partial | failed
      source_results_json TEXT)                       -- per source: count, pages, error, effective settings used
 
--- Fact: listing L appeared in run R at price P
-observations(run_id FK, listing_id FK, price REAL NULL, shipping REAL NULL,
-             position INT, PRIMARY KEY(run_id, listing_id))
+-- A search's link to a listing it found: links only, no prices. Lapses after 30 days unseen (§5.3)
+search_listings(search_id FK, listing_id FK,
+                first_seq INT, last_seq INT,         -- the search's runs that first and last saw it
+                last_run_id INT,
+                distance_miles REAL NULL,            -- from the search's location to a local listing's place (§6.3)
+                first_seen_at, last_seen_at, PRIMARY KEY(search_id, listing_id))
 
 -- Fact: availability check result
 availability_checks(id PK, listing_id FK, checked_at, result TEXT,   -- live | gone | unknown
                     method TEXT, detail TEXT,
-                    after_run_id NULL)                -- newest run id when checked: orders checks against observations (§5.2)
+                    after_run_id NULL)                -- newest run id when checked: orders checks against sightings (§5.2)
 
 -- Product catalog (shared, mined; §7.2)
 catalog_models(id PK, canonical_key TEXT UNIQUE,      -- one specific product: code:48111865 | epid:… | name:brand|words
@@ -447,8 +459,6 @@ market_observations(id PK, reported_by FK, kind TEXT,  -- sold | offer_accepted 
 model_notes(id PK, reported_by FK, model_id FK, scope TEXT, kind TEXT,  -- identify | issue | value_factor | scam_pattern
             body TEXT, structured_json TEXT NULL,      -- e.g. {"question":"Any bubbling under the screen?"}
             source_label TEXT, evidence TEXT, confidence REAL, visibility TEXT, created_at, retired_at NULL)
-purchases(id PK, user_id FK, listing_id NULL FK, model_id NULL FK,  -- "Bought it"
-          price REAL, condition TEXT, bought_at, share BOOLEAN)
 
 -- Comparable cache (eBay asking: max 6 h, never history) and the calibration factor
 comps_cache(model_id FK, condition TEXT, source TEXT,
@@ -495,14 +505,14 @@ changes(id INTEGER PK AUTOINCREMENT,      -- id doubles as the "since" cursor
 ```
 
 ### 5.1 Notes on the model
-- Price history is just the observations ordered by run, with no separate history table. Across searches, observations are ordered by run id (runs get increasing ids), never by time. A price "change" is when one observation's price differs from the previous one for that listing, across all searches.
+- **The listing owns its prices.** Each sighting by a run updates the listing's current price, shipping and `last_run_id`, and adds a `listing_prices` row only when the listing is new or its price or shipping changed. A search holds nothing but links (`search_listings`), so deleting a search, or a scratch search expiring, never takes a price another search shows. Price rows are ordered by id and carry the run that saw them; run ids only ever increase, never time.
 - Store marks per user and per listing, except hiding, which is per search.
-- Observations are shared facts. A listing's **current price** uses the newest observation from anyone's search, so friends keep each other's prices fresh. "New in a search" still only looks at that search's own runs.
+- Prices are shared facts. A listing's **current price** is the newest from anyone's search, so friends keep each other's prices fresh. "New in a search" still only looks at that search's own runs (its link's `first_seq`).
 - Repositories take the user explicitly. No query on a personal table may run without a `user_id` filter; a repository-layer guard enforces it.
 - A want owns its generated searches (`kind = want`). Its matches come from **the whole shared listing pool**: every listing that is, or could be, one of its products (or for a line want, is in its line), whoever's search found it. "New for you" is tracked per user.
 - Factual feedback reasons also write `claims` or `condition_signals` rows, so there's one source of truth for each kind of fact.
-- When a search is deleted, delete its runs, observations, hides and changes. Then remove listings that are no longer observed anywhere and carry no marks, notes, feedback, claims, comparisons or want matches for any user.
-- **Who hears about a change.** "New" is per search: it goes to the search's owner only. Price changes, gone and back are facts about the listing, so they go to **everyone following it**: users with an unarchived search that has observed it (the row names their search that saw it most recently), and users with a mark on it other than "passed". A user who wasn't following a listing before this run gets only its "new" row, not a price change they never saw the other side of. Target met goes to each user whose target the price just crossed, once per crossing.
+- When a search is deleted, delete its runs, links, hides and changes. Its listings keep their prices; the daily cleanup (§5.3) removes the ones nothing needs.
+- **Who hears about a change.** "New" is per search: it goes to the search's owner only. Price changes, gone and back are facts about the listing, so they go to **everyone following it**: users with an unarchived search linked to it (the row names their search that saw it most recently), and users with a mark on it other than "passed". A user who wasn't following a listing before this run gets only its "new" row, not a price change they never saw the other side of. Target met goes to each user whose target the price just crossed, once per crossing.
 - `activity` stores enough of the before state to undo each write. Undo writes a new activity row; it never deletes history.
   - One row per write, naming its target (`mark:12`, `search:3`, `feedback:12:agent` …).
   - Undo is refused while a later write to the same target still stands: undo that one first, so nothing newer is silently lost.
@@ -516,15 +526,15 @@ Each state should be one SQL query, view or pure function, with tests.
 | State | Definition |
 |---|---|
 | **latest run** of a search | the run with the highest `seq` and status `ok` or `partial` |
-| **new** in a search | the listing's first observation in this search is in the latest run |
-| **seen** | the listing has an observation in the latest run |
-| **missing** | observed in an earlier run of this search, not in the latest one, its source completed in the latest run, and not confirmed gone |
-| **unchecked** | observed earlier, not in the latest run, because its source didn't complete there (an error, a block, turned off or not set up). Absence proves nothing, so it isn't missing. |
-| **still up** | missing, and the newest conclusive check is `live` and was made after its last observation in this search: the page is still there, it just wasn't in the latest results |
-| **gone** | the newest conclusive check (`live` or `gone`) is `gone`, and no observation came after that check. "After" means from a run with a higher id than the check's `after_run_id`. An `unknown` result changes nothing either way. |
-| **current price** | the price in the listing's newest observation, across all searches |
-| **dropped this run** | its price in the latest run is below its price in the previous observation |
-| **price drop overall** | the current price is below the first price observed |
+| **new** in a search | its link's first sighting (`first_seq`) is the latest run |
+| **seen** | its link's last sighting (`last_seq`) is the latest run |
+| **missing** | seen in an earlier run of this search, not in the latest one, its source completed in the latest run, and not confirmed gone |
+| **unchecked** | seen earlier, not in the latest run, because its source didn't complete there (an error, a block, turned off or not set up). Absence proves nothing, so it isn't missing. |
+| **still up** | missing, and the newest conclusive check is `live` and was made after this search last saw it: the page is still there, it just wasn't in the latest results |
+| **gone** | the newest conclusive check (`live` or `gone`) is `gone`, and no run has seen the listing since: its `last_run_id` is at most the check's `after_run_id` (the newest run id ever handed out when it was checked, from SQLite's counter, so deleting runs never moves it back). An `unknown` result changes nothing either way. |
+| **current price** | the listing's price at its newest sighting, across all searches |
+| **dropped this run** | the latest run recorded a price below the one before it |
+| **price drop overall** | the current price is below the first price in its history |
 | **target met** | a `target_price` (on the listing, or on a want it matches) is set, and the current price is at or below it |
 | **your value** of an attribute | your own claim if you made one, else the shared value |
 | **shared value** of an attribute | people's claims, else evidence-backed agent claims, else the rules. If claims at the top level disagree: **disputed**, treated as unknown. |
@@ -540,6 +550,16 @@ Pitfalls to avoid:
 - A `live` check result on a missing listing should keep it out of the gone state. It stays missing, with "still up" shown in the UI.
 - **A failed check is `unknown`, never `gone`.** A check that throws or times out is recorded as `unknown`.
 - **A source that failed in a run says nothing about its listings.** The run records which sources completed every page (`complete` in `source_results_json`), and only those sources' absent listings count as missing.
+
+### 5.3 Keeping the database small
+
+Listings come and go by the thousand, so nothing is kept for ever just in case. Once a day, with the scheduler's maintenance (whether or not scheduled runs are on), in this order:
+
+1. **Unused searches and wants are archived.** A saved search or a want nobody used for 90 days. *Used* means you or your assistant: opening its results or matches (`get_results`, `get_want_matches`), editing it, hiding or marking listings in it, running it yourself (including `find_deals`' refresh), and your assistant reading its changes (`whats_changed`) or deals (`find_deals` reads every active want and saved search). Scheduled runs never count. An archived search stops running and its links go. An archived want saves a snapshot (matches and likely matches still up, the best and middle price of its matches) and its searches are deleted; it stops counting as active, so its listings lapse like any others. Both stay listed under Archived. Restoring a search runs it; restoring a want regenerates its queries from today's catalog and rules (merged products followed, deleted ones dropped and reported) and runs them. Anything queued or running is left for the next day.
+2. **Links lapse.** A search's link not seen for 30 days goes, and so do runs older than that (each search keeps its newest finished run, which its states are judged against). Thirty days keeps recent history for price analysis and for the offer gap (§8.3), which reads gone local listings' price drops.
+3. **Listings nothing needs are deleted,** with their price history, details, classification, claims, marks, notes and feedback: no search links to it, and it wasn't seen in the last 30 days while an active want had matched it, someone saved it, or it was in a comparison. Market notes about it stay without it (`listing_id` becomes NULL).
+
+Scratch searches keep their own 7-day expiry. Installs are disposable between major versions, so there are no migrations to keep.
 
 ## 6. Sources
 
@@ -600,9 +620,11 @@ Hard-won details about each marketplace. They explain code that might otherwise 
 
 **Location.** Users type a US city or ZIP (with autocomplete), never coordinates.
 - Dealscope resolves it **offline** from a US places list built from the US Census Bureau Gazetteer files (public domain): place names with state and coordinates, plus ZIP areas (ZCTAs) with coordinates. A city gets the ZIP area nearest its centre. The list is embedded in the executable; no outside geocoding service is called.
+- **ZIP mailing names** (GeoNames US postal codes, CC BY 4.0, credited in the notices) place listings in neighbourhoods inside a bigger city, which the Census doesn't list: "Tujunga, CA" and "Northridge, CA" are in Los Angeles. Only names that aren't a Census place in their state are kept, each at its Census ZIP area's centre with its land area; a PO-box ZIP's GeoNames position is used only when no ZIP area has the name. They're for placing listings only: your home is chosen from Census places. Built by `scripts/build-places.ts` into the embedded data.
 - The resolved place is stored: label, city, state, ZIP, latitude, longitude.
 - **Radius is in miles everywhere.** Each source converts to its site's unit (Facebook takes km). If a site only accepts fixed radius steps, that source's radius setting offers those steps instead of a free number.
-- **Local sites' results stay within the radius.** Facebook pads results with listings farther away. For local sites (Facebook, Craigslist, OfferUp), a listing whose "City, ST" (or "City, State") is beyond the radius is dropped, and counted in the run's `outsideRadius`. A place counts as beyond when even its nearest edge is: its distance from the search's centre, less the radius of a circle of its land area (from the embedded places list), is more than the radius. A place the list can't find ("Irvine area") is kept.
+- **Local sites' results stay within the radius.** Facebook pads results with listings farther away. For local sites (Facebook, Craigslist, OfferUp), a listing whose "City, ST" (or "City, State") is beyond the radius is dropped, and counted in the run's `outsideRadius`. A place counts as beyond when even its nearest edge is: its distance from the search's centre, less the radius of a circle of its land area (from the embedded places list), is more than the radius. A place the list can't find ("Irvine area", "Silver Lake, CA") is kept, never dropped. Each run also drops the search's earlier links to that site's listings whose place is now beyond the radius, so a narrower radius takes effect at once.
+- **Distance.** A local listing shows how far its place is: the distance its search's link recorded (to the nearest place of that name), else from your home. A place the list can't find shows "distance unknown" (`distanceUnknown`), so you and your assistant can judge it. Shipped sites show none.
 - Sources are US-only for now, so there's no unit preference.
 
 **Settings in three layers**, merged by one pure function in `domain/`:
@@ -708,13 +730,13 @@ Nothing about prices is stored, and price no longer shapes the catalog: body vs 
 **Owner tools,** for the rare ambiguous case:
 - **New products list:** recent provisional products, with example listings and Reject, Merge or Delete buttons.
 - **Rejected list** on the Catalog page with **Restore**. A lookup that finds a rejected product doesn't learn it again; it reports it (`rejected` in `request_catalog_lookup`'s result), and the listing button's dialog says so, offering the owner to restore it.
-- **Merge** B into A, in one transaction: B gets `merged_into = A`; its names, part numbers and barcodes move to A; wants, classifications, market knowledge and purchases are re-pointed; it's logged and can be undone. Old references to B keep resolving.
+- **Merge** B into A, in one transaction: B gets `merged_into = A`; its names, part numbers and barcodes move to A; wants, classifications and market knowledge are re-pointed; it's logged and can be undone. Old references to B keep resolving.
 - **Split** by part number: some of a product's part numbers or barcodes move to a new product in the same line (a body and a kit eBay had joined); listings are reclassified. A merge reverses it.
 - **Rename**, and **move to another line** (or out of any): undoable. Wants for a whole line follow the line.
 - **Delete** forgets a product for good, unlike Reject: nothing remembers it, so a later lookup may learn it again.
   - **What goes with it:** its names, part numbers, barcodes and cached prices, and products merged into it.
   - **Claims:** claims that listings are it are withdrawn.
-  - **Kept:** reported sales and purchases, no longer tied to a product.
+  - **Kept:** reported sales, no longer tied to a product.
   - **Listings** filed under it are re-checked.
   - **Refused** while wants or price notes use it: those are people's own and would break.
   - **No undo,** so it asks for confirmation first.
@@ -754,7 +776,7 @@ Every listing, whichever search found it, is classified **once, for everyone**:
 
 **Match levels**, recalculated after each run and whenever claims or the catalog change:
 - **match:** the listing is one of the want's products, or for a line want any product in the line (or "one of" products all in the line); not an accessory, nothing in doubt
-- **likely:** one of the listing's candidates is wanted; the product isn't known, but the title names one of the want's lines (its line, or its products' lines); it's provisional; it's for parts; or which product it is is **disputed**. The agent can resolve these from details and photos.
+- **likely:** one of the listing's candidates is wanted; the product isn't known, but the title names one of the want's lines (its line, or its products' lines), unless it rules out every product the want names in that line (another size, capacity, generation, edition or part number, judged as classification does: "M12 4.0" isn't the wanted M12 3.0; a whole-line want still takes it); it's provisional; it's for parts; or which product it is is **disputed**. The agent can resolve these from details and photos.
 - **mismatch:** another product, candidates none of which is wanted, an accessory, or said to be the wrong product. Also a listing whose product isn't known and whose title names another line or none the catalog knows: marketplace searches return stray results (a "fenix 8" search on eBay brings drones and a "Rey Fenix" wrestling figure), and those aren't worth a look. Kept for transparency, never shown as a match.
 
 A want's pool is its own searches' listings, listings sorted into its products or claimed as them, listings that could be one of them, and for a line want, listings in the line whose product isn't known yet. A new match or likely writes a `want_match` row to that user's change log, once per want and listing. Match levels themselves are derived, never stored: that row is the record that the user has been told. Mismatches are listed only when the want's own searches found them. Gone listings leave the want's matches, counts and the agent's context; `get_results` shows them with `includeGone`.
@@ -916,14 +938,14 @@ Comparables are computed **per product**, and split by condition (used vs new). 
 
 | Source | What it is | Availability |
 |---|---|---|
-| `local_sold` | Last price of local listings **confirmed gone**, weighted up when price drops came first or someone gave "already sold" feedback; plus **"Bought it"** entries with the price actually paid. eBay listings never count: they aren't kept as price history (§7.7), and an ended eBay listing is as often unsold as sold. Bought it on eBay still counts | Dealscope's own data; kept permanently; sparse at first |
+| `local_sold` | Last price of local listings **confirmed gone**, weighted up when price drops came first or someone gave "already sold" feedback. eBay listings never count: they aren't kept as price history (§7.7), and an ended eBay listing is as often unsold as sold. To keep a price you paid, record it as a market observation | Dealscope's own data; kept while the listing is (§5.3); sparse at first |
 | `reported_sold` | `sold` and `offer_accepted` observations people reported (§7.9) | As people add them; ages out |
 | `estimated` | **Estimated sale price**, calibrated from asking prices (§8.2) | From day one, for any product with eBay listings |
 | `ebay_asking` | Live active eBay listings through the Browse API | Production keys; **cached at most 6 hours**; never stored as history (§7.7). Fetched again when expired: when listings priced by them are shown (results, a want's matches, a listing, the context, `find_deals`), after a want's scheduled runs, and by `get_comparables` |
 | `bounds` | `retail` (ceiling), `trade_in` (floor), reported low and high bounds | As reported |
 | `ebay_sold` | Marketplace Insights | **Treated as unavailable.** It's limited release and partner-only, and as a Restricted API it couldn't be passed to Claude anyway. The slot stays behind a capability check. |
 
-Ranking uses the strongest source with enough data for that product (5 points by default) and says which one it used. At each level (the product, then its line), local sales, reported sales and the estimate are tried in that order. A local sale counts 1.5 when its price dropped first or someone said it sold, and a "Bought it" price counts 2. Private purchases and observations count only for whoever recorded them.
+Ranking uses the strongest source with enough data for that product (5 points by default) and says which one it used. At each level (the product, then its line), local sales, reported sales and the estimate are tried in that order. A local sale counts 1.5 when its price dropped first or someone said it sold. Private observations count only for whoever recorded them.
 
 **Each product is priced on its own:** the Fenix 8 51mm AMOLED has its own comparables, and the 47mm its own. Dealscope doesn't store or apply "price effects" between products.
 
@@ -937,7 +959,7 @@ Real sales are too sparse at first, but asking prices are plentiful. The estimat
 1. **Uses the lower part of the asking range,** roughly the 25th–40th percentile of current eBay asking prices after clean-up (that product exactly, never a sibling or a "one of these" listing; no accessories, no "for parts"). Well-priced items sell, so active listings lean toward the overpriced ones. The estimate is the 32nd percentile, with a range from the 25th percentile to the median. Every listing counts, including a bulk seller's many identical ones: those are real prices you can buy at today (the owner's call, December 2026). A price under 30% of the median is left out, as a score treats a price far under a search's others: a placeholder ($9.99), an accessory that read as the product, or a broken unit.
 2. **Weights fresh listings more heavily,** using each listing's creation date: full weight up to 30 days, then half weight every further 30 days. Listings up for months are likely overpriced.
 3. **Applies one calibration factor for the whole instance,** learned from every product with real sales (`local_sold` and `reported_sold`) compared against live asking prices for the same product, for example "used sales land at about 87% of the asking median". A few dozen points across all categories is enough. It's split by category once a category has 20 sales (the eBay category most of the product's asking listings are in). Reported eBay sales from screenshots are especially useful for calibration.
-   - It's re-learned whenever a sale, an accepted offer or a purchase is recorded, from the products that have both shared sales and fresh asking prices: the sales-weighted median of sold ÷ asking. With no such product at the moment, the old factor stands; with no shared sales left at all, it's back to 1 from no sales. It's also re-learned at startup, so a release that changes what counts as a sale takes effect at once. Private data never calibrates the instance.
+   - It's re-learned whenever a sale or an accepted offer is recorded, from the products that have both shared sales and fresh asking prices: the sales-weighted median of sold ÷ asking. With no such product at the moment, the old factor stands; with no shared sales left at all, it's back to 1 from no sales. It's also re-learned at startup, so a release that changes what counts as a sale takes effect at once. Private data never calibrates the instance.
    - **Before 5 sales,** the factor is 1 and the estimate says "uncalibrated" with how many there are, at low confidence. No discount is invented, and one sale (or a gone listing that ended unsold) doesn't move every estimate on the instance.
 4. **Respects bounds:** never above the retail ceiling, and widened to include reported lows.
 5. **Shows a range with a confidence level,** for example "est. sale price ~$520 (range $490–560; 18 eBay asking prices, calibration from 34 sales)". Never a single unqualified number.
@@ -1008,12 +1030,12 @@ About 60 operations as 60 tools would be unwieldy for an agent: long tool lists 
 
 | Tool | Actions |
 |---|---|
-| `searches` | list, create, update, delete, run, run_all, list_runs |
-| `wants` | list, create, update, delete, run, matches, from_listing, from_search |
+| `searches` | list, create, update, delete, restore, run, run_all, list_runs |
+| `wants` | list, create, update, delete, run, restore, matches, from_listing, from_search |
 | `listings` | details, mark, hide, unhide, add_note, delete_note, clear_feedback |
 | `claims` | add, withdraw, resolve (owner) |
 | `catalog` | search, get_product, lookup, find, add_product, list_new |
-| `market` | add_observations, list, update, delete, add_note, list_notes, update_note, retire_note, record_purchase, list_purchases |
+| `market` | add_observations, list, update, delete, add_note, list_notes, update_note, retire_note |
 | `comparables` | get (for a listing, a want for one product, or a product) |
 | `comparisons` | list, create, update, delete |
 | `preferences` | get, update, suggest, list_suggestions, resolve_suggestion |
@@ -1041,12 +1063,12 @@ Clients like Claude Code increasingly load tool definitions on demand, which mak
 | Area | Operations |
 |---|---|
 | Context | `get_context`: preferences, wants with best matches, saved and passed listings with notes, targets, recent searches with counts, source health, pending suggestions |
-| Searches | `list_searches`, `create_search` (saved or scratch), `update_search` (rename, query, params, schedule, archive, promote scratch), `delete_search`, `run_search`, `run_all`, `list_runs` |
+| Searches | `list_searches`, `create_search` (saved or scratch), `update_search` (rename, query, params, schedule, archive, promote scratch), `delete_search`, `restore_search` (an archived search: runs again, and now), `run_search`, `run_all`, `list_runs` |
 | Results | `get_results` (a search, a want, or neither: the listings you marked, for the Saved view), with filters (`new_only`, `dropped_only`, `hide_passed`, `hide_too_much`, `saved_only`, `include_hidden`, `include_gone`; hidden and gone listings are left out unless asked for), sort (score, price ↑↓, biggest drop), `group_by_product`, `limit`, `cursor`, `fields` |
-| Wants | `list_wants` (each with its match counts by level), `create_want` (`productIds`, any of which will do, or `lineId` for a whole line, or `spec` in plain words, or a temporary want with a text filter), `update_want` (products, line, target, status, generated queries, schedule), `delete_want`, `run_want`, `get_want_matches` (by level), `want_from_listing` (its product, some of its candidates, or `wholeLine`), `want_from_search` (a scratch search's words become a want; §7.1) |
+| Wants | `list_wants` (each with its match counts by level; archived ones only when asked, with their snapshot), `create_want` (`productIds`, any of which will do, or `lineId` for a whole line, or `spec` in plain words, or a temporary want with a text filter), `update_want` (products, line, target, status, generated queries, schedule), `delete_want`, `run_want`, `restore_want` (an archived want: queries regenerated, then run), `get_want_matches` (by level), `want_from_listing` (its product, some of its candidates, or `wholeLine`), `want_from_search` (a scratch search's words become a want; §7.1) |
 | Listings | `get_listing` (history, checks, notes, marks, classification with claims and disputes, condition signals, feedback including friend warnings, want matches, comparable range), `get_listing_details` (fetches if stale), `mark_listing`, `hide_listing` / `unhide_listing`, `mark_wrong_product` / `unmark_wrong_product` (per search, §7.5), `add_note`, `delete_note` |
 | Feedback and claims | `give_feedback` (👍/👎 plus reasons), `clear_feedback`, `add_claim` (which product a listing is, with evidence), `add_claims` (the same claim about up to 200 listings with one piece of evidence, one undoable action: bulk pruning with model `none`), `withdraw_claim`, `resolve_attribute` (owner) |
-| Market knowledge | `add_market_observations` (one or many), `list_market_observations`, `update_market_observation`, `delete_market_observation`, `add_model_note`, `list_model_notes`, `update_model_note`, `retire_model_note`, `record_purchase` ("Bought it"), `list_purchases` |
+| Market knowledge | `add_market_observations` (one or many), `list_market_observations`, `update_market_observation`, `delete_market_observation`, `add_model_note`, `list_model_notes`, `update_model_note`, `retire_model_note` |
 | Catalog and comps | `search_catalog` (products with their line, by name, line, seller name or part number; every word somewhere, in any order), `get_product` (line, part numbers, barcodes, seller names, status, listings), `request_catalog_lookup` (mine a phrase now), `find_product` (exact, by part number or by the name it was added under), `add_product` (by hand, when a lookup learned nothing: brand, name, line, part number), `list_new_models`, `reject_model` (owner), `list_rejected_models` / `restore_model` (owner: rejected products stay listed on the Catalog page, with Restore), `delete_model` (owner: forget a product for good; refused while wants or price notes use it), `recheck_listings` (owner: re-check every listing against the catalog now), `merge_models` (owner), `split_model` (owner, by part number), `rename_product` (owner; listings are sorted again, since a name is how titles match a product; the same name changes and logs nothing), `move_product_line` (owner), `catalog_report` (owner), `get_comparables` (for a listing, a want for one product, or a product: sources, estimated sale price, bounds, suggested offer; with no range, a note saying what there is and what it takes) |
 | Agent | `find_deals` (MCP), `get_listing_photos` (MCP, through `get_listing` with `includePhotos`; returns image content). Claude's judgments use `give_feedback` and `add_claim`. |
 | Comparisons | `list_comparisons`, `create_comparison`, `update_comparison` (add or remove items, notes, rename), `delete_comparison` |
@@ -1166,11 +1188,11 @@ Every adjustment adds a human-readable reason, such as "↓ $50 (14%) since firs
   2. Parse the query. Send only the positive terms to sources.
   3. Fetch from each enabled source, with paging, in isolation from the others.
   4. Normalize and dedupe within the run, by (source, listing id) only. Filter titles with the operators, and prices with the search's range (also sent to sources that take it; a listing with no price is kept). Count what each filter dropped.
-  5. Upsert listings and insert observations.
+  5. Upsert listings. Record each sighting: the listing's current price, shipping and newest run, a price-history row when it's new or its price or shipping changed (§5.1), and the search's link to it, with the distance to a local listing's place. A local site's run also drops the search's earlier links whose place is now beyond its radius.
   6. Classify the run's listings against the catalog and extract condition signals; suggest a catalog lookup for the query's words when at least 10 listings came back and half are unrecognised (no product, and not "one of" several; §7.2). Want matches are recalculated for every active want that could include those listings, and new ones are written last in step 8.
   7. **Availability pass:** take up to 10 of this search's *missing* listings, oldest-seen first (skipping hidden and already-gone ones), and check them with sources that can, are on and are set up. Listings confirmed gone feed `local_sold` comparables and the calibration factor (which is re-learned). It runs right after the run's transaction, because checks go to the network, so its `gone` rows follow the run's other changes. "Already sold" feedback checks that listing at once.
   8. Write `changes` rows: new, price drop or rise, target met, want match, gone, back.
-  9. Finish the run with its status and per-source results. Steps 5, 6, 8 and 9 are one transaction, so a run's observations appear only with its final status.
+  9. Finish the run with its status and per-source results. Steps 5, 6, 8 and 9 are one transaction, so a run's sightings appear only with its final status.
 - **Run status:** `failed` if no source returned a page (the run then writes nothing, and the previous good run stays the latest); `partial` if any source hit an error or a block; otherwise `ok`. A source that is turned off or not set up (no location, no regions, no eBay keys), or that a scheduled run skipped because it's failing (§6.1), is reported in the run's results but doesn't make the run partial, and doesn't touch source health.
 - Runs left `running` when the process stops are marked `failed` at the next startup.
 - Manual runs (UI, agent) go through the same queue and return when the run finishes, or return the run id if they're async.
@@ -1218,7 +1240,7 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
 - [x] Preferences page: textarea, Ctrl/Cmd+S to save, "last updated by agent/you", and unsaved edits survive the reload on window focus.
 
 ### More features
-- [x] **Wants** group in the sidebar, above searches. Each shows its match count, and "created by your assistant" where it applies.
+- [x] **Wants** group in the sidebar, above searches. Each shows its match count, and "created by your assistant" where it applies. Archived wants and saved searches sit in a collapsed **Archived** group; an archived want's page shows its snapshot with **Restore** and Delete, an archived search's page has **Restore** (§5.3).
 - [x] **Want view:**
   - spec chips you can edit
   - target price
@@ -1247,7 +1269,8 @@ Routes are hash-based (`#/search/3`, `#/want/2`, `#/saved`, `#/compare/1`, `#/pr
 - [x] **Feedback buttons** on every row (👍/👎); 👎 opens the reason tags, and "too expensive" asks for a target price.
 - [x] **eBay results mixed in** with the other sources (the owner's §8.1(b) decision, §7.7), labelled eBay, with Auction (bids, time left), Buy It Now and Best Offer badges in the row and in the details panel.
 - [x] **Drawer pricing panel:** comparable range with its source labels, the estimated sale price with range and confidence, the suggested offer, retail ceiling and trade-in floor, timing advice, and questions to ask the seller.
-- [x] **"Bought it"** action with the price paid, sharing optional.
+- [x] **"Bought it"** marks the listing bought, like Save or Pass.
+- [x] **Distance** under a local listing's place in results and the drawer ("12 mi", or "distance unknown").
 - [x] **"Add market info"** forms on want and product pages, for each observation kind and note kind (about this product, or every product in its line); the product page lists notes and recent observations with who reported them.
 - [x] **Seller notes** in the drawer: personal, with a "private" label.
 - [x] **Catalog page:** products grouped by line, each with its listing count; find one by name or part number; "look it up on eBay" (mines now). A **product page** with its line, part numbers, barcodes, the names sellers use, its newest listings and its market info. Owner extras: the new-products list with Reject, Merge and Delete; Rename, Move to another line, Split by part number; the rejected list with Restore; the catalog check report.

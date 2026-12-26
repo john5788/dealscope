@@ -16,11 +16,10 @@ import {
   setCalibrationRow,
 } from "../db/repo/comps.ts";
 import { soldReported } from "../db/repo/feedback.ts";
-import { getListings, listingChecks, listingObservations } from "../db/repo/listings.ts";
-import { comparablePurchases, visibleModelNotes, visibleObservations } from "../db/repo/market.ts";
+import { currentPrice, getListings, listingGone, listingPrices } from "../db/repo/listings.ts";
+import { visibleModelNotes, visibleObservations } from "../db/repo/market.ts";
 import { type CatalogModel, classify, indexCatalog } from "../domain/classify.ts";
 import { extractConditionSignals } from "../domain/conditions.ts";
-import { isGone } from "../domain/derive.ts";
 import {
   askingSummary,
   CATEGORY_SPLIT_AT,
@@ -76,14 +75,6 @@ function liveModel(db: Database, modelId: number): CatalogModel | null {
   return loadCatalog(db).models.find((m) => m.id === live) ?? null;
 }
 
-function lastRunFinished(db: Database, runId: number): string | null {
-  return (
-    db
-      .query<{ at: string | null }, [number]>("SELECT finished_at AS at FROM runs WHERE id = ?")
-      .get(runId)?.at ?? null
-  );
-}
-
 /** The live products in a product's line, itself included. */
 function lineProducts(db: Database, model: CatalogModel): CatalogModel[] {
   if (!model.line) return [model];
@@ -93,14 +84,13 @@ function lineProducts(db: Database, model: CatalogModel): CatalogModel[] {
 
 /**
  * Local sales: listings confirmed gone (their last price), weighted up when the price dropped
- * first or someone said it sold; plus "Bought it" prices (design §8.1). Accessories, damaged,
+ * first or someone said it sold (design §8.1). Accessories, damaged,
  * for-parts, scam-flagged and disputed listings are left out, and so are listings that could be
  * one of several products (design §8.4). eBay listings never count: an ended eBay listing isn't
  * kept as price history (design §7.7), and "ended" there is as often unsold as sold.
  */
 function localSold(
   db: Database,
-  userId: number,
   model: CatalogModel,
   cond: CompCondition,
   now: string,
@@ -122,25 +112,16 @@ function localSold(
       continue;
     if (facts.signals.some((s) => EXCLUDED_SIGNALS.has(s)) || conditionGroup(l.condition) !== cond)
       continue;
-    const obs = listingObservations(db, id);
-    const last = obs.at(-1);
-    if (!last || last.price === null || !isGone(listingChecks(db, id), obs)) continue;
-    const first = obs.find((o) => o.price !== null)?.price ?? last.price;
-    const at = lastRunFinished(db, last.runId) ?? l.last_seen_at;
+    const history = listingPrices(db, id);
+    const last = history.at(-1);
+    if (!last || last.price === null || !listingGone(db, id)) continue;
+    const first = history.find((o) => o.price !== null)?.price ?? last.price;
+    // Sold around when it was last seen.
     out.push({
       source: "local_sold",
       price: last.price,
       weight: last.price < first || soldSaid.has(id) ? 1.5 : 1,
-      ageDays: days(at, now),
-    });
-  }
-  for (const p of comparablePurchases(db, userId, [model.id])) {
-    if (conditionGroup(p.condition) !== cond) continue;
-    out.push({
-      source: "local_sold",
-      price: p.price,
-      weight: 2,
-      ageDays: days(p.boughtAt, now),
+      ageDays: days(l.last_seen_at, now),
     });
   }
   return out;
@@ -209,11 +190,10 @@ function gapFor(db: Database, userId: number, model: CatalogModel, now: string):
   const listings = getListings(db, ids);
   for (const id of ids) {
     if (listings.get(id)?.source === "ebay") continue;
-    const obs = listingObservations(db, id);
-    const first = obs.find((o) => o.price !== null)?.price;
-    const last = obs.at(-1)?.price;
-    if (first && last && last < first && isGone(listingChecks(db, id), obs))
-      gaps.push(1 - last / first);
+    const history = listingPrices(db, id);
+    const first = history.find((o) => o.price !== null)?.price;
+    const last = history.at(-1)?.price;
+    if (first && last && last < first && listingGone(db, id)) gaps.push(1 - last / first);
   }
   return offerGap(gaps);
 }
@@ -248,7 +228,7 @@ export function comparables(
   const t = { ...target, modelId: model.id };
   const cond = t.condition;
   const points = [
-    ...localSold(db, userId, model, cond, now),
+    ...localSold(db, model, cond, now),
     ...reportedSold(db, userId, model, cond, now),
   ];
   const bounds = boundsFrom(visibleObservations(db, userId, { modelIds: [model.id] }), now);
@@ -263,7 +243,7 @@ export function comparables(
           points: [
             ...points,
             ...siblings.flatMap((m) => [
-              ...localSold(db, userId, m, cond, now),
+              ...localSold(db, m, cond, now),
               ...reportedSold(db, userId, m, cond, now),
             ]),
           ],
@@ -368,7 +348,7 @@ export function recalibrate(
     let sales = 0;
     for (const model of loadCatalog(db).models) {
       const pts = [
-        ...localSold(db, SHARED_VIEW, model, cond, at),
+        ...localSold(db, model, cond, at),
         ...reportedSold(db, SHARED_VIEW, model, cond, at),
       ];
       const n = pts.reduce((a, p) => a + (p.n ?? 1), 0);
@@ -421,7 +401,7 @@ export function listingPricing(
   const view = viewsFor(db, userId, [listingId], catalog).get(listingId);
   const listing = getListings(db, [listingId]).get(listingId);
   if (!view || !listing) return null;
-  const price = listingObservations(db, listingId).at(-1)?.price ?? null;
+  const price = currentPrice(db, listingId);
   const model = view.modelId === null ? null : catalog.models.find((m) => m.id === view.modelId);
   if (!model) {
     return {
@@ -509,9 +489,7 @@ export function pricingTargets(
     counts.set(k, c);
   };
   for (const t of first) add(t, Number.MAX_SAFE_INTEGER);
-  const ids = listingIds.filter(
-    (id) => !isGone(listingChecks(db, id), listingObservations(db, id)),
-  );
+  const ids = listingIds.filter((id) => !listingGone(db, id));
   const views = viewsFor(db, userId, ids, loadCatalog(db));
   const listings = getListings(db, ids);
   for (const id of ids) {

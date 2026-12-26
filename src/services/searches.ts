@@ -2,27 +2,23 @@
 // Saved and scratch searches (design §7.1). Scratch searches let the agent explore wording
 // without cluttering the sidebar; they expire unless promoted.
 import type { Database } from "bun:sqlite";
-import {
-  getListings,
-  listingChecks,
-  listingObservations,
-  removeOrphanListings,
-  searchObservations,
-} from "../db/repo/listings.ts";
+import { getListings, listingGone, searchSpans } from "../db/repo/listings.ts";
 import { listRuns, type RunRow, type RunTrigger } from "../db/repo/runs.ts";
 import {
   type Actor,
   deleteSearchRow,
+  dropSearchLinks,
   getSearch,
   insertSearch,
   listSearches,
   type SearchKind,
   type SearchPatch,
   type SearchRow,
+  touchSearches,
   updateSearch,
 } from "../db/repo/searches.ts";
 import { listWants } from "../db/repo/wants.ts";
-import { isGone, latestRun, searchListingStates } from "../domain/derive.ts";
+import { latestRun, searchListingStates } from "../domain/derive.ts";
 import { parseQuery } from "../domain/query-syntax.ts";
 import { searchDue } from "../domain/schedule.ts";
 import { type SearchParams, SearchParamsSchema } from "../domain/source-settings.ts";
@@ -135,6 +131,7 @@ export interface SearchSummary {
   createdBy: Actor;
   createdAt: string;
   archivedAt: string | null;
+  lastUsedAt: string;
   latestRun: { id: number; seq: number; status: string; finishedAt: string | null } | null;
   /**
    * When the scheduler next runs this saved search (it may be in the past: due now); null when it
@@ -156,13 +153,16 @@ export function shownDue(due: Date, createdAt: string): string {
 export function summarizeSearch(db: Database, s: SearchRow, scheduling: boolean): SearchSummary {
   const runs = listRuns(db, s.id);
   const latest = latestRun(runs);
-  const observations = searchObservations(db, s.id);
-  const listings = getListings(db, [...new Set(observations.map((o) => o.listingId))]);
+  const spans = searchSpans(db, s.id);
+  const listings = getListings(
+    db,
+    spans.map((x) => x.listingId),
+  );
   const states = searchListingStates({
     runs,
-    observations,
+    spans,
     sourceOf: (id) => listings.get(id)?.source ?? "",
-    isGone: (id) => isGone(listingChecks(db, id), listingObservations(db, id)),
+    isGone: (id) => listingGone(db, id),
   });
   return {
     id: s.id,
@@ -176,6 +176,7 @@ export function summarizeSearch(db: Database, s: SearchRow, scheduling: boolean)
     createdBy: s.created_by,
     createdAt: s.created_at,
     archivedAt: s.archived_at,
+    lastUsedAt: s.last_used_at,
     latestRun: latest
       ? { id: latest.id, seq: latest.seq, status: latest.status, finishedAt: latest.finishedAt }
       : null,
@@ -250,7 +251,12 @@ export function editSearch(
     patch.expiresAt = null;
   }
   if (Object.keys(patch).length === 0) throw new SearchError("Nothing to change.");
-  updateSearch(db, userId, searchId, patch);
+  db.transaction(() => {
+    updateSearch(db, userId, searchId, patch);
+    // An archived search stops running and lets go of its listings (design §5.3).
+    if (e.archived === true && !before.archived_at) dropSearchLinks(db, searchId);
+    touchSearches(db, userId, [searchId], at);
+  })();
   return { before, after: requireSearch(db, userId, searchId) };
 }
 
@@ -268,9 +274,10 @@ export function restoreSearch(db: Database, userId: number, before: SearchRow): 
 }
 
 /**
- * Delete a search with its runs, observations, hides and changes, then listings nobody needs any
- * more (design §5.1). An assistant may delete only its own scratch searches unless you asked it to
- * (design §10.4). Want searches go with their want.
+ * Delete a search with its runs, links, hides and changes (design §5.1). The listings it found keep
+ * their prices; the daily cleanup removes those nothing else needs (design §5.3). An assistant may
+ * delete only its own scratch searches unless you asked it to (design §10.4). Want searches go
+ * with their want.
  */
 export function deleteSearch(
   db: Database,
@@ -290,10 +297,7 @@ export function deleteSearch(
       "You can delete only your own scratch searches. Archive it instead, or delete it if the user explicitly asked (userAsked: true).",
     );
   }
-  db.transaction(() => {
-    deleteSearchRow(db, userId, searchId);
-    removeOrphanListings(db);
-  })();
+  deleteSearchRow(db, userId, searchId);
   return s;
 }
 
@@ -357,4 +361,20 @@ export function runAllTargets(db: Database, userId: number): number[] {
 /** Bring an archived search back (undo of turning it into a want). */
 export function unarchiveSearch(db: Database, userId: number, searchId: number): void {
   updateSearch(db, userId, searchId, { archivedAt: null });
+}
+
+/** Restore an archived saved or scratch search: it runs again, and counts as used now. */
+export function restoreArchivedSearch(
+  db: Database,
+  userId: number,
+  searchId: number,
+  at: string,
+): SearchRow {
+  const s = requireSearch(db, userId, searchId);
+  if (s.kind === "want")
+    throw new SearchError("This search belongs to a want; restore the want instead.");
+  if (!s.archived_at) throw new SearchError("This search isn't archived.");
+  updateSearch(db, userId, searchId, { archivedAt: null });
+  touchSearches(db, userId, [searchId], at);
+  return requireSearch(db, userId, searchId);
 }

@@ -253,7 +253,9 @@ export function forWordAt(tokens: readonly string[], i: number): boolean {
  * fenix" in a search for "garmin fenix 8" is for "fenix", so it's an accessory for what was
  * searched. Something must come before "for", and a search word (three or more letters, or a model
  * number) within a few words after it. "Fenix 8, perfect for hiking" isn't: "hiking" wasn't
- * searched.
+ * searched. Nor is a title that names that word before "for" too ("Milwaukee M12 3.0Ah Battery
+ * Pack for M12 tools"): the item is the thing itself, said again for what it fits, as the
+ * classifier reads it.
  */
 export function forTheSearched(query: string, title: string): string | null {
   const q = new Set(
@@ -262,7 +264,8 @@ export function forTheSearched(query: string, title: string): string | null {
   const t = tokens(title);
   for (let i = 1; i < t.length; i++) {
     if (!forWordAt(t, i)) continue;
-    const hit = t.slice(i + 1, i + 1 + FOR_REACH).find((w) => q.has(w));
+    const before = new Set(t.slice(0, i));
+    const hit = t.slice(i + 1, i + 1 + FOR_REACH).find((w) => q.has(w) && !before.has(w));
     if (hit) return hit;
   }
   return null;

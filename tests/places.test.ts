@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The embedded US places list (design §6.3): users type a city or ZIP, never coordinates.
 import { describe, expect, test } from "bun:test";
-import { beyondRadius, findPlaces, placeFromZip, toSearchLocation } from "../src/domain/places.ts";
+import {
+  beyondRadius,
+  findPlaces,
+  type Place,
+  placeDistance,
+  placeFromZip,
+  toSearchLocation,
+} from "../src/domain/places.ts";
 
 describe("findPlaces", () => {
   test("a city name, with its ZIP and coordinates", () => {
@@ -89,5 +96,19 @@ describe("beyondRadius", () => {
   test("a place it can't find is never beyond", () => {
     expect(beyondRadius("Irvine area", here)).toBe(false);
     expect(beyondRadius("Nowhere, CA", here)).toBe(false);
+  });
+  test("a neighbourhood that is a ZIP's mailing name is placed by its ZIP areas", () => {
+    // Inside Los Angeles or San Diego, so no Census place has these names in California.
+    const pasadena = toSearchLocation(findPlaces("Pasadena, CA")[0] as Place, 25);
+    expect(beyondRadius("San Ysidro, CA", pasadena)).toBe(true);
+    for (const near of ["Tujunga, CA", "Northridge, CA", "Panorama City, CA"])
+      expect(beyondRadius(near, pasadena)).toBe(false);
+    expect(placeDistance("Tujunga, CA", pasadena)?.miles).toBeCloseTo(12.9, 0);
+    // A neighbourhood with no ZIP of its own stays unknown, and so is kept.
+    expect(placeDistance("Silver Lake, CA", pasadena)).toBeNull();
+  });
+  test("a Census place wins over a ZIP with the same name", () => {
+    const austin = findPlaces("Austin, TX")[0] as Place;
+    expect(placeDistance("Austin, TX", austin)?.miles).toBeCloseTo(0, 0);
   });
 });

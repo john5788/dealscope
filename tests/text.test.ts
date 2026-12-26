@@ -241,6 +241,18 @@ describe("forTheSearched", () => {
     expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 for parts, fenix 8 47mm")).toBeNull();
     expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 51mm Sapphire")).toBeNull();
   });
+  test('not when the title names the searched word before "for" too', () => {
+    // Read as the classifier does: the item is the thing itself, said again for what it fits.
+    expect(
+      forTheSearched(
+        "milwaukee m12 3.0",
+        "Milwaukee M12 REDLITHIUM 3.0Ah Battery Pack for M12 tools",
+      ),
+    ).toBeNull();
+    expect(forTheSearched("milwaukee m12 3.0", "Battery adapter for Milwaukee M12")).toBe(
+      "milwaukee",
+    );
+  });
 });
 
 describe("isUsableAlias", () => {

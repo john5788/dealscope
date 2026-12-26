@@ -190,6 +190,15 @@ export function shippingText(i: Pick<ResultItem, "shipping">): string | null {
   return i.shipping === 0 ? "free shipping" : `+ ${money(i.shipping)} shipping`;
 }
 
+/** A local listing's distance: "12 mi", "distance unknown" (kept, check it), or null when shipped. */
+export function distanceText(i: {
+  distanceMiles: number | null;
+  distanceUnknown: boolean;
+}): string | null {
+  if (i.distanceMiles !== null) return `${i.distanceMiles} mi`;
+  return i.distanceUnknown ? "distance unknown" : null;
+}
+
 /** The tag beside the price: the change from the price before (this run, in a search). */
 export function priceTag(i: ResultItem): { text: string; kind: "drop" | "rise" } | null {
   if (i.price === null || i.previousPrice === null || i.price === i.previousPrice) return null;

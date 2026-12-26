@@ -9,6 +9,7 @@ import {
   deleteSearch,
   editSearch,
   requireSearch,
+  restoreArchivedSearch,
   restoreSearch,
   runAllTargets,
   runSearchesNow,
@@ -18,6 +19,7 @@ import {
   searchSummaries,
   summarizeSearch,
 } from "../services/searches.ts";
+import { markUsed } from "../services/wants.ts";
 import { Id, ListOpts, listOf, op, page } from "./op.ts";
 import {
   ResultItemOut,
@@ -34,7 +36,7 @@ export const listSearches = op({
   name: "list_searches",
   summary: "List your searches with their latest run and counts",
   description:
-    'Your saved and scratch searches (and, with kind: "want", the ones wants generated), each with its latest run and how many listings are new, missing or gone. Use get_results for the listings themselves.',
+    'Your saved and scratch searches (and, with kind: "want", the ones wants generated), each with its latest run and how many listings are new, missing or gone. Archived searches (yours, or saved ones unused for 90 days) are left out unless includeArchived; restore one with restore_search. Use get_results for the listings themselves.',
   input: z
     .object({
       kind: SearchKindSchema.optional(),
@@ -297,6 +299,15 @@ export const getResults = op({
   async: true,
   async handler(ctx, i) {
     if (i.searchId !== undefined) requireSearch(ctx.env.db, ctx.caller.userId, i.searchId);
+    markUsed(
+      ctx.env.db,
+      ctx.caller.userId,
+      {
+        ...(i.searchId !== undefined ? { searchIds: [i.searchId] } : {}),
+        ...(i.wantId !== undefined ? { wantIds: [i.wantId] } : {}),
+      },
+      ctx.at,
+    );
     const get = () => results(ctx.env.db, ctx.caller.userId, i, ctx.at, ctx.env.rankingWeights());
     let r = get();
     const ids = r.items.map((x) => x.listingId);
@@ -305,11 +316,53 @@ export const getResults = op({
   },
 });
 
+export const restoreSearchOp = op({
+  name: "restore_search",
+  summary: "Restore an archived search and run it once",
+  description:
+    "A saved search nobody used for 90 days is archived: it stops running and lets go of its listings, but stays listed (list_searches with includeArchived). Restoring makes it run again on its schedule, and runs it now.",
+  input: z.object({ searchId: Id }).strict(),
+  output: z.object({ search: SearchOut, run: RunOut.nullable(), error: z.string().nullable() }),
+  rest: { method: "POST", path: "/api/searches/:searchId/restore" },
+  mcp: { tool: "searches", action: "restore" },
+  permission: "member",
+  writes: true,
+  async: true,
+  undo: "never",
+  async handler(ctx, i) {
+    const current = requireSearch(ctx.env.db, ctx.caller.userId, i.searchId);
+    if (current.kind !== "want" && current.archived_at)
+      checkQuota(
+        ctx.env,
+        ctx.caller,
+        current.kind === "saved" ? "saved_searches" : "scratch_searches",
+      );
+    restoreArchivedSearch(ctx.env.db, ctx.caller.userId, i.searchId, ctx.at);
+    ctx.log({ target: target(i.searchId), after: { restored: true } });
+    const [r] = await runSearchesNow(
+      ctx.env,
+      ctx.caller.userId,
+      [i.searchId],
+      ctx.caller.actor === "agent" ? "agent" : "ui",
+    );
+    return {
+      search: summarizeSearch(
+        ctx.env.db,
+        requireSearch(ctx.env.db, ctx.caller.userId, i.searchId),
+        ctx.env.scheduling(),
+      ),
+      run: r?.result ?? null,
+      error: r?.error ?? null,
+    };
+  },
+});
+
 export const SEARCH_OPS = [
   listSearches,
   createSearchOp,
   updateSearchOp,
   deleteSearchOp,
+  restoreSearchOp,
   runSearchOp,
   runAllOp,
   listRunsOp,

@@ -15,6 +15,7 @@ import type { Env } from "./env.ts";
 import { type ResultItem, results } from "./results.ts";
 import { runAllTargets, runSearchNow } from "./searches.ts";
 import { ServiceError } from "./service-error.ts";
+import { markUsed } from "./wants.ts";
 
 /** The change-log cursor find_deals reads from and moves on (agent_state key). */
 export const CURSOR_KEY = "find_deals.changes_cursor";
@@ -240,8 +241,19 @@ export async function findDeals(
     return !!kinds && [...kinds].some((k) => k !== "price_rise" && k !== "gone");
   };
 
+  // Your assistant reads every active want and saved search here: each counts as used (§5.3).
+  const activeWants = listWants(db, userId).filter((x) => x.status === "active");
+  markUsed(
+    db,
+    userId,
+    {
+      searchIds: listSearches(db, userId, { kind: "saved" }).map((s) => s.id),
+      wantIds: activeWants.map((w) => w.id),
+    },
+    now,
+  );
   // 1. Wants: new or likely matches, drops and targets met, and matches the assistant hasn't judged.
-  for (const w of listWants(db, userId).filter((x) => x.status === "active")) {
+  for (const w of activeWants) {
     const r = results(db, userId, { wantId: w.id, hidePassed: true }, now, weights);
     take(
       r.items.filter((i) => i.level === "match" || i.level === "likely"),

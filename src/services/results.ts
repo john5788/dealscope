@@ -3,19 +3,15 @@
 import type { Database } from "bun:sqlite";
 import { loadCatalog } from "../db/repo/catalog.ts";
 import { userFeedbackFor } from "../db/repo/feedback.ts";
-import {
-  getListings,
-  listingChecks,
-  listingObservations,
-  rawJsonFor,
-} from "../db/repo/listings.ts";
+import { getListings, listingGone, listingPrices, rawJsonFor } from "../db/repo/listings.ts";
 import { getMarks, listMarks } from "../db/repo/marks.ts";
 import { noteCounts } from "../db/repo/notes.ts";
 import { hiddenListings, wrongInSearch } from "../db/repo/searches.ts";
 import { getWant } from "../db/repo/wants.ts";
 import { type Buying, buyingOf } from "../domain/buying.ts";
-import { isGone, priceState, targetMet } from "../domain/derive.ts";
+import { priceState, targetMet } from "../domain/derive.ts";
 import { byExactScore, type RankingWeights, type ScorePart } from "../domain/ranking.ts";
+import { distancesFor } from "./distance.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { scoreListings } from "./ranking.ts";
 import { searchResults } from "./search-results.ts";
@@ -46,6 +42,10 @@ export interface ResultItem {
   url: string;
   imageUrl: string | null;
   location: string | null;
+  /** Local sites: miles to its place, from the search or your home; null when unknown or shipped. */
+  distanceMiles: number | null;
+  /** A local site's listing whose place can't be found: kept, but check before driving. */
+  distanceUnknown: boolean;
   price: number | null;
   /** Shipping cost when the site gave one: 0 is free, null unknown (or local pickup). */
   shipping: number | null;
@@ -121,10 +121,11 @@ function base(
         const s = scores.get(id);
         return {
           listingId: id,
+          seen: false,
           new: false,
           missing: false,
           stillUp: false,
-          gone: isGone(listingChecks(db, id), listingObservations(db, id)),
+          gone: listingGone(db, id),
           droppedThisRun: false,
           hidden: false,
           wrongProduct: false,
@@ -153,6 +154,7 @@ function base(
       runId: r.latestRun?.id,
       rows: r.listings.map((l) => ({
         listingId: l.listingId,
+        seen: l.seen,
         new: l.new,
         missing: l.missing,
         stillUp: l.stillUp,
@@ -171,16 +173,22 @@ function base(
     };
   }
   const wantId = q.wantId as number;
-  if (!getWant(db, userId, wantId)) throw new ServiceError("No such want.", "not_found");
+  const want = getWant(db, userId, wantId);
+  if (!want) throw new ServiceError("No such want.", "not_found");
+  if (want.status === "archived")
+    throw new ServiceError(
+      "This want is archived, so it has no results now; its snapshot says what it had found. Restore it with restore_want.",
+    );
   return {
     latestRun: null,
     runId: undefined,
     rows: wantResults(db, userId, wantId, now, weights, { includeGone: true }).map((w) => ({
       listingId: w.listingId,
+      seen: false,
       new: false,
       missing: false,
       stillUp: false,
-      gone: isGone(listingChecks(db, w.listingId), listingObservations(db, w.listingId)),
+      gone: listingGone(db, w.listingId),
       droppedThisRun: false,
       hidden: false,
       wrongProduct: false,
@@ -212,16 +220,20 @@ export function results(
   const feedback = userFeedbackFor(db, userId, ids);
   const notes = noteCounts(db, userId, ids);
   const names = new Map(catalog.models.map((m) => [m.id, m.displayName]));
+  const distances = distancesFor(db, userId, listings);
   let items: ResultItem[] = b.rows.map((r) => {
     const l = listings.get(r.listingId);
-    const obs = listingObservations(db, r.listingId);
+    const obs = listingPrices(db, r.listingId);
     const p = priceState(obs, b.runId);
-    // In a search, the price before this run's; elsewhere, the one before the newest.
+    // In a search, the price before this run's (the same price when this run saw it unchanged);
+    // elsewhere, the one before the newest.
     const previousPrice =
       b.runId !== undefined
-        ? p.inRun === undefined
-          ? null
-          : p.previous
+        ? p.inRun !== undefined
+          ? p.previous
+          : r.seen
+            ? p.current
+            : null
         : obs.length > 1
           ? (obs.at(-2)?.price ?? null)
           : null;
@@ -234,8 +246,10 @@ export function results(
       url: l?.url ?? "",
       imageUrl: l?.image_url ?? null,
       location: l?.location ?? null,
+      distanceMiles: distances.get(r.listingId)?.miles ?? null,
+      distanceUnknown: distances.get(r.listingId)?.unknown ?? false,
       price: p.current,
-      shipping: obs.at(-1)?.shipping ?? null,
+      shipping: l?.shipping ?? null,
       firstPrice: p.first,
       previousPrice,
       firstSeenAt: l?.first_seen_at ?? "",

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
 import { getModelByKey } from "../src/db/repo/catalog.ts";
 import { listChanges } from "../src/db/repo/changes.ts";
-import { insertCheck, insertObservation, upsertListing } from "../src/db/repo/listings.ts";
+import { insertCheck, upsertListing } from "../src/db/repo/listings.ts";
 import { finishRun, startRun } from "../src/db/repo/runs.ts";
 import { getSearch, listSearches } from "../src/db/repo/searches.ts";
 import { getWant } from "../src/db/repo/wants.ts";
@@ -31,7 +31,7 @@ import {
   wantResults,
 } from "../src/services/wants.ts";
 import { garminSample } from "./fixtures/catalog/samples.ts";
-import { T0, testDb } from "./helpers/db.ts";
+import { sight, T0, testDb } from "./helpers/db.ts";
 
 const T1 = "2026-12-14T10:00:00.000Z";
 let db: Database;
@@ -191,7 +191,7 @@ describe("creating wants", () => {
     ]);
   });
 
-  test("edits re-check products; queries can be replaced, archiving the old searches", () => {
+  test("edits re-check products; queries can be replaced, deleting the old searches", () => {
     const w = createWant(db, me, { productIds: [f51], createdBy: "user" }, T0);
     expect(() => editWant(db, me, w.wantId, { productIds: [424242] }, T1)).toThrow(WantError);
     expect(() => editWant(db, me, w.wantId, { productIds: [] }, T1)).toThrow(
@@ -206,7 +206,8 @@ describe("creating wants", () => {
       "fenix 8 51mm amoled",
       "fenix 8",
     ]);
-    expect(listSearches(db, me, { wantId: w.wantId, includeArchived: true })).toHaveLength(3);
+    // The search for the query it no longer has is deleted, not kept archived.
+    expect(listSearches(db, me, { wantId: w.wantId, includeArchived: true })).toHaveLength(2);
   });
 });
 
@@ -232,6 +233,19 @@ describe("matches", () => {
     expect(listChanges(db, friend)).toEqual([]);
   });
 
+  test("a listing of unknown product whose title rules out the wanted one isn't a likely match", () => {
+    // No Fenix 8 is 43mm, so the classifier knows the line but not the product.
+    const other = listing("Garmin Fenix 8 43mm watch");
+    const w = createWant(db, me, { productIds: [f51], createdBy: "user" }, T0);
+    const levels = new Map(wantMatches(db, me, w.wantId).map((m) => [m.listingId, m.level]));
+    expect(levels.has(other)).toBe(false);
+    // A whole-line want still takes it.
+    const line = createWant(db, me, { line: "garmin|fenix 8", createdBy: "user" }, T0);
+    expect(wantMatches(db, me, line.wantId).find((m) => m.listingId === other)?.level).toBe(
+      "likely",
+    );
+  });
+
   test("the latest sighting's shipping reaches the score and the results", () => {
     const free = listing("Garmin Fenix 8 51mm AMOLED");
     const paid = listing("Garmin Fenix 8 51mm AMOLED black");
@@ -242,14 +256,8 @@ describe("matches", () => {
       T0,
     );
     const run = startRun(db, s.id, "ui", T1);
-    insertObservation(db, { runId: run.id, listingId: free, price: 500, shipping: 0, position: 0 });
-    insertObservation(db, {
-      runId: run.id,
-      listingId: paid,
-      price: 500,
-      shipping: 12.5,
-      position: 1,
-    });
+    sight(db, { runId: run.id, listingId: free, price: 500, shipping: 0 });
+    sight(db, { runId: run.id, listingId: paid, price: 500, shipping: 12.5 });
     finishRun(db, run.id, "ok", [], T1);
     const scores = scoreListings(db, me, [free, paid], { query: null, now: T1 });
     expect(scores.get(free)?.parts.map((p) => p.label)).toContain("free shipping");
@@ -272,7 +280,7 @@ describe("matches", () => {
     );
     const priced = (id: number, price: number) => {
       const run = startRun(db, s.id, "ui", T1);
-      insertObservation(db, { runId: run.id, listingId: id, price, shipping: null, position: 0 });
+      sight(db, { runId: run.id, listingId: id, price });
       finishRun(db, run.id, "ok", [], T1);
     };
     priced(cheap, 520);

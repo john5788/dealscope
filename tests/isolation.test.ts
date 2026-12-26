@@ -15,6 +15,7 @@ import { putReference } from "../src/db/repo/source-reference.ts";
 import type { Caller } from "../src/ops/op.ts";
 import { OPS } from "../src/ops/registry.ts";
 import { classifyListings } from "../src/services/classification.ts";
+import { archiveWant } from "../src/services/wants.ts";
 import { T0 } from "./helpers/db.ts";
 import { item, page } from "./helpers/fake-source.ts";
 import { type OpsWorld, opsWorld } from "./helpers/ops.ts";
@@ -80,7 +81,9 @@ function personal(db: Database, userId: number): string {
     agentState: q("SELECT * FROM agent_state WHERE user_id = ? ORDER BY key"),
     settings: q("SELECT * FROM user_settings WHERE user_id = ?"),
     sourceSettings: q("SELECT * FROM user_source_settings WHERE user_id = ? ORDER BY source"),
-    purchases: q("SELECT * FROM purchases WHERE user_id = ? ORDER BY id"),
+    links: q(
+      "SELECT sl.* FROM search_listings sl JOIN searches s ON s.id = sl.search_id WHERE s.user_id = ? ORDER BY 1, 2",
+    ),
     // Shared market knowledge is a fact about the world the owner moderates (design §7.9); only
     // private items are personal.
     observations: q(
@@ -129,6 +132,8 @@ interface Ids {
     search: number;
     scratch: number;
     want: number;
+    archivedSearch: number;
+    archivedWant: number;
     note: number;
     comparison: number;
     suggestion: number;
@@ -155,6 +160,7 @@ const TABLE: Row[] = [
     (i) => ({ searchId: i.b.search, name: "x" }),
   ],
   ["run_search", (i) => ({ searchId: i.a.search }), (i) => ({ searchId: i.b.search })],
+  ["restore_search", (i) => ({ searchId: i.a.archivedSearch }), (i) => ({ searchId: i.b.search })],
   ["run_all", () => ({})],
   ["list_runs", (i) => ({ searchId: i.a.search }), (i) => ({ searchId: i.b.search })],
   ["get_results", (i) => ({ searchId: i.a.search }), (i) => ({ searchId: i.b.search })],
@@ -166,6 +172,7 @@ const TABLE: Row[] = [
     (i) => ({ wantId: i.b.want, targetPrice: 1 }),
   ],
   ["run_want", (i) => ({ wantId: i.a.want }), (i) => ({ wantId: i.b.want })],
+  ["restore_want", (i) => ({ wantId: i.a.archivedWant }), (i) => ({ wantId: i.b.want })],
   ["get_want_matches", (i) => ({ wantId: i.a.want }), (i) => ({ wantId: i.b.want })],
   ["want_from_listing", (i) => ({ listingId: i.aListing })],
   ["want_from_search", (i) => ({ searchId: i.a.scratch }), (i) => ({ searchId: i.b.search })],
@@ -215,8 +222,6 @@ const TABLE: Row[] = [
     (i) => ({ noteId: i.a.modelNote, body: "edited" }),
     (i) => ({ noteId: i.b.modelNote, body: "x" }),
   ],
-  ["record_purchase", (i) => ({ listingId: i.aListing, price: 400 })],
-  ["list_purchases", () => ({})],
   ["search_catalog", () => ({ q: "fenix" })],
   ["get_product", (i) => ({ modelId: i.m1 })],
   ["request_catalog_lookup", () => ({ phrase: "garmin venu" })],
@@ -419,7 +424,6 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
     body: `${MARKER} model note`,
     visibility: "private",
   });
-  await call("record_purchase", { listingId: bListing2, price: 410, share: false });
   await call("update_settings", {
     home: `${B_PLACE}, AK`,
     maxPages: 2,
@@ -452,6 +456,14 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
     { spec: "garmin vivoactive", name: "mine" },
     A,
   );
+  const aArchivedSearch = await call<{ id: number }>("create_search", { query: "garmin epix" }, A);
+  await call("update_search", { searchId: aArchivedSearch.id, archived: true }, A);
+  const aArchivedWant = await call<{ want: { id: number } }>(
+    "create_want",
+    { spec: "garmin instinct", name: "old" },
+    A,
+  );
+  archiveWant(w.db, A.userId, aArchivedWant.want.id, T0);
   const aNote = await call<{ id: number }>("add_note", { listingId: aListing, body: "mine" }, A);
   const aComparison = await call<{ id: number }>("create_comparison", { name: "mine" }, A);
   const aSuggestion = await call<{ id: number }>("suggest_preference", { body: "mine" }, A);
@@ -541,6 +553,8 @@ async function seed(w: OpsWorld, A: Caller, B: Caller): Promise<Ids> {
       search: aSearch.id,
       scratch: aScratch.id,
       want: aWant.want.id,
+      archivedSearch: aArchivedSearch.id,
+      archivedWant: aArchivedWant.want.id,
       note: aNote.id,
       comparison: aComparison.id,
       suggestion: aSuggestion.id,

@@ -288,7 +288,7 @@ describe("calling tools", () => {
     const w = opsWorld();
     const { call } = await connect(w, w.owner);
     expect(errorText(await call("searches", {}))).toContain(
-      "searches: give an action, one of: list, create, update, delete, run, run_all, list_runs.",
+      "searches: give an action, one of: list, create, update, delete, restore, run, run_all, list_runs.",
     );
     expect(errorText(await call("searches", { action: "explode" }))).toContain(
       '"explode" isn\'t one',

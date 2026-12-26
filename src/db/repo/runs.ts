@@ -111,9 +111,29 @@ export function getRun(db: Database, runId: number): RunRow | null {
   return r ? toRun(r) : null;
 }
 
-/** The newest run id overall: availability checks record it to order themselves (design §5.2). */
+/**
+ * The newest run id ever handed out: availability checks record it to order themselves (design
+ * §5.2). SQLite's AUTOINCREMENT counter, so deleting runs (a search going) never moves it back.
+ */
 export function newestRunId(db: Database): number | null {
-  return db.query<{ id: number | null }, []>("SELECT MAX(id) AS id FROM runs").get()?.id ?? null;
+  return (
+    db
+      .query<{ id: number | null }, []>("SELECT seq AS id FROM sqlite_sequence WHERE name = 'runs'")
+      .get()?.id ?? null
+  );
+}
+
+/**
+ * SYSTEM QUERY: delete runs that finished before the cutoff, keeping each search's newest finished
+ * one (its results are judged against it). Returns how many went.
+ */
+export function pruneRuns(db: Database, cutoff: string): number {
+  return db.run(
+    `DELETE FROM runs WHERE status <> 'running' AND COALESCE(finished_at, started_at) < ?
+       AND id <> (SELECT MAX(r.id) FROM runs r
+                  WHERE r.search_id = runs.search_id AND r.status IN ('ok', 'partial'))`,
+    [cutoff],
+  ).changes;
 }
 
 /** At startup: runs left 'running' by a crash or kill can never finish, so they failed. */

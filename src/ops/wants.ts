@@ -12,6 +12,8 @@ import {
   editWant,
   getWantRow,
   listWantRows,
+  markUsed,
+  restoreWant,
   restoreWantFields,
   setWantParams,
   setWantQueries,
@@ -58,9 +60,14 @@ function wantOut(ctx: OpContext, w: WantRow): z.infer<typeof WantOut> {
     createdBy: w.createdBy,
     createdAt: w.createdAt,
     updatedAt: w.updatedAt,
+    lastUsedAt: w.lastUsedAt,
+    archivedAt: w.archivedAt,
+    snapshot: w.snapshot,
     queries: wantQueries(db, w.userId, w.id),
   };
 }
+
+const NO_MATCHES = { match: 0, likely: 0, mismatch: 0 };
 
 function requireWant(ctx: OpContext, id: number): WantRow {
   const w = getWantRow(ctx.env.db, ctx.caller.userId, id);
@@ -111,8 +118,13 @@ const strip = <T extends object>(o: T) =>
 export const listWants = op({
   name: "list_wants",
   summary: "List your wants",
+  description:
+    'Archived wants (unused for 90 days) are left out unless you ask for status: "archived"; restore one with restore_want.',
   input: z
-    .object({ status: z.enum(["active", "paused", "found"]).optional(), ...ListOpts })
+    .object({
+      status: z.enum(["active", "paused", "found", "archived"]).optional(),
+      ...ListOpts,
+    })
     .strict(),
   output: listOf(
     WantOut.extend({
@@ -127,10 +139,13 @@ export const listWants = op({
   handler: (ctx, i) =>
     page(
       listWantRows(ctx.env.db, ctx.caller.userId)
-        .filter((w) => !i.status || w.status === i.status)
+        .filter((w) => (i.status ? w.status === i.status : w.status !== "archived"))
         .map((w) => ({
           ...wantOut(ctx, w),
-          matches: wantMatchCounts(ctx.env.db, ctx.caller.userId, w.id),
+          matches:
+            w.status === "archived"
+              ? NO_MATCHES
+              : wantMatchCounts(ctx.env.db, ctx.caller.userId, w.id),
         })),
       i,
     ),
@@ -220,6 +235,7 @@ export const updateWantOp = op({
     if (params) setWantParams(ctx.env.db, ctx.caller.userId, wantId, params, ctx.at);
     if (patch) editWant(ctx.env.db, ctx.caller.userId, wantId, patch, ctx.at);
     if (queries) setWantQueries(ctx.env.db, ctx.caller.userId, wantId, queries, ctx.at);
+    markUsed(ctx.env.db, ctx.caller.userId, { wantIds: [wantId] }, ctx.at);
     ctx.log({ target: target(wantId), before: { want: before, queries: queriesBefore }, after: i });
     return wantOut(ctx, requireWant(ctx, wantId));
   },
@@ -264,6 +280,10 @@ export const runWantOp = op({
   undo: "never",
   async handler(ctx, i) {
     const w = requireWant(ctx, i.wantId);
+    if (w.status === "archived")
+      throw new ServiceError(
+        "This want is archived. Restore it (restore_want), which also runs it.",
+      );
     const ids = wantSearchIds(ctx.env.db, ctx.caller.userId, w.id);
     const out = await runSearchesNow(
       ctx.env,
@@ -303,7 +323,12 @@ export const getWantMatches = op({
   // Expired eBay asking prices are fetched before the listings are scored (design §8.2).
   async: true,
   async handler(ctx, i) {
-    requireWant(ctx, i.wantId);
+    const w = requireWant(ctx, i.wantId);
+    if (w.status === "archived")
+      throw new ServiceError(
+        "This want is archived, so it has no matches now; its snapshot says what it had found. Restore it with restore_want.",
+      );
+    markUsed(ctx.env.db, ctx.caller.userId, { wantIds: [w.id] }, ctx.at);
     await refreshWantAsking(ctx.env, ctx.caller.userId, i.wantId);
     const all = wantResults(
       ctx.env.db,
@@ -392,12 +417,50 @@ export const wantFromSearchOp = op({
   },
 });
 
+export const restoreWantOp = op({
+  name: "restore_want",
+  summary: "Restore an archived want: rebuild its searches from today's catalog and run them once",
+  description:
+    "A want nobody used for 90 days is archived: its searches are deleted and its listings may be pruned, but it stays listed with a snapshot of what it had found. Restoring makes it active again with freshly generated queries (merged products followed; products the catalog no longer has are dropped and listed in removedProducts), then runs it.",
+  input: z.object({ wantId: Id }).strict(),
+  output: z.object({
+    want: WantOut,
+    removedProducts: z.array(z.number()),
+    runs: z.array(RunOut.nullable()),
+    errors: z.array(z.string()),
+  }),
+  rest: { method: "POST", path: "/api/wants/:wantId/restore" },
+  mcp: { tool: "wants", action: "restore" },
+  permission: "member",
+  writes: true,
+  async: true,
+  undo: "never",
+  async handler(ctx, i) {
+    requireWant(ctx, i.wantId);
+    const r = restoreWant(ctx.env.db, ctx.caller.userId, i.wantId, ctx.at);
+    ctx.log({ target: target(i.wantId), after: { restored: true, queries: r.queries } });
+    const out = await runSearchesNow(
+      ctx.env,
+      ctx.caller.userId,
+      r.searchIds,
+      ctx.caller.actor === "agent" ? "agent" : "ui",
+    );
+    return {
+      want: wantOut(ctx, requireWant(ctx, i.wantId)),
+      removedProducts: r.removedProducts,
+      runs: out.map((o) => o.result),
+      errors: out.flatMap((o) => (o.error ? [o.error] : [])),
+    };
+  },
+});
+
 export const WANT_OPS = [
   listWants,
   createWantOp,
   updateWantOp,
   deleteWantOp,
   runWantOp,
+  restoreWantOp,
   getWantMatches,
   wantFromListingOp,
   wantFromSearchOp,

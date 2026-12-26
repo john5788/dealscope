@@ -11,7 +11,7 @@ import {
   renameComparison,
   setComparisonItems,
 } from "../db/repo/comparisons.ts";
-import { getListings, listingObservations } from "../db/repo/listings.ts";
+import { getListings } from "../db/repo/listings.ts";
 import { ServiceError } from "./service-error.ts";
 
 export type { ComparisonRow };
@@ -39,7 +39,7 @@ function view(db: Database, c: ComparisonRow): ComparisonView {
       listingId: i.listingId,
       title: ls.get(i.listingId)?.title ?? "",
       url: ls.get(i.listingId)?.url ?? "",
-      price: listingObservations(db, i.listingId).at(-1)?.price ?? null,
+      price: ls.get(i.listingId)?.price ?? null,
       note: i.note,
     })),
   };

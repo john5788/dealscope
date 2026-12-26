@@ -6,6 +6,7 @@ import type { Ctx } from "../context.ts";
 import { extLink, h, proxied } from "../dom.ts";
 import {
   badges,
+  distanceText,
   isAuctionOnly,
   money,
   nextPriceSort,
@@ -233,7 +234,22 @@ export function resultsTable(items: readonly ResultItem[], host: TableHost): HTM
         tag && h("div", { class: ["tag", `tag-${tag.kind}`] }, tag.text),
       ),
       h("td", null, sourceLabel(i.source)),
-      h("td", { class: "muted" }, i.location ?? ""),
+      h(
+        "td",
+        { class: "muted" },
+        i.location ?? "",
+        distanceText(i) &&
+          h(
+            "div",
+            {
+              class: "small",
+              title: i.distanceUnknown
+                ? "Dealscope can't find this place in its list, so it's kept: check how far it is"
+                : "From the search's location, or your home",
+            },
+            distanceText(i),
+          ),
+      ),
       host.showScore !== false &&
         h(
           "td",

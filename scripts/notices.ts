@@ -114,6 +114,11 @@ export function thirdPartyNotices(root?: string): string {
     RULE,
     "US places and ZIP areas: US Census Bureau Gazetteer Files (public domain).",
     "https://www.census.gov/geographies/reference-files/time-series/geo/gazetteer-files.html",
+    "",
+    RULE,
+    "ZIP mailing names: GeoNames US postal codes, licensed under Creative Commons Attribution 4.0",
+    "(https://creativecommons.org/licenses/by/4.0/). https://www.geonames.org",
+    "Dealscope keeps the names, states, ZIPs and positions of ZIPs whose name isn't a Census place.",
   ];
   for (const d of deps) {
     parts.push("", RULE, `${d.name} ${d.version} (${d.license})`);

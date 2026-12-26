@@ -3,23 +3,27 @@
 //   1. create the run with the next seq        2. parse the query; sources get positive terms only
 //   3. fetch each enabled source, paging, isolated from the others
 //   4. dedupe by (source, id), filter titles with the operators and prices with the range
-//   5. upsert listings and insert observations
+//   5. upsert listings, record each sighting (price history on change) and link it to the search
 //   6. classify against the catalog, find recurring new models, suggest a catalog lookup
 //   8. write the change log, want matches last  9. finish with the status and per-source results
 //   7. the availability pass: after the run is written, because checks go to the network; its
 //      gone rows follow the run's other changes. Then new listings' thumbnails are pre-warmed.
-// Steps 5, 6, 8 and 9 happen in one transaction, so a run's observations only ever appear together
+// Steps 5, 6, 8 and 9 happen in one transaction, so a run's sightings only ever appear together
 // with its final status.
 import type { Database } from "bun:sqlite";
 import { loadCatalog } from "../db/repo/catalog.ts";
 import { type ChangeInput, insertChange } from "../db/repo/changes.ts";
 import { getClassifications } from "../db/repo/classifications.ts";
 import {
-  insertObservation,
+  getListings,
+  linkListing,
   listingChecks,
-  listingObservations,
   listingTrackers,
-  searchObservations,
+  recordSighting,
+  searchListingIds,
+  sightingBefore,
+  type Tracker,
+  unlinkListings,
   upsertListing,
 } from "../db/repo/listings.ts";
 import { listingTargets } from "../db/repo/marks.ts";
@@ -28,7 +32,8 @@ import { getSearch } from "../db/repo/searches.ts";
 import { getUserSettings, getUserSourceLayers, type UserSettings } from "../db/repo/settings.ts";
 import { getSourceHealth, recordSourceFailure, recordSourceOk } from "../db/repo/source-health.ts";
 import { crossedTarget, isGone, priceChange } from "../domain/derive.ts";
-import { beyondRadius } from "../domain/places.ts";
+import type { SearchLocation } from "../domain/location.ts";
+import { beyondRadius, placeDistance } from "../domain/places.ts";
 import { matchesTitle, type ParsedQuery, parseQuery } from "../domain/query-syntax.ts";
 import { type SourceHold, sourceHold } from "../domain/schedule.ts";
 import {
@@ -53,7 +58,7 @@ import { availabilityPass, type CheckTally } from "./availability.ts";
 import { classifyListings } from "./classification.ts";
 import type { OwnerLimits } from "./sources.ts";
 import { actingFor } from "./usage.ts";
-import { noteWantMatches } from "./wants.ts";
+import { markUsed, noteWantMatches } from "./wants.ts";
 
 /** Results asked of a source per page; each source also applies its own maximum. */
 export const PAGE_SIZE = 50;
@@ -100,7 +105,10 @@ export interface SourceRunResult {
   filteredByQuery: number;
   /** Dropped by the price range (listings without a price are kept). */
   outsidePriceRange: number;
-  /** Local sites only: dropped because the listing's place is beyond the radius. */
+  /**
+   * Local sites only: dropped because the listing's place is beyond the radius, and earlier finds
+   * of this search no longer within it (their links go).
+   */
   outsideRadius: number;
   /** Observed in this run. */
   kept: number;
@@ -184,6 +192,15 @@ function inPriceRange(price: number | null, min?: number, max?: number): boolean
   return (min === undefined || price >= min) && (max === undefined || price <= max);
 }
 
+interface SourceOutcome {
+  result: SourceRunResult;
+  listings: RawListing[];
+  /** Miles to each kept listing's place (local sites), by source listing id; null when unknown. */
+  distances: Map<string, number | null>;
+  /** A local site's search location, to judge the search's earlier finds by: null otherwise. */
+  radius: SearchLocation | null;
+}
+
 /** Step 3 and 4 for one source. Never throws: every failure becomes part of the result. */
 async function runSource(
   source: Source<unknown>,
@@ -192,15 +209,23 @@ async function runSource(
   settings: () => EffectiveSourceSettings<unknown>,
   hold: SourceHold | null,
   budget: string | null,
-): Promise<{ result: SourceRunResult; listings: RawListing[] }> {
+): Promise<SourceOutcome> {
   const result = emptyResult(source.name);
+  const out = (listings: RawListing[] = []): SourceOutcome => ({
+    result,
+    listings,
+    distances,
+    radius,
+  });
+  const distances = new Map<string, number | null>();
+  let radius: SearchLocation | null = null;
   let eff: EffectiveSourceSettings<unknown>;
   try {
     eff = settings();
   } catch (err) {
     result.status = "not_configured";
     result.error = `invalid ${source.displayName} settings: ${message(err)}`;
-    return { result, listings: [] };
+    return out();
   }
   result.notes.push(...eff.notes);
   result.settings = {
@@ -214,30 +239,30 @@ async function runSource(
   };
   if (!eff.enabled) {
     result.status = "disabled";
-    return { result, listings: [] };
+    return out();
   }
   const ctx = deps.contextFor(source.name);
   const configured = source.configured(ctx.env);
   if (!configured.ok) {
     result.status = "not_configured";
     result.error = configured.reason ?? `${source.displayName} is not configured`;
-    return { result, listings: [] };
+    return out();
   }
   const ready = source.ready?.({ location: eff.location, settings: eff.options });
   if (ready && !ready.ok) {
     result.status = "not_configured";
     result.error = `${source.displayName}: ${ready.reason ?? "not set up"}`;
-    return { result, listings: [] };
+    return out();
   }
   if (budget) {
     result.status = "skipped";
     result.error = budget;
-    return { result, listings: [] };
+    return out();
   }
   if (hold) {
     result.status = "skipped";
     result.error = `${source.displayName} ${hold.reason}`;
-    return { result, listings: [] };
+    return out();
   }
 
   const fetched: RawListing[] = [];
@@ -278,6 +303,7 @@ async function runSource(
   }
 
   result.fetched = fetched.length;
+  if (source.local && eff.location && result.pages > 0) radius = eff.location;
   const seen = new Set<string>();
   const listings: RawListing[] = [];
   for (const l of fetched) {
@@ -295,14 +321,18 @@ async function runSource(
       result.outsidePriceRange++;
       continue;
     }
-    if (source.local && eff.location && l.location && beyondRadius(l.location, eff.location)) {
-      result.outsideRadius++;
-      continue;
+    if (source.local && eff.location) {
+      const place = l.location ? placeDistance(l.location, eff.location) : null;
+      if (place && place.edgeMiles > eff.location.radiusMiles) {
+        result.outsideRadius++;
+        continue;
+      }
+      distances.set(l.sourceListingId, place ? place.miles : null);
     }
     listings.push(l);
   }
   result.kept = listings.length;
-  return { result, listings };
+  return out(listings);
 }
 
 function runStatus(results: SourceRunResult[]): RunResult["status"] {
@@ -321,9 +351,15 @@ function failureSummary(results: SourceRunResult[]): string {
 interface Observed {
   listingId: number;
   price: number | null;
+  /** The price before this run, when it had been seen before anywhere. */
+  previous: { price: number | null } | undefined;
+  /** Confirmed gone before this run saw it. */
+  wasGone: boolean;
+  /** Who followed it before this run linked it. */
+  trackers: Tracker[];
 }
 
-/** Step 8: the change log for one run's observations (design §5.1, §5.2). */
+/** Step 8: the change log for one run's sightings (design §5.1, §5.2). */
 function writeChanges(
   db: Database,
   run: { id: number; userId: number; searchId: number; at: string },
@@ -335,11 +371,7 @@ function writeChanges(
     insertChange(db, { ...c, runId: run.id, createdAt: run.at });
     count++;
   };
-  for (const { listingId, price } of observed) {
-    // Everything known before this run; the run is still 'running', so it isn't included.
-    const before = listingObservations(db, listingId, run.id);
-    const previous = before.at(-1);
-    const trackers = listingTrackers(db, listingId, run.id);
+  for (const { listingId, price, previous, wasGone, trackers } of observed) {
     const searchFor = (userId: number) =>
       userId === run.userId
         ? run.searchId
@@ -363,7 +395,7 @@ function writeChanges(
         });
       }
     }
-    if (isGone(listingChecks(db, listingId), before)) {
+    if (wasGone) {
       for (const t of trackers) {
         add({
           userId: t.userId,
@@ -408,6 +440,8 @@ async function run(
   const iso = () => clock().toISOString();
   const search = getSearch(db, req.userId, req.searchId);
   if (!search) throw new SearchNotFoundError(`no search ${req.searchId} for this user`);
+  // A run you or your assistant start is a use of the search and its want; a scheduled one isn't.
+  if (req.trigger !== "schedule") markUsed(db, req.userId, { searchIds: [search.id] }, iso());
 
   const { id: runId, seq } = startRun(db, search.id, req.trigger, iso());
   const fail = (error: string, sources: SourceRunResult[] = []): RunResult => {
@@ -464,10 +498,10 @@ async function run(
 
     const result = db.transaction((): RunResult => {
       const at = iso();
-      const seenBefore = new Set(searchObservations(db, search.id).map((o) => o.listingId));
+      const seenBefore = new Set(searchListingIds(db, search.id));
       const observed: Observed[] = [];
-      for (const { result, listings } of outcomes) {
-        listings.forEach((l, i) => {
+      for (const { result, listings, distances } of outcomes) {
+        for (const l of listings) {
           const listingId = upsertListing(
             db,
             {
@@ -485,15 +519,40 @@ async function run(
             },
             at,
           );
-          insertObservation(db, {
-            runId,
+          // What was known before this run, then the sighting and the search's link.
+          const before = sightingBefore(db, listingId);
+          observed.push({
             listingId,
             price: l.price,
-            shipping: l.shipping,
-            position: i + 1,
+            previous: before.first ? undefined : { price: before.price },
+            wasGone: isGone(listingChecks(db, listingId), before.lastRunId),
+            trackers: listingTrackers(db, listingId),
           });
-          observed.push({ listingId, price: l.price });
-        });
+          recordSighting(
+            db,
+            { listingId, runId, price: l.price, shipping: l.shipping, at },
+            before,
+          );
+          linkListing(db, {
+            searchId: search.id,
+            listingId,
+            seq,
+            runId,
+            distanceMiles: distances.get(l.sourceListingId) ?? null,
+            at,
+          });
+        }
+      }
+      // Earlier finds of a local site whose place is now beyond the radius leave the results.
+      for (const o of outcomes) {
+        if (!o.radius) continue;
+        const kept = new Set(observed.map((x) => x.listingId));
+        const linked = getListings(db, searchListingIds(db, search.id));
+        const outside = [...linked.values()]
+          .filter((l) => l.source === o.result.source && !kept.has(l.id) && l.location)
+          .filter((l) => beyondRadius(l.location as string, o.radius as SearchLocation))
+          .map((l) => l.id);
+        o.result.outsideRadius += unlinkListings(db, search.id, outside);
       }
 
       // Step 6: classification and condition signals.

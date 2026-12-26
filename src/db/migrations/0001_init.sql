@@ -169,12 +169,31 @@ CREATE TABLE listings (
   seller            TEXT,                               -- never stored for eBay (design §7.7)
   mpn               TEXT,
   category          TEXT,
+  -- The price and shipping at the latest sighting: a copy of its newest listing_prices row.
+  price             REAL,
+  shipping          REAL,
+  -- The newest run that saw it, from any search. No foreign key: run ids are never reused, so the
+  -- number keeps ordering availability checks against sightings after its run is gone (design §5.2).
+  last_run_id       INTEGER,
   first_seen_at     TEXT    NOT NULL,
   last_seen_at      TEXT    NOT NULL,
   raw_json          TEXT,
   UNIQUE (source, source_listing_id),
   CHECK (source <> 'ebay' OR seller IS NULL)
 ) STRICT;
+CREATE INDEX listings_last_seen ON listings (last_seen_at);
+
+-- A listing's price history (design §5.1): a row when it's first seen and each time its price or
+-- shipping changes, from whichever search saw it. Goes only with the listing.
+CREATE TABLE listing_prices (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  run_id     INTEGER NOT NULL,                         -- no foreign key, as listings.last_run_id
+  price      REAL,
+  shipping   REAL,
+  seen_at    TEXT    NOT NULL
+) STRICT;
+CREATE INDEX listing_prices_listing ON listing_prices (listing_id, id);
 
 CREATE TABLE listing_details (
   listing_id  INTEGER PRIMARY KEY REFERENCES listings (id) ON DELETE CASCADE,
@@ -198,11 +217,18 @@ CREATE TABLE wants (
   max_price        REAL,
   condition        TEXT,
   params_json      TEXT    NOT NULL DEFAULT '{}',       -- source-settings overrides for its generated searches
-  status           TEXT    NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'found')),
+  status           TEXT    NOT NULL DEFAULT 'active'
+                     CHECK (status IN ('active', 'paused', 'found', 'archived')),
   schedule_minutes INTEGER,
   created_by       TEXT    NOT NULL CHECK (created_by IN ('user', 'agent')),
   created_at       TEXT    NOT NULL,
-  updated_at       TEXT    NOT NULL
+  updated_at       TEXT    NOT NULL,
+  -- When you or your assistant last used it (design §5.3); scheduled runs don't count.
+  last_used_at     TEXT    NOT NULL,
+  -- Archived after 90 days unused: its searches are deleted, and what it had found is kept here.
+  archived_at      TEXT,
+  snapshot_json    TEXT,
+  CHECK ((status = 'archived') = (archived_at IS NOT NULL))
 ) STRICT;
 
 -- The specific products a want targets (design §7.1). A want with none is a line want (line_key)
@@ -228,6 +254,8 @@ CREATE TABLE searches (
   created_by       TEXT    NOT NULL CHECK (created_by IN ('user', 'agent')),
   created_at       TEXT    NOT NULL,
   archived_at      TEXT,
+  -- When you or your assistant last used it (design §5.3); scheduled runs don't count.
+  last_used_at     TEXT    NOT NULL,
   CHECK ((kind = 'want') = (want_id IS NOT NULL))
 ) STRICT;
 CREATE INDEX searches_user ON searches (user_id);
@@ -245,17 +273,24 @@ CREATE TABLE runs (
   UNIQUE (search_id, seq)
 ) STRICT;
 
--- Facts ------------------------------------------------------------------------------------------
-
-CREATE TABLE observations (
-  run_id     INTEGER NOT NULL REFERENCES runs (id) ON DELETE CASCADE,
-  listing_id INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
-  price      REAL,
-  shipping   REAL,
-  position   INTEGER NOT NULL,
-  PRIMARY KEY (run_id, listing_id)
+-- Which searches found which listings (design §5.1): links only, no prices. A link not seen for
+-- 30 days lapses; deleting a search deletes its links and nothing else.
+CREATE TABLE search_listings (
+  search_id      INTEGER NOT NULL REFERENCES searches (id) ON DELETE CASCADE,
+  listing_id     INTEGER NOT NULL REFERENCES listings (id) ON DELETE CASCADE,
+  first_seq      INTEGER NOT NULL,                     -- the search's runs, by seq
+  last_seq       INTEGER NOT NULL,
+  last_run_id    INTEGER NOT NULL,
+  -- Miles from the search's location to the listing's place (local sites); NULL when unknown.
+  distance_miles REAL,
+  first_seen_at  TEXT    NOT NULL,
+  last_seen_at   TEXT    NOT NULL,
+  PRIMARY KEY (search_id, listing_id)
 ) STRICT;
-CREATE INDEX observations_listing ON observations (listing_id, run_id);
+CREATE INDEX search_listings_listing ON search_listings (listing_id);
+CREATE INDEX search_listings_last_seen ON search_listings (last_seen_at);
+
+-- Facts ------------------------------------------------------------------------------------------
 
 CREATE TABLE availability_checks (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -264,8 +299,8 @@ CREATE TABLE availability_checks (
   result     TEXT    NOT NULL CHECK (result IN ('live', 'gone', 'unknown')),
   method     TEXT    NOT NULL,
   detail     TEXT,
-  -- The newest run id when the check was recorded. Orders checks against observations without
-  -- timestamps (design §5.2): observations from later runs come after the check.
+  -- The newest run id when the check was recorded. Orders checks against sightings without
+  -- timestamps (design §5.2): a listing seen in a later run (listings.last_run_id) is back.
   after_run_id INTEGER
 ) STRICT;
 CREATE INDEX availability_checks_listing ON availability_checks (listing_id, id);
@@ -404,17 +439,6 @@ CREATE TABLE model_notes (
 ) STRICT;
 CREATE INDEX model_notes_model ON model_notes (model_id);
 
-CREATE TABLE purchases (
-  id               INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id          INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
-  listing_id       INTEGER REFERENCES listings (id) ON DELETE SET NULL,
-  model_id         INTEGER REFERENCES catalog_models (id),
-  price            REAL    NOT NULL,
-  condition        TEXT,
-  bought_at        TEXT    NOT NULL,
-  share            INTEGER NOT NULL DEFAULT 1 CHECK (share IN (0, 1))
-) STRICT;
-CREATE INDEX purchases_user ON purchases (user_id);
 
 -- Comparable cache (eBay asking: max 6 h, summaries only) and calibration ------------------------
 

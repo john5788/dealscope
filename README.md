@@ -242,7 +242,7 @@ Run Dealscope on a server (a VPS, or a machine at home) to reach it from anywher
 
 Every source is paced (one request at a time, at least 1.5 s apart; 0.25 s for eBay's official API, which has its own call limits) and backs off after errors. A source that blocks Dealscope (403, a challenge page, a login wall) is marked **blocked** on the Sources page and left alone until a manual "test now" succeeds. Dealscope never spoofs, solves CAPTCHAs, or uses proxies to get around a block.
 
-**Sold prices:** none of these sites offers real sold prices to a tool like this. Dealscope's comparables are, strongest first: local listings that disappeared or that you bought ("Bought it"), sales people report (you can tell your assistant "it sold for $450"), an estimate calibrated from eBay asking prices, and live eBay asking prices. Each is labeled for what it is. An asking price is never shown as a sold price.
+**Sold prices:** none of these sites offers real sold prices to a tool like this. Dealscope's comparables are, strongest first: local listings that disappeared, sales people report (you can tell your assistant "it sold for $450"), an estimate calibrated from eBay asking prices, and live eBay asking prices. Each is labeled for what it is. An asking price is never shown as a sold price.
 
 ## eBay setup
 

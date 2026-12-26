@@ -125,6 +125,19 @@ describe("match levels", () => {
     expect(level(want(), facts({}, { signals: ["for_parts"] })).level).toBe("likely");
   });
 
+  test("an unknown product whose title rules out every wanted product in its line is a mismatch", () => {
+    // "Fenix 8 47mm" when only the 51mm is wanted: the size says it isn't.
+    const said47 = facts({ modelId: null }, { title: "Garmin Fenix 8 47mm watch" });
+    const rulesOut = (id: number) => id === 2;
+    const judged = (w: WantSpec) =>
+      matchLevel(w, view(said47), scopeModels(w, MODELS), scopeLines(w, MODELS), rulesOut, lineOf);
+    expect(judged(want()).level).toBe("mismatch");
+    expect(judged(want()).reasons[0]).toContain("rules out the wanted products");
+    // Not when one of the wanted products in its line fits, nor for a whole-line want.
+    expect(judged(want({ productIds: [1, 2] })).level).toBe("likely");
+    expect(judged(want({ productIds: [], line: FENIX8.key })).level).toBe("likely");
+  });
+
   test("an unknown product outside the want's lines is a mismatch: a search's stray results", () => {
     const line = want({ productIds: [], line: FENIX8.key });
     // A drone, a wrestling figure: the title names no line the catalog knows.

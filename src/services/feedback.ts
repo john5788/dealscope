@@ -11,7 +11,7 @@ import {
   getFeedback,
   upsertFeedback,
 } from "../db/repo/feedback.ts";
-import { getListings, listingObservations } from "../db/repo/listings.ts";
+import { currentPrice, getListings } from "../db/repo/listings.ts";
 import { setMark } from "../db/repo/marks.ts";
 import type { Actor } from "../db/repo/searches.ts";
 import { FACTUAL_REASONS, PERSONAL_REASONS, type Reason } from "../domain/feedback.ts";
@@ -79,7 +79,7 @@ export function giveFeedback(
       'An assistant\'s factual reasons need a note saying what shows it, e.g. "photo 3 shows a cracked screen".',
     );
   }
-  const price = listingObservations(db, f.listingId).at(-1)?.price ?? null;
+  const price = currentPrice(db, f.listingId);
 
   return db.transaction((): FeedbackResult => {
     clearEffects(db, userId, f.listingId, f.by);

@@ -36,6 +36,7 @@ import {
   testSource,
   updateSettings,
 } from "../services/settings.ts";
+import { markUsed } from "../services/wants.ts";
 import { Id, ListOpts, listOf, op, page, typed } from "./op.ts";
 import { PlaceOut, Schedule, SourceLayer } from "./schemas.ts";
 
@@ -94,7 +95,20 @@ export const whatsChangedOp = op({
   mcp: { tool: "whats_changed" },
   permission: "member",
   writes: false,
-  handler: (ctx, i) => whatsChanged(ctx.env.db, ctx.caller.userId, i.since, i.limit),
+  handler(ctx, i) {
+    const r = whatsChanged(ctx.env.db, ctx.caller.userId, i.since, i.limit);
+    // Reading a search's or want's changes is a use of it (design §5.3).
+    markUsed(
+      ctx.env.db,
+      ctx.caller.userId,
+      {
+        searchIds: r.changes.flatMap((c) => (c.searchId !== null ? [c.searchId] : [])),
+        wantIds: r.changes.flatMap((c) => (c.wantId !== null ? [c.wantId] : [])),
+      },
+      ctx.at,
+    );
+    return r;
+  },
 });
 
 // --------------------------------------------------------------------------------- comparisons

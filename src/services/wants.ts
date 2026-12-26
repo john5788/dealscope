@@ -10,32 +10,40 @@ import {
   listingsInLineOnly,
   listingsWithCandidates,
 } from "../db/repo/classifications.ts";
-import {
-  getListings,
-  listingChecks,
-  listingObservations,
-  removeOrphanListings,
-} from "../db/repo/listings.ts";
+import { currentPrice, getListings, listingGone } from "../db/repo/listings.ts";
 import { listRuns } from "../db/repo/runs.ts";
-import { type Actor, insertSearch, listSearches, updateSearch } from "../db/repo/searches.ts";
+import {
+  type Actor,
+  deleteSearchRow,
+  insertSearch,
+  listSearches,
+  touchSearches,
+  updateSearch,
+  wantsOfSearches,
+} from "../db/repo/searches.ts";
 import {
   activeWants,
+  archiveWantRow,
   deleteWantRow,
   getWant,
   insertWant,
   listWants,
+  restoreWantRow,
+  setWantProducts,
+  touchWants,
   updateWant,
   updateWantParams,
   type WantPatch,
   type WantRow,
+  type WantSnapshot,
   wantMatchNoted,
   wantObservedListings,
 } from "../db/repo/wants.ts";
-import { type Catalog, classify, indexCatalog } from "../domain/classify.ts";
-import { isGone } from "../domain/derive.ts";
+import { type Catalog, classify, indexCatalog, titleRulesOut } from "../domain/classify.ts";
 import {
   generateQueries,
   isTemporary,
+  type ListingView,
   type MatchLevel,
   matchLevel,
   scopeLines,
@@ -284,6 +292,7 @@ export function editWant(
 ): WantRow {
   const want = getWant(db, userId, wantId);
   if (!want) throw new WantError("No such want.");
+  if (want.status === "archived") throw new WantError(ARCHIVED);
   const catalog = loadCatalog(db);
   if (patch.productIds !== undefined)
     patch = { ...patch, productIds: checkProducts(db, catalog, patch.productIds) };
@@ -303,7 +312,13 @@ export function editWant(
   return getWant(db, userId, wantId) as WantRow;
 }
 
-/** Replace a want's generated queries (you or the agent can edit them). Old searches are archived. */
+const ARCHIVED =
+  "This want is archived. Restore it first (restore_want), which rebuilds its searches.";
+
+/**
+ * Replace a want's generated queries (you or the agent can edit them). Searches for queries it no
+ * longer has are deleted: the listings they found keep their prices (design §5.1).
+ */
 export function setWantQueries(
   db: Database,
   userId: number,
@@ -313,15 +328,16 @@ export function setWantQueries(
 ): number[] {
   const want = getWant(db, userId, wantId);
   if (!want) throw new WantError("No such want.");
+  if (want.status === "archived") throw new WantError(ARCHIVED);
   const wanted = [...new Set(queries.map((q) => q.trim()).filter(Boolean))];
   if (wanted.length === 0 || wanted.length > 6) throw new WantError("Give one to six queries.");
   for (const q of wanted) parseQuery(q);
   return db.transaction(() => {
-    const existing = listSearches(db, userId, { wantId });
+    const existing = listSearches(db, userId, { wantId, includeArchived: true });
     for (const s of existing) {
-      if (!wanted.includes(s.query)) updateSearch(db, userId, s.id, { archivedAt: at });
+      if (!wanted.includes(s.query) || s.archived_at) deleteSearchRow(db, userId, s.id);
     }
-    const have = new Set(existing.map((s) => s.query));
+    const have = new Set(existing.filter((s) => !s.archived_at).map((s) => s.query));
     for (const q of wanted) {
       if (have.has(q)) continue;
       insertSearch(db, {
@@ -338,6 +354,24 @@ export function setWantQueries(
     }
     return listSearches(db, userId, { wantId }).map((s) => s.id);
   })();
+}
+
+/**
+ * matchLevel with the catalog's judgement of titles: a listing of unknown product whose title rules
+ * out every product a want names in its line is a mismatch, not likely (design §7.3).
+ */
+function judge(catalog: Catalog) {
+  const index = indexCatalog(catalog);
+  const lineOf = (id: number) => catalog.models.find((m) => m.id === id)?.line?.key ?? null;
+  return (spec: WantSpec, v: ListingView, scope: ReadonlySet<number>, lines: ReadonlySet<string>) =>
+    matchLevel(
+      spec,
+      v,
+      scope,
+      lines,
+      (id) => titleRulesOut({ title: v.title, mpn: null }, id, index),
+      lineOf,
+    );
 }
 
 export interface WantMatch {
@@ -379,8 +413,7 @@ function overMax(
   price?: number | null,
 ): boolean {
   if (want.maxPrice === null) return false;
-  const p =
-    price !== undefined ? price : (listingObservations(db, listingId).at(-1)?.price ?? null);
+  const p = price !== undefined ? price : currentPrice(db, listingId);
   return p !== null && p > want.maxPrice;
 }
 
@@ -395,8 +428,9 @@ export function wantMatches(db: Database, userId: number, wantId: number): WantM
   const views = viewsFor(db, userId, poolFor(db, want, spec, scope), catalog);
   const order: Record<MatchLevel, number> = { match: 0, likely: 1, mismatch: 2 };
   const out: WantMatch[] = [];
+  const level = judge(catalog);
   for (const v of views.values()) {
-    const r = matchLevel(spec, v, scope, lines);
+    const r = level(spec, v, scope, lines);
     out.push({ listingId: v.listingId, ...r });
   }
   // Mismatches are kept for transparency, but only those the want's own searches found: a
@@ -427,9 +461,7 @@ export function wantMatchCounts(
 ): Record<MatchLevel, number> {
   const out: Record<MatchLevel, number> = { match: 0, likely: 0, mismatch: 0 };
   for (const m of wantMatches(db, userId, wantId)) {
-    if (!isGone(listingChecks(db, m.listingId), listingObservations(db, m.listingId))) {
-      out[m.level] += 1;
-    }
+    if (!listingGone(db, m.listingId)) out[m.level] += 1;
   }
   return out;
 }
@@ -447,9 +479,7 @@ export function wantResults(
   opts: { includeGone?: boolean } = {},
 ): WantResult[] {
   const matches = wantMatches(db, userId, wantId).filter(
-    (m) =>
-      opts.includeGone ||
-      !isGone(listingChecks(db, m.listingId), listingObservations(db, m.listingId)),
+    (m) => opts.includeGone || !listingGone(db, m.listingId),
   );
   const levels = new Map(matches.map((m) => [m.listingId, { level: m.level, reasons: m.reasons }]));
   const scores = scoreListings(
@@ -493,13 +523,14 @@ export function noteWantMatches(
     wantIds?: readonly number[];
     runId: number | null;
     at: string;
-    /** Prices seen in a run that isn't finished yet, so not in the observations query. */
+    /** Prices seen in the run being written, as it saw them. */
     prices?: ReadonlyMap<number, number | null>;
   },
 ): number {
   const catalog = loadCatalog(db);
   const wants = activeWants(db).filter((w) => !opts.wantIds || opts.wantIds.includes(w.id));
   const only = opts.listingIds ? new Set(opts.listingIds) : null;
+  let judged: ReturnType<typeof judge> | null = null;
   let written = 0;
   for (const want of wants) {
     const spec = liveSpec(db, want);
@@ -510,7 +541,8 @@ export function noteWantMatches(
     if (pool.length === 0) continue;
     const views = viewsFor(db, want.userId, pool, catalog);
     for (const v of views.values()) {
-      const { level } = matchLevel(spec, v, scope, lines);
+      judged ??= judge(catalog);
+      const { level } = judged(spec, v, scope, lines);
       if (level === "mismatch" || wantMatchNoted(db, want.userId, want.id, v.listingId)) continue;
       // Over the max: not a match yet. Once a run sees it under, it's noted then.
       if (overMax(db, want, v.listingId, opts.prices?.get(v.listingId))) continue;
@@ -522,7 +554,7 @@ export function noteWantMatches(
         kind: "want_match",
         newValue: opts.prices?.has(v.listingId)
           ? (opts.prices.get(v.listingId) ?? null)
-          : (listingObservations(db, v.listingId).at(-1)?.price ?? null),
+          : currentPrice(db, v.listingId),
         runId: opts.runId,
         createdAt: opts.at,
       });
@@ -582,10 +614,11 @@ export function wantLevelsForListing(
   const view = viewsFor(db, userId, [listingId], catalog).get(listingId);
   if (!view) return [];
   const out: { wantId: number; name: string; level: MatchLevel; reasons: string[] }[] = [];
+  const level = judge(catalog);
   for (const want of listWants(db, userId)) {
     if (want.status !== "active") continue;
     const spec = liveSpec(db, want);
-    const r = matchLevel(
+    const r = level(
       spec,
       view,
       scopeModels(spec, catalog.models),
@@ -597,13 +630,122 @@ export function wantLevelsForListing(
   return out;
 }
 
-/** Delete a want with its generated searches; returns the want as it was. */
+/**
+ * Delete a want with its generated searches; returns the want as it was. The listings they found
+ * keep their prices; the daily cleanup removes those nothing else needs (design §5.3).
+ */
 export function deleteWant(db: Database, userId: number, wantId: number): WantRow {
   const want = getWant(db, userId, wantId);
   if (!want) throw new WantError("No such want.");
   deleteWantRow(db, userId, wantId);
-  removeOrphanListings(db);
   return want;
+}
+
+/**
+ * Note that the user or their assistant used searches and wants now (design §5.3): a search's
+ * want counts as used too. Scheduled runs never call this.
+ */
+export function markUsed(
+  db: Database,
+  userId: number,
+  used: { searchIds?: readonly number[]; wantIds?: readonly number[] },
+  at: string,
+): void {
+  const searchIds = used.searchIds ?? [];
+  if (searchIds.length) touchSearches(db, userId, searchIds, at);
+  const wantIds = [...(used.wantIds ?? []), ...wantsOfSearches(db, userId, searchIds)];
+  if (wantIds.length) touchWants(db, userId, wantIds, at);
+}
+
+/** What a want has found now, kept when it's archived (its listings may be pruned later). */
+export function wantSnapshot(db: Database, userId: number, wantId: number): WantSnapshot {
+  const up = wantMatches(db, userId, wantId).filter((m) => !listingGone(db, m.listingId));
+  const prices = up
+    .filter((m) => m.level === "match")
+    .map((m) => currentPrice(db, m.listingId))
+    .filter((p): p is number => p !== null)
+    .sort((a, b) => a - b);
+  return {
+    matches: up.filter((m) => m.level === "match").length,
+    likely: up.filter((m) => m.level === "likely").length,
+    bestPrice: prices[0] ?? null,
+    typicalPrice: prices.length ? (prices[Math.floor((prices.length - 1) / 2)] ?? null) : null,
+  };
+}
+
+/**
+ * Archive a want (design §5.3): what it found is kept as a snapshot, its searches are deleted, and
+ * it stops counting as an active want, so its listings lapse like any others. It stays in the list.
+ */
+export function archiveWant(db: Database, userId: number, wantId: number, at: string): WantRow {
+  const want = getWant(db, userId, wantId);
+  if (!want) throw new WantError("No such want.");
+  if (want.status === "archived") throw new WantError("This want is already archived.");
+  db.transaction(() => {
+    const snapshot = wantSnapshot(db, userId, wantId);
+    for (const s of listSearches(db, userId, { wantId, includeArchived: true }))
+      deleteSearchRow(db, userId, s.id);
+    archiveWantRow(db, userId, wantId, snapshot, at);
+  })();
+  return getWant(db, userId, wantId) as WantRow;
+}
+
+export interface WantRestored {
+  want: WantRow;
+  queries: string[];
+  searchIds: number[];
+  /** Products it named that the catalog no longer has: they're dropped from the want. */
+  removedProducts: number[];
+}
+
+/**
+ * Restore an archived want: active again, used now, with its queries generated afresh from today's
+ * catalog and rules (merged products followed, deleted ones dropped). The caller runs it.
+ */
+export function restoreWant(
+  db: Database,
+  userId: number,
+  wantId: number,
+  at: string,
+): WantRestored {
+  const want = getWant(db, userId, wantId);
+  if (!want) throw new WantError("No such want.");
+  if (want.status !== "archived") throw new WantError("This want isn't archived.");
+  const catalog = loadCatalog(db);
+  const live: number[] = [];
+  const removedProducts: number[] = [];
+  for (const id of want.productIds) {
+    const to = resolveModelId(db, id);
+    if (to === null || !catalog.models.some((m) => m.id === to)) removedProducts.push(id);
+    else if (!live.includes(to)) live.push(to);
+  }
+  const spec: WantSpec = { productIds: live, line: want.line, textFilter: want.textFilter };
+  if (spec.line && !catalog.models.some((m) => m.line?.key === spec.line)) spec.line = null;
+  if (isTemporary(spec) && !spec.textFilter)
+    throw new WantError(
+      "Nothing this want named is in the catalog any more. Create a new want instead.",
+    );
+  return db.transaction((): WantRestored => {
+    restoreWantRow(db, userId, wantId, at);
+    setWantProducts(db, wantId, live);
+    if (spec.line !== want.line) updateWant(db, userId, wantId, { line: spec.line }, at);
+    const queries = generateQueries(spec, catalog.models, partNumberQueries(db, catalog, live));
+    const searchIds = queries.map((q) =>
+      insertSearch(db, {
+        userId,
+        kind: "want",
+        wantId,
+        name: q,
+        query: q,
+        paramsJson: want.paramsJson,
+        scheduleMinutes: want.scheduleMinutes,
+        createdBy: want.createdBy,
+        createdAt: at,
+      }),
+    );
+    noteWantMatches(db, { wantIds: [wantId], at, runId: null });
+    return { want: getWant(db, userId, wantId) as WantRow, queries, searchIds, removedProducts };
+  })();
 }
 
 /**
@@ -664,7 +806,8 @@ export function restoreWantFields(db: Database, userId: number, before: WantRow,
         targetPrice: before.targetPrice,
         maxPrice: before.maxPrice,
         condition: before.condition,
-        status: before.status,
+        // Edits refuse archived wants, so the state undone to was never archived.
+        ...(before.status !== "archived" ? { status: before.status } : {}),
         scheduleMinutes: before.scheduleMinutes,
       },
       at,
@@ -698,6 +841,7 @@ export function setWantParams(
   at: string,
 ): void {
   const json = JSON.stringify(SearchParamsSchema.parse(params));
+  if (getWant(db, userId, wantId)?.status === "archived") throw new WantError(ARCHIVED);
   if (!updateWantParams(db, userId, wantId, json, at)) throw new WantError("No such want.");
   for (const s of listSearches(db, userId, { wantId }))
     updateSearch(db, userId, s.id, { paramsJson: json });

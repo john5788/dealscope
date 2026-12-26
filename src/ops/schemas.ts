@@ -35,7 +35,10 @@ export const SearchOut = z.object({
   expiresAt: z.string().nullable(),
   createdBy: Actor,
   createdAt: z.string(),
+  /** Archived searches don't run. A saved search unused for 90 days is archived (restore_search). */
   archivedAt: z.string().nullable(),
+  /** When you or your assistant last used it; scheduled runs don't count. */
+  lastUsedAt: z.string(),
   latestRun: RunSummary.nullable(),
   /** When the scheduler next runs this saved search; in the past means due now. */
   nextRunAt: z.string().nullable(),
@@ -91,13 +94,26 @@ export const WantOut = z.object({
   maxPrice: z.number().nullable(),
   condition: z.string().nullable(),
   params: SearchParamsSchema,
-  status: z.enum(["active", "paused", "found"]),
+  /** archived: unused for 90 days; its searches are gone until it's restored (restore_want). */
+  status: z.enum(["active", "paused", "found", "archived"]),
   scheduleMinutes: z.number().nullable(),
   /** When the scheduler next runs the want's searches (active wants with a schedule). */
   nextRunAt: z.string().nullable(),
   createdBy: Actor,
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** When you or your assistant last used it; 90 days unused and it's archived. */
+  lastUsedAt: z.string(),
+  archivedAt: z.string().nullable(),
+  /** An archived want: what it had found when archived (matches still up, best and middle price). */
+  snapshot: z
+    .object({
+      matches: z.number(),
+      likely: z.number(),
+      bestPrice: z.number().nullable(),
+      typicalPrice: z.number().nullable(),
+    })
+    .nullable(),
   queries: z.array(z.string()),
 });
 
@@ -108,6 +124,10 @@ export const ResultItemOut = z.object({
   url: z.string(),
   imageUrl: z.string().nullable(),
   location: z.string().nullable(),
+  /** Local sites: miles to its place, from the search or your home. Null when unknown or shipped. */
+  distanceMiles: z.number().nullable(),
+  /** A local site's listing whose place Dealscope can't find: kept, but check it before driving. */
+  distanceUnknown: z.boolean(),
   price: z.number().nullable(),
   shipping: z
     .number()

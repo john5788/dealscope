@@ -4,7 +4,7 @@
 import type { Database } from "bun:sqlite";
 import { loadCatalog } from "../db/repo/catalog.ts";
 import { factualReasonsFor, userFeedbackFor } from "../db/repo/feedback.ts";
-import { getListings, listingObservations, rawJsonFor } from "../db/repo/listings.ts";
+import { getListings, listingPrices, rawJsonFor } from "../db/repo/listings.ts";
 import { visibleModelNotes, visibleObservations } from "../db/repo/market.ts";
 import { getMarks } from "../db/repo/marks.ts";
 import { acceptedRules } from "../db/repo/preferences.ts";
@@ -45,13 +45,13 @@ export function scoreListings(
   const rules = acceptedRules(db, userId);
   const prices = new Map(
     listingIds.map((id) => {
-      const obs = listingObservations(db, id);
+      const l = listings.get(id);
       return [
         id,
         {
-          current: obs.at(-1)?.price ?? null,
-          shipping: obs.at(-1)?.shipping ?? null,
-          first: obs.find((o) => o.price !== null)?.price ?? null,
+          current: l?.price ?? null,
+          shipping: l?.shipping ?? null,
+          first: listingPrices(db, id).find((o) => o.price !== null)?.price ?? null,
         },
       ];
     }),
