@@ -308,7 +308,7 @@ export function conditionFromTitle(title: string): "new" | "used" {
 
 /**
  * How many units a title says it is: "2 Pack", "2-Pack", "2PK", "4pcs", "Pack of 2", "Set of 3",
- * "Lot of 2", "2x", "x2", "Pair", "Twin Pack", "(2) New …", "2 New Genuine …", "Two New …". 1 when it
+ * "Lot of 2", "2x", "x2", "Pair", "Twin Pack", "(2) New …", "2 New Genuine …", "Two New …", the smaller of "2/4 Pack". 1 when it
  * says no count. General English, not
  * product words: a 2-pack priced as one battery would double what one is worth.
  */
@@ -318,8 +318,15 @@ export function unitCount(title: string): number {
     /^(two|three|four|five|six|ten|twelve) (?:new|brand|genuine|oem|sealed|original|authentic) /.exec(
       t,
     )?.[1];
+  // "2/4 Pack": a listing offering either; its price is for the smaller one.
+  const either =
+    /(?:^|[^a-z0-9.])(\d{1,2}) ?(?:\/|or) ?(\d{1,2})[ -]?(?:pack|packs|pk|pks|pcs|pc)(?=[^a-z]|$)/.exec(
+      title.toLowerCase(),
+    );
   const n =
-    /(?:^| )(\d{1,2}) ?(?:pack|packs|pk|pks|pcs|pc|pieces|count|ct)(?: |$)/.exec(t)?.[1] ??
+    (either ? String(Math.min(Number(either[1]), Number(either[2]))) : undefined) ??
+    // "2 Pack3.5Ah": sellers run the next word on.
+    /(?:^| )(\d{1,2}) ?(?:pack|packs|pk|pks|pcs|pc|pieces|count|ct)(?= |\d|$)/.exec(t)?.[1] ??
     // "(2) New Genuine …", "Two (2) NEW …": a count in brackets.
     /\((\d{1,2})\)/.exec(title)?.[1] ??
     // "2 New Genuine …": a count leading the title, before words about the listing.

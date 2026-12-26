@@ -421,6 +421,38 @@ describe("a line whose names give capacities with a unit (M12 … 3.0Ah CP3.0)",
   });
 });
 
+describe("words written run together or apart", () => {
+  // One product's name says "Red Lithium", its siblings' and the sellers' "REDLITHIUM".
+  const line = { key: "milwaukee|m12", name: "Milwaukee M12" };
+  const model = (id: number, displayName: string, aliases: string[]): CatalogModel => ({
+    id,
+    key: `k${id}`,
+    brand: "milwaukee",
+    line,
+    displayName,
+    status: "established",
+    aliases,
+  });
+  const index = indexCatalog({
+    version: 1,
+    models: [
+      model(1, "Milwaukee M12 Lithium-Ion Battery Red (48-11-2420)", ["cp2.0", "2ah"]),
+      model(2, "Milwaukee M12 REDLITHIUM 2.5Ah Battery 48-11-2425", ["2.5ah"]),
+      model(3, "Milwaukee M12 REDLITHIUM 3.0 12V 3Ah Lithium-Ion Battery 48-11-2430", ["cp3.0"]),
+    ],
+    codes: new Map(),
+  });
+  const id = (title: string) =>
+    classify({ title, description: null, mpn: null, condition: null }, index).modelId;
+
+  test("a word run together is the product's own, not another edition of the line", () => {
+    expect(id("Milwaukee M12 REDLITHIUM CP2.0 Battery")).toBe(1);
+    expect(id("M12 REDLITHIUM 2.0 Compact Battery")).toBe(1);
+    expect(id("Milwaukee M12 Red Lithium CP2.0 battery")).toBe(1);
+    expect(id("Milwaukee M12 Red Lithium 3.0 battery")).toBe(3);
+  });
+});
+
 describe("part numbers in text", () => {
   test("hyphenated, slashed or long codes count; sizes, words and model names don't", () => {
     expect(codesIn("Milwaukee 48-11-1865 battery")).toContain("48111865");

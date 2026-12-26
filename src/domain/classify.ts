@@ -28,7 +28,7 @@ import { FOR_REACH, forWordAt } from "./text.ts";
  * whenever a change would sort a listing differently: at startup, listings classified under older
  * rules are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 11;
+export const CLASSIFY_RULES = 12;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -484,11 +484,20 @@ function editionAfter(
   return null;
 }
 
-/** The title says the product's own edition somewhere ("multi sport" for "multisport"), or it has none. */
+/**
+ * The title says the product's own edition somewhere ("multi sport" for "multisport", or run
+ * together with another of its words), or it has none.
+ */
 function saysEdition(tokens: readonly string[], p: IndexedProduct): boolean {
   const e = p.edition;
   if (!e) return true;
-  return tokens.some((t, i) => canonical(t) === e || canonical(t + (tokens[i + 1] ?? "")) === e);
+  return tokens.some(
+    (t, i) =>
+      canonical(t) === e ||
+      canonical(t + (tokens[i + 1] ?? "")) === e ||
+      // "REDLITHIUM" says the "Lithium" of a product named "… Lithium-Ion Battery Red".
+      (joinedOf(canonical(t), p.words)?.includes(e) ?? false),
+  );
 }
 
 /**
@@ -511,13 +520,43 @@ function otherEdition(
     return true;
   const w = editionAfter(tokens, span, brands);
   if (!w || !p.editions.has(w) || p.words.includes(w)) return false;
+  // Its own words run together: "REDLITHIUM" for a product named "… Lithium-Ion Battery Red".
+  if (joinedOf(w, p.words)) return false;
   // "XC 6.0" for a product named "XC6.0".
   return !p.words.some((x) => x.startsWith(w) && /^\d/.test(x.slice(w.length)));
 }
 
 /** The product's own words the title has. */
 function wordsIn(title: readonly string[], numbers: TitleNumbers, p: IndexedProduct): string[] {
-  return p.words.filter((w) => hasWord(title, numbers, p, w));
+  const spelled = spelledAs(title, p);
+  return p.words.filter((w) => hasWord(spelled, numbers, p, w));
+}
+
+/**
+ * Two of the product's words a title word runs together ("redlithium" for its "red" and
+ * "lithium"), in either order: sellers and catalogue titles write such words both ways.
+ */
+function joinedOf(t: string, words: readonly string[]): [string, string] | null {
+  for (const a of words) {
+    if (a.length < 2 || !t.startsWith(a)) continue;
+    const b = t.slice(a.length);
+    if (b.length >= 2 && words.includes(b)) return [a, b];
+  }
+  return null;
+}
+
+/**
+ * The title's words, plus the product's words it writes another way: run together ("REDLITHIUM"
+ * for "Red Lithium") or apart ("Red Lithium" for "REDLITHIUM").
+ */
+function spelledAs(title: readonly string[], p: IndexedProduct): string[] {
+  const out = [...title];
+  for (const t of title) out.push(...(joinedOf(t, p.words) ?? []));
+  for (let i = 0; i + 1 < title.length; i++) {
+    const both = `${title[i]}${title[i + 1]}`;
+    if (p.words.includes(both)) out.push(both);
+  }
+  return out;
 }
 
 /**
@@ -526,10 +565,16 @@ function wordsIn(title: readonly string[], numbers: TitleNumbers, p: IndexedProd
  * words state it ("6.0" for "xc6.0").
  */
 function against(title: readonly string[], p: IndexedProduct): number {
+  // A word that is the product's own written another way says nothing against it.
+  const apart = new Set<string>();
+  for (let i = 0; i + 1 < title.length; i++)
+    if (p.words.includes(`${title[i]}${title[i + 1]}`))
+      apart.add(title[i] as string).add(title[i + 1] as string);
   let n = 0;
   for (const t of new Set(title)) {
     const w = canonical(t);
     if (!p.vocabulary.has(w) || p.words.includes(w)) continue;
+    if (apart.has(t) || joinedOf(w, p.words)) continue;
     const nums = numbersOf(w);
     if (nums.length && nums.every((x) => p.numbers.has(x))) continue;
     n++;

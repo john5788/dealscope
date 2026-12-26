@@ -58,6 +58,8 @@ const titles = [
     "Sony A7R3 body",
     "Battery Pack for M18",
     "2X M18 USB Power Source for Milwaukee 18V Battery Charger",
+    "Milwaukee M18 REDLITHIUM HIGHOUTPUT XC6.0 Battery",
+    "Milwaukee M18 Red Lithium High Output 6.0 battery",
   ]),
 ].sort();
 
@@ -73,8 +75,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 11,
-      answers: "ea599135f6dc7a05",
+      rules: 12,
+      answers: "270f5d6cc87e71fb",
     });
   });
 });

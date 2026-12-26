@@ -290,6 +290,10 @@ describe("unitCount: how many units a title says it is", () => {
       ["2 New Genuine Milwaukee M12 CP2.0 Batteries", 2],
       ["Two (2) NEW Milwaukee M12 CP2.0 Batteries 48-11-2420", 2],
       ["Three Brand New Garmin bands", 3],
+      ["Milwaukee M12 2/4 Pack CP3.0 Battery", 2],
+      ["M12 Battery 2 or 4 Pack", 2],
+      ["2 Pack3.5Ah12V Battery for M12", 2],
+      ["Milwaukee M12 12 Pack", 12],
     ] as const)
       expect([title, unitCount(title)]).toEqual([title, n]);
   });
