@@ -27,6 +27,7 @@ import {
   setWantQueries,
   WantError,
   wantFromListing,
+  wantLevelsForListing,
   wantMatches,
   wantResults,
 } from "../src/services/wants.ts";
@@ -215,6 +216,18 @@ describe("creating wants", () => {
 });
 
 describe("matches", () => {
+  test("a listing tells the want's level only when the want's results draw on it", () => {
+    const w = createWant(db, me, { productIds: [f51], createdBy: "user" }, T0);
+    // One of its products, perhaps: among its results, and likely in get_listing.
+    const maybe = listing("Garmin Fenix 8 smartwatch");
+    expect(wantMatches(db, me, w.wantId).map((m) => m.listingId)).toContain(maybe);
+    expect(wantLevelsForListing(db, me, maybe).map((l) => l.level)).toEqual(["likely"]);
+    // Only the line, found by no search of the want's: in neither.
+    const lineOnly = listing("Garmin Fenix 8 2024 model");
+    expect(wantMatches(db, me, w.wantId).map((m) => m.listingId)).not.toContain(lineOnly);
+    expect(wantLevelsForListing(db, me, lineOnly)).toEqual([]);
+  });
+
   test("levels over the shared pool, matches first; new matches are noted once", () => {
     const exact = listing("Garmin Fenix 8 51mm AMOLED");
     const someFenix = listing("Garmin Fenix 8 watch");

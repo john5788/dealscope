@@ -4,10 +4,16 @@
 // guess, and such listings are kept everywhere.
 import type { Database } from "bun:sqlite";
 import { type ListingRow, linkDistances } from "../db/repo/listings.ts";
-import { getUserSettings } from "../db/repo/settings.ts";
+import { getUserSettings, getUserSourceLayers } from "../db/repo/settings.ts";
 import { beyondRadius, placeDistance } from "../domain/places.ts";
-import { overrideFor, type SearchParams, searchLocation } from "../domain/source-settings.ts";
+import {
+  overrideFor,
+  type SearchParams,
+  type SourceLayer,
+  searchLocation,
+} from "../domain/source-settings.ts";
 import { isSourceName, SOURCES } from "../sources/registry.ts";
+import type { Source } from "../sources/types.ts";
 
 export interface Distance {
   /** Miles to the listing's place; null when unknown or not a local site. */
@@ -63,15 +69,36 @@ export function beyondRadiusOf(
   params: SearchParams,
 ): (l: Pick<ListingRow, "source" | "location">) => boolean {
   const user = getUserSettings(db, userId);
+  const layers = getUserSourceLayers(db, userId);
   const bySource = new Map<string, ReturnType<typeof searchLocation>>();
   return (l) => {
-    if (!l.location || !isLocalSource(l.source)) return false;
-    if (!bySource.has(l.source))
+    if (!l.location || !isSourceName(l.source) || !isLocalSource(l.source)) return false;
+    if (!bySource.has(l.source)) {
+      const override = overrideFor(params, l.source);
       bySource.set(
         l.source,
-        searchLocation(user.home, user.radiusMiles, overrideFor(params, l.source)),
+        keepsAll(SOURCES[l.source], layers.get(l.source), override)
+          ? null
+          : searchLocation(user.home, user.radiusMiles, override),
       );
+    }
     const at = bySource.get(l.source);
     return at != null && beyondRadius(l.location, at);
   };
+}
+
+/** Whether a source's settings, yours and the search's, keep every listing however far. */
+function keepsAll(
+  source: Source<unknown>,
+  user: SourceLayer | undefined,
+  override: SourceLayer,
+): boolean {
+  if (!source.keepsBeyondRadius) return false;
+  try {
+    return source.keepsBeyondRadius(
+      source.settings.parse({ ...(user?.options ?? {}), ...(override.options ?? {}) }),
+    );
+  } catch {
+    return false;
+  }
 }

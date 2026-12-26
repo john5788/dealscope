@@ -349,6 +349,53 @@ describe("titleRulesOut: what a want asks of a title whose product isn't known",
   });
 });
 
+describe("a line whose names give capacities with a unit (M12 … 3.0Ah CP3.0)", () => {
+  const line = { key: "milwaukee|m12", name: "Milwaukee M12" };
+  const names: [string, string][] = [
+    ["Milwaukee M12 12V REDLITHIUM 2.0Ah CP2.0 Battery Pack", "48112420"],
+    ["Milwaukee M12 12V REDLITHIUM 4.0Ah XC4.0 Battery Pack", "48112440"],
+    ["Milwaukee M12 12V REDLITHIUM 3.0Ah CP3.0 Battery Pack", "48112430"],
+    ["Milwaukee M12 12V REDLITHIUM 1.5Ah CP1.5 Battery Pack", "48112401"],
+  ];
+  const models: CatalogModel[] = names.map(([displayName], i) => ({
+    id: i + 1,
+    key: `m12-${i + 1}`,
+    brand: "milwaukee",
+    line,
+    displayName,
+    status: "established",
+    aliases: [],
+  }));
+  const m12 = indexCatalog({
+    version: 1,
+    models,
+    codes: new Map(names.map(([, code], i) => [code, i + 1])),
+  });
+  const CP3 = 3;
+  const sort = (title: string) =>
+    classify({ title, description: null, mpn: null, condition: "used" }, m12).modelId;
+  const out = (title: string) =>
+    models.filter((m) => titleRulesOut({ title, mpn: null }, m.id, m12)).map((m) => m.id);
+
+  test("a fraction beside the shared 12V isn't the 3.0Ah", () => {
+    expect(sort('Milwaukee 2457-20 M12 12V 3/8" Inch Cordless Ratchet (Tool Only)')).toBeNull();
+    expect(sort('Milwaukee 2407-20 M12 12V Cordless 3/8" Drill With Battery')).toBeNull();
+    expect(sort("Milwaukee M12 12V 3.0Ah battery")).toBe(CP3);
+  });
+
+  test("another capacity written with its unit rules the product out", () => {
+    expect(out("4 Pack Milwaukee M12 B6 M12 12V 6.0Ah RedLithium-Ion Battery")).toEqual([
+      1, 2, 3, 4,
+    ]);
+  });
+
+  test("a charger's part number beside the wanted capacity doesn't rule it out", () => {
+    expect(out("Milwaukee M12 CP3.0 & CP1.5 batteries with charger 48-59-2401")).toEqual([1, 2]);
+    // Without the capacity, the other part number still does.
+    expect(out("Milwaukee M12 battery 48-59-2401")).toContain(CP3);
+  });
+});
+
 describe("part numbers in text", () => {
   test("hyphenated, slashed or long codes count; sizes, words and model names don't", () => {
     expect(codesIn("Milwaukee 48-11-1865 battery")).toContain("48111865");

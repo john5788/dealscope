@@ -130,6 +130,11 @@ export interface Source<S = unknown> {
    * search's radius are dropped, since some sites pad results with farther ones.
    */
   local?: boolean;
+  /**
+   * Whether these settings keep every listing, however far: Craigslist with "within my radius"
+   * off ("any") shows whole regions. Its radius isn't applied then; distances still are.
+   */
+  keepsBeyondRadius?(settings: S): boolean;
   /** What its details never include, said wherever they're shown ("no description logged out"). */
   detailsLimit?: string;
 }

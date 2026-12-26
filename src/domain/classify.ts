@@ -68,6 +68,8 @@ interface IndexedProduct {
   phrases: string[][];
   /** Every number its name states ("6.0" in "XC6.0", "51" in "51mm"), siblings' shared ones too. */
   numbers: Set<number>;
+  /** The numbers its name states as bare whole words ("2" in "2 pack"): a bare number says them. */
+  plain: Set<number>;
   /** Every size its name states ("51mm", "6ah"), shared ones too: a title can contradict them. */
   sizes: string[];
   /** Every decimal its name states ("6.0" in "XC6.0"): a title's "5.0" contradicts it. */
@@ -246,6 +248,7 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
       if (words.length) phrases.push(words);
     }
     const numbers = new Set([...own].flatMap(numbersOf));
+    const plain = new Set([...own].filter((w) => /^\d+$/.test(w)).map(Number));
     const sizes = [...own].filter((w) => isUnitToken(w));
     const decimals = new Set(decimalsOf([...own]));
     const nameTokens = titleTokens(m.displayName);
@@ -257,6 +260,7 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
       words: [...own],
       phrases,
       numbers,
+      plain,
       sizes,
       decimals,
       generation,
@@ -311,20 +315,28 @@ function lineWords(line: ProductLine, brand: string): string[] {
 }
 
 /**
- * The numbers a title states: every number on its own ("3" in "3/8 in.", "6.0"), and the measured
- * ones, written with a decimal or a unit ("6.0", "xc6.0", "3ah"). A whole number alone is often a
- * fraction or a count ("3/8", "3-Tool", "3 Pack"), never a capacity like "3.0".
+ * The numbers a title states: every number on its own ("3" in "3/8 in.", "6.0"), the decimals as
+ * the seller wrote them ("6.0" in "6.0Ah"), and the measured ones, the decimals and every number
+ * with a unit ("3ah", "12v"). A whole number alone is often a fraction or a count ("3/8", "3-Tool",
+ * "3 Pack"), never a capacity or a size.
  */
 interface TitleNumbers {
   all: ReadonlySet<number>;
+  decimals: ReadonlySet<number>;
   measured: ReadonlySet<number>;
 }
 
-function titleNumbers(tokens: readonly string[]): TitleNumbers {
+function titleNumbers(text: string, tokens: readonly string[]): TitleNumbers {
+  // Tokens write "6.0Ah" as "6ah", so the decimals come from the text too.
+  const decimals = new Set([
+    ...decimalsOf(tokens),
+    ...[...text.matchAll(/\d+\.\d+/g)].map((m) => Number(m[0])),
+  ]);
   return {
     all: new Set(tokens.filter((t) => /^\d+(?:\.\d+)?$/.test(t)).map((t) => Number(t))),
+    decimals,
     measured: new Set([
-      ...decimalsOf(tokens),
+      ...decimals,
       ...tokens.flatMap((t) => {
         const u = unitOf(t);
         return u ? [u.number] : [];
@@ -333,22 +345,23 @@ function titleNumbers(tokens: readonly string[]): TitleNumbers {
   };
 }
 
-/** Whether a title's number stands for the product's: a decimal of its name ("3.0" in "CP3.0") only when measured. */
-function agrees(numbers: TitleNumbers, n: number, decimal: boolean): boolean {
-  return decimal ? numbers.measured.has(n) : numbers.all.has(n);
+/**
+ * Whether a title's number stands for one the product's name states: a bare number ("2 pack")
+ * by any number, a measured one ("CP3.0", "3.0Ah", "51mm") only by a measured one.
+ */
+function agrees(numbers: TitleNumbers, p: IndexedProduct, n: number): boolean {
+  return p.plain.has(n) ? numbers.all.has(n) : numbers.measured.has(n);
 }
 
 /**
  * Whether the title has this product word: the word itself, or its number alone ("6.0" for "6ah"
- * or "xc6.0", since titles often leave the unit or the prefix off). A decimal ("xc6.0") needs a
- * measured number: "3/8 in." and "3-Tool" don't say "CP3.0".
+ * or "xc6.0", since titles often leave the unit or the prefix off). The title's number must be
+ * measured: "3/8 in." and "3-Tool" don't say "CP3.0" or "3.0Ah".
  */
 function hasWord(title: readonly string[], numbers: TitleNumbers, word: string): boolean {
   if (title.includes(word) || title.some((t) => canonical(t) === word)) return true;
   const n = /^[a-z]*(\d+(?:\.\d+)?)[a-z]*$/.exec(word);
-  return (
-    n !== null && /[a-z]/.test(word) && agrees(numbers, Number(n[1]), /\./.test(n[1] as string))
-  );
+  return n !== null && /[a-z]/.test(word) && numbers.measured.has(Number(n[1]));
 }
 
 /** A measured product word the title contradicts: "47mm" in the title for a 51mm product. */
@@ -362,20 +375,35 @@ function contradicts(title: readonly string[], word: string): boolean {
 }
 
 /** The title states a size or a capacity the product doesn't have: "47mm" for a 51mm, "5.0" for 6.0. */
-function contradicted(title: readonly string[], p: IndexedProduct): boolean {
+function contradicted(title: readonly string[], numbers: TitleNumbers, p: IndexedProduct): boolean {
   if (p.sizes.some((w) => contradicts(title, w))) return true;
-  return p.decimals.size > 0 && decimalsOf(title).some((d) => !p.decimals.has(d));
+  return p.decimals.size > 0 && [...numbers.decimals].some((d) => !p.decimals.has(d));
 }
 
 /**
- * The title states sizes or capacities, and none is the product's: "4.0" for the 3.0, but not
- * "4.0 3.0 2.0 and 1.5 batteries", which offers it among others.
+ * For a want: the title states another size or capacity, and not the product's own alongside it.
+ * "4.0" or "6.0Ah" rules out the 3.0; "4.0 3.0 2.0 and 1.5 batteries" offers it among others.
+ * Judged size by size: a "12V" every sibling shares says nothing for the "3.0Ah".
  */
-function statesNoneOf(title: readonly string[], p: IndexedProduct): boolean {
-  if (!contradicted(title, p)) return false;
-  const own =
-    p.sizes.some((w) => title.includes(w)) || decimalsOf(title).some((d) => p.decimals.has(d));
-  return !own;
+function statesNoneOf(title: readonly string[], numbers: TitleNumbers, p: IndexedProduct): boolean {
+  const sizeOut = p.sizes.some((w) => contradicts(title, w) && !title.includes(w));
+  const decimalOut =
+    p.decimals.size > 0 &&
+    [...numbers.decimals].some((d) => !p.decimals.has(d)) &&
+    ![...numbers.decimals].some((d) => p.decimals.has(d));
+  return sizeOut || decimalOut;
+}
+
+/** The title states a size or capacity that tells this product from its siblings: "CP3.0", "3.0Ah". */
+function statesOwnMeasure(
+  title: readonly string[],
+  numbers: TitleNumbers,
+  p: IndexedProduct,
+): boolean {
+  return (
+    [...numbers.decimals].some((d) => p.decimals.has(d)) ||
+    p.sizes.some((w) => p.vocabulary.has(w) && title.includes(w))
+  );
 }
 
 /**
@@ -509,7 +537,7 @@ export function classify(
     const stated = [...normalizeMpns(listing.mpn), ...codesIn(listing.title)].filter(
       (c) => !c.startsWith("G"),
     );
-    const numbers = titleNumbers(tokens);
+    const numbers = titleNumbers(listing.title, tokens);
     let scored: {
       p: IndexedProduct;
       score: number;
@@ -528,7 +556,7 @@ export function classify(
         if (otherEdition(tokens, span, p, index.brands)) continue;
         at = span.start;
       }
-      if (contradicted(tokens, p) || otherCode(stated, p)) continue;
+      if (contradicted(tokens, numbers, p) || otherCode(stated, p)) continue;
       // How much of its own words the title has. Without a line, one of its names must be there,
       // every word of it.
       const has = wordsIn(tokens, numbers, p);
@@ -575,11 +603,11 @@ export function classify(
         const gen = generationAfter(tokens, span);
         if (p.generation && gen && gen !== p.generation) continue;
         if (otherEdition(tokens, span, p, index.brands)) continue;
-        if (contradicted(tokens, p) || otherCode(stated, p)) continue;
+        if (contradicted(tokens, numbers, p) || otherCode(stated, p)) continue;
         if (
           [...numbers.all].every(
             (n) =>
-              (p.numbers.has(n) && agrees(numbers, n, p.decimals.has(n))) ||
+              (p.numbers.has(n) && agrees(numbers, p, n)) ||
               p.lineTokens.some((t) => t === String(n)),
           )
         )
@@ -664,7 +692,12 @@ export function titleRulesOut(
   const stated = [...normalizeMpns(listing.mpn), ...codesIn(listing.title)].filter(
     (c) => !c.startsWith("G"),
   );
-  return statesNoneOf(tokens, p) || otherCode(stated, p);
+  const numbers = titleNumbers(listing.title, tokens);
+  // A lot may name another item's part number (a charger's) beside the product's own capacity.
+  return (
+    statesNoneOf(tokens, numbers, p) ||
+    (otherCode(stated, p) && !statesOwnMeasure(tokens, numbers, p))
+  );
 }
 
 /** Where a product's name starts in a title: its line, else its own name. */

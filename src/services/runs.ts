@@ -307,7 +307,9 @@ async function runSource(
   }
 
   result.fetched = fetched.length;
-  if (source.local && eff.location && result.pages > 0) radius = eff.location;
+  // Whether its radius applies: not when your settings ask for everything (Craigslist's "any").
+  const filtered = source.local === true && !source.keepsBeyondRadius?.(eff.options);
+  if (filtered && eff.location && result.pages > 0) radius = eff.location;
   const seen = new Set<string>();
   const listings: RawListing[] = [];
   for (const l of fetched) {
@@ -327,7 +329,7 @@ async function runSource(
     }
     if (source.local && eff.location) {
       const place = l.location ? placeDistance(l.location, eff.location) : null;
-      if (place && place.edgeMiles > eff.location.radiusMiles) {
+      if (filtered && place && place.edgeMiles > eff.location.radiusMiles) {
         result.outsideRadius++;
         far.add(l.sourceListingId);
         continue;

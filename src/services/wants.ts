@@ -638,12 +638,11 @@ export function wantLevelsForListing(
   for (const want of listWants(db, userId)) {
     if (want.status !== "active" || farFor(db, want)(row)) continue;
     const spec = liveSpec(db, want);
-    const r = level(
-      spec,
-      view,
-      scopeModels(spec, catalog.models),
-      scopeLines(spec, catalog.models),
-    );
+    const scope = scopeModels(spec, catalog.models);
+    // Only listings the want's results draw on: a listing in its line that another search found
+    // isn't among them, so it isn't "likely" here either.
+    if (!poolFor(db, want, spec, scope).includes(listingId)) continue;
+    const r = level(spec, view, scope, scopeLines(spec, catalog.models));
     if (r.level !== "mismatch" && !overMax(db, want, listingId))
       out.push({ wantId: want.id, name: want.name, level: r.level, reasons: r.reasons });
   }

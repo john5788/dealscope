@@ -4,11 +4,11 @@
 // prunes what nothing needs. Fake sources, no network.
 import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
-import { listingPrices, searchSpans } from "../src/db/repo/listings.ts";
+import { listingPrices, searchSpans, upsertListing } from "../src/db/repo/listings.ts";
 import { setMark } from "../src/db/repo/marks.ts";
 import { newestRunId } from "../src/db/repo/runs.ts";
 import { deleteSearchRow, getSearch, insertSearch } from "../src/db/repo/searches.ts";
-import { setHome } from "../src/db/repo/settings.ts";
+import { setHome, setUserSourceLayer } from "../src/db/repo/settings.ts";
 import { getWant } from "../src/db/repo/wants.ts";
 import { findPlaces, type Place } from "../src/domain/places.ts";
 import { cleanup } from "../src/services/cleanup.ts";
@@ -269,6 +269,63 @@ describe("the radius on a local site", () => {
     db.run("UPDATE searches SET params_json = '{}' WHERE id = ?", [s]);
     const r = await run(s);
     expect(r.sources[0]).toMatchObject({ fetched: 2, kept: 1, outsideRadius: 1 });
+  });
+
+  test("a site whose settings ask for everything keeps listings however far", async () => {
+    // Craigslist's "within my radius" off ("any"): the whole region, with distances.
+    fb.local = true;
+    fb.keepsBeyondRadius = (o) => o.flavor === "any";
+    const at = (id: string, location: string) => ({ ...item(id, 200), location });
+    const search = (flavor: string) =>
+      insertSearch(db, {
+        userId: me,
+        kind: "saved",
+        name: flavor,
+        query: "garmin fenix",
+        paramsJson: JSON.stringify({ sources: { facebook: { options: { flavor } } } }),
+        createdBy: "user",
+        createdAt: T0,
+      });
+    fb.script = [
+      page(at("near", "Round Rock, TX"), at("far", "Dallas, TX")),
+      page(at("near", "Round Rock, TX"), at("far", "Dallas, TX")),
+    ];
+    const any = search("any");
+    expect((await run(any)).sources[0]).toMatchObject({ kept: 2, outsideRadius: 0 });
+    const d = db
+      .query<{ d: number | null }, [number, number]>(
+        "SELECT distance_miles AS d FROM search_listings WHERE search_id = ? AND listing_id = ?",
+      )
+      .get(any, listingId("far"))?.d;
+    expect(d).toBeGreaterThan(150);
+    const within = search("plain");
+    expect((await run(within)).sources[0]).toMatchObject({ kept: 1, outsideRadius: 1 });
+  });
+
+  test("a want keeps far Craigslist listings only when its settings ask for the whole region", () => {
+    const w = createWant(db, me, { spec: "garmin fenix words", createdBy: "user" }, T0);
+    const far = upsertListing(
+      db,
+      {
+        source: "craigslist",
+        sourceListingId: "cl-far",
+        url: "https://example.test/cl-far",
+        title: "Garmin Fenix words",
+        imageUrl: null,
+        location: "Dallas, TX",
+        condition: "used",
+        seller: null,
+        mpn: null,
+        category: null,
+        rawJson: null,
+      },
+      T0,
+    );
+    const shown = () => wantMatches(db, me, w.wantId).some((m) => m.listingId === far);
+    setUserSourceLayer(db, me, "craigslist", { options: { withinRadius: true } }, T0);
+    expect(shown()).toBe(false);
+    setUserSourceLayer(db, me, "craigslist", { options: { withinRadius: false } }, T0);
+    expect(shown()).toBe(true);
   });
 
   test("a want leaves out what a wider search found beyond its own radius", async () => {

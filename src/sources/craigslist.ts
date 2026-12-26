@@ -373,6 +373,8 @@ export const craigslist: Source<CraigslistSettings> = {
   name: "craigslist",
   displayName: "Craigslist",
   local: true,
+  // "Within my radius" on: Dealscope's radius. Off ("any"): the whole of each region.
+  keepsBeyondRadius: (s) => !s.withinRadius,
   capabilities: new Set(["search", "paging", "availability", "details"]),
   settings: craigslistSettings,
   configured: () => ({ ok: true }),
