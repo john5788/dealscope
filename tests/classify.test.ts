@@ -385,6 +385,18 @@ describe("a line whose names give capacities with a unit (M12 … 3.0Ah CP3.0)",
     expect(sort("Milwaukee M12 12V 3.0Ah battery")).toBe(CP3);
   });
 
+  test("only the line known, and what it's for named: an accessory", () => {
+    const flags = (title: string) =>
+      classify({ title, description: null, mpn: null, condition: "used" }, m12).flags;
+    expect(
+      flags("2X M12 USB Power Source for Milwaukee 12V Battery Charger Portable Power Supply"),
+    ).toContain("accessory");
+    expect(flags("M12 battery adapter for M12")).toContain("accessory");
+    // The battery itself, said again for what it fits; and "for" naming nothing of the line.
+    expect(flags("Milwaukee M12 3.0Ah Battery Pack for M12 tools")).not.toContain("accessory");
+    expect(flags("Milwaukee M12 drill, perfect for weekend projects")).not.toContain("accessory");
+  });
+
   test("a size in another unit isn't the capacity", () => {
     expect(sort('Milwaukee 2554-20 M12 FUEL 1/2" Stubby Impact Wrench')).toBeNull();
     expect(sort('Milwaukee 2522-20 M12 FUEL 3" Compact Cut Off Tool')).toBeNull();

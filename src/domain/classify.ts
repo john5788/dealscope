@@ -28,7 +28,7 @@ import { FOR_REACH, forWordAt } from "./text.ts";
  * whenever a change would sort a listing differently: at startup, listings classified under older
  * rules are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 10;
+export const CLASSIFY_RULES = 11;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -678,6 +678,11 @@ export function classify(
   if (model && !product) product = productStart(tokens, model);
 
   if (isAccessory(tokens, product ?? forProduct(tokens, index))) flags.add("accessory");
+  // Only the line is known, and the title says what it's for: "2X M12 USB Power Source for
+  // Milwaukee 12V Battery" is an accessory, as catalog learning reads it. A product of the line
+  // ("M12 3.0Ah Battery Pack for M12 tools") has its words before "for", so it never gets here.
+  if (modelId === null && candidates.length === 0 && line && forTheLine(tokens, line, index))
+    flags.add("accessory");
 
   return {
     modelId,
@@ -741,6 +746,17 @@ function isAccessory(tokens: readonly string[], product: { start: number } | nul
   if (forWordAt(tokens, 0)) return true;
   if (!product) return false;
   for (let i = 1; i < product.start; i++) if (forWordAt(tokens, i)) return true;
+  return false;
+}
+
+/** The title says it's "for" a brand, a family or the line itself ("for Milwaukee 12V", "for M12"). */
+function forTheLine(tokens: readonly string[], line: string, index: CatalogIndex): boolean {
+  const own = new Set(index.lines.find((l) => l.key === line)?.tokens ?? []);
+  for (let i = 1; i < tokens.length; i++) {
+    if (!forWordAt(tokens, i)) continue;
+    const after = tokens.slice(i + 1, i + 1 + FOR_REACH);
+    if (after.some((t) => index.brands.has(t) || index.families.has(t) || own.has(t))) return true;
+  }
   return false;
 }
 
