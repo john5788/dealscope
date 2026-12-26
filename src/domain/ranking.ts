@@ -14,7 +14,7 @@ import { forTheSearched, modelCheck, titleSimilarity } from "./text.ts";
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
-  version: 7,
+  version: 8,
   relevance: 20,
   relevanceWithoutQuery: 15,
   priceNeutral: 25,
@@ -32,6 +32,12 @@ export const RANKING_WEIGHTS = {
    * one, in a search, the share its title matches the search, and none in a want.
    */
   candidatesPriceShare: 0.5,
+  /**
+   * "One of these products" priced under this share of the cheapest of them is more likely another
+   * item (a charger, a part) than a bargain: its price isn't credited. As a known product's range
+   * calls a possible scam (estimate.ts isOutlier), without calling it one.
+   */
+  candidatesFloorShare: 0.7,
   conditionNew: 8,
   conditionUsed: 4,
   freeShipping: 5,
@@ -251,6 +257,16 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     if (input.outlier && !input.auction) {
       pricePoints = w.outlierPrice;
       priceWarnings.push("far below the comparable range: possible scam or broken unit");
+    } else if (
+      input.identity === "candidates" &&
+      input.comparable &&
+      !input.auction &&
+      total < w.candidatesFloorShare * input.comparable.low
+    ) {
+      pricePoints = w.outlierPrice;
+      priceWarnings.push(
+        `far below ${input.comparable.label} (the cheapest ${money(input.comparable.low)}): likely another item, a part or a broken unit`,
+      );
     } else if (
       !input.comparable &&
       against &&

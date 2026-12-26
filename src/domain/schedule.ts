@@ -57,7 +57,7 @@ export interface HealthLike {
 }
 
 export interface SourceHold {
-  /** When scheduled runs use the source again; null: not until a manual test succeeds. */
+  /** When runs use the source again; null: not until a test succeeds. */
   until: string | null;
   reason: string;
 }

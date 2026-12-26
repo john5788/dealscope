@@ -4,7 +4,7 @@
 // eBay asking prices come through the real eBay source (fake HTTP).
 import { expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
-import { getModelByKey } from "../src/db/repo/catalog.ts";
+import { addAliases, getModelByKey } from "../src/db/repo/catalog.ts";
 import { getCalibrationRow } from "../src/db/repo/comps.ts";
 import { getWant } from "../src/db/repo/wants.ts";
 import { applyMining } from "../src/services/catalog.ts";
@@ -124,4 +124,33 @@ test("a multi-pack with the product's part number isn't one of it in the asking 
     { modelId: product, condition: "used" },
   );
   expect(cached?.summary).toMatchObject({ count: 6, high: 650 });
+});
+
+test("a product that is itself a 2-pack keeps its 2-packs, as its seller names say", async () => {
+  // eBay's catalogue title doesn't say "2 Pack"; what sets it apart in sellers' titles does.
+  const { db } = testDb();
+  const s = garminSample();
+  const mined = mineSample(s.items);
+  const sample = { query: "garmin fenix 8", items: s.items.length, details: s.details };
+  applyMining(db, mined, sample, T0);
+  applyMining(db, mined, sample, T0);
+  const product = getModelByKey(db, "code:0100290500")?.id ?? 0;
+  addAliases(db, product, ["2 pk"]);
+  const { http } = fakeHttp(
+    ebayAskingRoute(
+      [
+        { title: "Garmin Fenix 8 51mm AMOLED 010-02905-00", price: 620 },
+        ...[1200, 1250].map((price) => ({
+          title: "Garmin Fenix 8 51mm AMOLED 010-02905-00 2 Pack",
+          price,
+        })),
+      ],
+      NOW,
+    ),
+  );
+  const cached = await refreshAsking(
+    { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) },
+    { modelId: product, condition: "used" },
+  );
+  expect(cached?.summary).toMatchObject({ count: 2, low: 1200, high: 1250 });
 });

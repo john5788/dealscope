@@ -11,6 +11,7 @@ import { getSourceHealth } from "../db/repo/source-health.ts";
 import { getUser } from "../db/repo/users.ts";
 import { listWants } from "../db/repo/wants.ts";
 import { targetMet } from "../domain/derive.ts";
+import { sourceHold } from "../domain/schedule.ts";
 import type { Env } from "./env.ts";
 import { type SearchSummary, searchSummaries } from "./searches.ts";
 import { sourceReadiness } from "./settings.ts";
@@ -52,7 +53,10 @@ export interface ContextView {
     notes: string[];
   }[];
   searches: Pick<SearchSummary, "id" | "kind" | "name" | "query" | "latestRun" | "counts">[];
-  /** status is "not_configured" when it can't search for you yet, with the reason (a location). */
+  /**
+   * status is "not_configured" when it can't search for you yet, with the reason (a location);
+   * "degraded" or "blocked" says why, and whether runs skip it for now.
+   */
   sources: { name: string; status: string; ownerEnabled: boolean; reason: string | null }[];
   suggestions: { id: number; body: string; rationale: string | null }[];
   /** The newest change-log id: pass it to whats_changed later to hear only what's new. */
@@ -131,11 +135,21 @@ export function getContext(env: Env, userId: number, now: string): ContextView {
       })),
     sources: env.sources.map((s) => {
       const ready = sourceReadiness(env, userId, s);
+      const health = getSourceHealth(db, s.name);
+      const hold = sourceHold(health, new Date(now));
+      // Health is the instance's: no error text, which may hold someone else's search.
+      const why = !ready.ok
+        ? ready.reason
+        : hold
+          ? `${s.displayName} ${hold.reason}`
+          : health?.status === "degraded"
+            ? `${s.displayName} failed ${health.consecutive_failures} time${health.consecutive_failures === 1 ? "" : "s"} in a row; runs try it again`
+            : null;
       return {
         name: s.name,
-        status: ready.ok ? (getSourceHealth(db, s.name)?.status ?? "ok") : "not_configured",
+        status: ready.ok ? (health?.status ?? "ok") : "not_configured",
         ownerEnabled: owner[s.name].enabled,
-        reason: ready.reason,
+        reason: why ?? null,
       };
     }),
     suggestions: listSuggestions(db, userId, "pending").map((s) => ({

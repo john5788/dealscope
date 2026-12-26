@@ -114,7 +114,7 @@ function localSold(
     if (facts.signals.some((s) => EXCLUDED_SIGNALS.has(s)) || conditionGroup(l.condition) !== cond)
       continue;
     // A 2-pack sold isn't what one is worth.
-    if (unitCount(l.title) !== unitCount(model.displayName)) continue;
+    if (unitCount(l.title) !== productUnits(model)) continue;
     const history = listingPrices(db, id);
     const last = history.at(-1);
     if (!last || last.price === null || !listingGone(db, id)) continue;
@@ -285,6 +285,15 @@ export interface AskingDeps {
  * only, at most 6 hours). Listings are classified with the same pipeline as everything else, so
  * a sibling product, a "one of these" listing or an accessory never lands in its range.
  */
+/**
+ * How many units the product itself is: what its name or seller names say ("2 Pack", "2 pk").
+ * eBay's catalogue title for a 2-pack doesn't always say so, but what sets it apart in sellers'
+ * titles does.
+ */
+function productUnits(model: CatalogModel): number {
+  return Math.max(unitCount(model.displayName), ...model.aliases.map(unitCount));
+}
+
 export async function refreshAsking(
   deps: AskingDeps,
   target: CompsTarget,
@@ -308,7 +317,7 @@ export async function refreshAsking(
     if (k.modelId !== model.id || k.flags.includes("accessory") || k.flags.includes("ambiguous"))
       continue;
     // "48-11-2430 2 Pack" names the product's part number, but it's two of them: not its price.
-    if (unitCount(c.title) !== unitCount(model.displayName)) continue;
+    if (unitCount(c.title) !== productUnits(model)) continue;
     if (
       extractConditionSignals({ title: c.title, description: null, condition: c.condition }).some(
         (s) => EXCLUDED_SIGNALS.has(s.signal),

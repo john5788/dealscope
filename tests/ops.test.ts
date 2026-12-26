@@ -2,11 +2,13 @@
 // Calling operations (design §9): the calling user, permissions, validation, activity rows,
 // compact lists, and a search from creation to ranked results.
 import { describe, expect, test } from "bun:test";
+import { recordSourceFailure } from "../src/db/repo/source-health.ts";
 import { activityFor } from "../src/services/activity.ts";
 import { addProductByHand } from "../src/services/catalog.ts";
 import { craigslist } from "../src/sources/craigslist.ts";
 import { SourceError } from "../src/sources/types.ts";
-import { item, page } from "./helpers/fake-source.ts";
+import { T0 } from "./helpers/db.ts";
+import { fakeSource, item, page } from "./helpers/fake-source.ts";
 import { opsWorld, refusal } from "./helpers/ops.ts";
 
 describe("the runner", () => {
@@ -297,7 +299,7 @@ describe("a search, end to end through the operations", () => {
       "get_instance_settings",
       w.owner,
     );
-    expect(settings.rankingWeights).toMatchObject({ thumbsUp: 30, version: 7 });
+    expect(settings.rankingWeights).toMatchObject({ thumbsUp: 30, version: 8 });
   });
 });
 
@@ -363,5 +365,23 @@ describe("sources that can't search for you yet", () => {
       w.owner,
     );
     expect(ctx.sources[0]).toMatchObject({ status: "not_configured", reason: expect.any(String) });
+  });
+
+  test("get_context says why a failing source is paused, and when it's tried again", async () => {
+    const w = opsWorld({ sources: [fakeSource("facebook")] });
+    for (const i of [1, 2, 3])
+      recordSourceFailure(
+        w.db,
+        "facebook",
+        { blocked: false, message: `HTTP 429 for "secret search ${i}"` },
+        T0,
+      );
+    const ctx = await w.call<{ sources: { status: string; reason: string | null }[] }>(
+      "get_context",
+      w.owner,
+    );
+    expect(ctx.sources[0]?.status).toBe("degraded");
+    expect(ctx.sources[0]?.reason).toContain("facebook 3 failures in a row: paused until");
+    expect(ctx.sources[0]?.reason).not.toContain("secret search");
   });
 });

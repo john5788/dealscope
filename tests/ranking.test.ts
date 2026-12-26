@@ -321,7 +321,7 @@ describe("adjustments", () => {
   });
 
   test("the weight set carries a version", () => {
-    expect(RANKING_WEIGHTS.version).toBe(7);
+    expect(RANKING_WEIGHTS.version).toBe(8);
   });
 });
 
@@ -343,6 +343,21 @@ describe("a price counts as much as Dealscope knows what the item is", () => {
     });
     expect(vs?.label).toContain("counting 50%: one of several products");
     expect(vs?.points).toBeCloseTo(25 + 0.5 * 12.5);
+  });
+
+  test("one of several products, far under the cheapest of them: another item, not a bargain", () => {
+    // A $10 "M12 charger" read as one of the M12 batteries ($26 to $45).
+    const range = { typical: 31, low: 26, high: 45, count: 3, label: "the products it could be" };
+    const charger = pricePart({ identity: "candidates", price: 10, comparable: range });
+    expect(charger?.points).toBe(RANKING_WEIGHTS.outlierPrice);
+    expect(charger?.label).toContain("far below the products it could be (the cheapest $26)");
+    expect(charger?.label).not.toContain("scam");
+    // Just over the floor still counts, at half the swing.
+    const battery = pricePart({ identity: "candidates", price: 19, comparable: range });
+    expect(battery?.points ?? 0).toBeGreaterThan(25);
+    // A known product is judged by its own range (isOutlier), not by this.
+    const known = pricePart({ identity: "product", price: 10, comparable: range });
+    expect(known?.points).toBe(50);
   });
 
   test("unknown in a search: as much as the title matches the search", () => {
