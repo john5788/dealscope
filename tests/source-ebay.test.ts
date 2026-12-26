@@ -402,6 +402,7 @@ describe("details, availability, comps and catalog samples", () => {
     );
     expect(comps).toEqual([
       {
+        itemId: "v1|110000000001|0",
         title: "Garmin Fenix 8 51mm AMOLED Sapphire",
         price: 649.99,
         shipping: 12.5,
@@ -410,6 +411,7 @@ describe("details, availability, comps and catalog samples", () => {
         categoryId: "178893",
       },
       {
+        itemId: "v1|110000000002|0",
         title: "Garmin Fenix 8 47mm",
         price: 499,
         shipping: 0,

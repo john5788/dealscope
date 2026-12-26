@@ -9,7 +9,7 @@ import { visibleModelNotes, visibleObservations } from "../db/repo/market.ts";
 import { getMarks } from "../db/repo/marks.ts";
 import { acceptedRules } from "../db/repo/preferences.ts";
 import { buyingOf, isAuctionOnly } from "../domain/buying.ts";
-import { isOutlier } from "../domain/estimate.ts";
+import { isOutlier, pricedLikeOthers } from "../domain/estimate.ts";
 import { friendWarnings } from "../domain/feedback.ts";
 import { pricedToGo, scamWarnings } from "../domain/market.ts";
 import type { MatchLevel } from "../domain/matching.ts";
@@ -166,6 +166,7 @@ export function scoreListings(
           comparable,
           peerPrices: peerPrices.filter((p) => p !== price),
           // Judged on the product's own range: "one of these" products' prices aren't evidence.
+          // Unless another seller asks about the same: then it's the market's price.
           outlier:
             price !== null &&
             !!model &&
@@ -174,7 +175,8 @@ export function scoreListings(
               price,
               range ?? { low: est?.low ?? 0, count: est?.count ?? 0, source: "estimated" },
               comps?.bounds.low ?? null,
-            ),
+            ) &&
+            !pricedLikeOthers(comps?.market ?? [], { listingId: id, price, title: l.title }),
           flags: v.flags,
           signals: v.signals,
           mark: mark ? { verdict: mark.verdict, targetPrice: mark.targetPrice } : null,

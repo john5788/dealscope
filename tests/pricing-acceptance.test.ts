@@ -7,7 +7,7 @@ import { mineSample } from "../src/catalog/mining.ts";
 import { addAliases, getModelByKey } from "../src/db/repo/catalog.ts";
 import { getCalibrationRow } from "../src/db/repo/comps.ts";
 import { getWant } from "../src/db/repo/wants.ts";
-import { applyMining } from "../src/services/catalog.ts";
+import { addProductByHand, applyMining } from "../src/services/catalog.ts";
 import { refreshAsking, wantPricing } from "../src/services/comps.ts";
 import { addMarketObservations } from "../src/services/market.ts";
 import { createWant } from "../src/services/wants.ts";
@@ -153,4 +153,47 @@ test("a product that is itself a 2-pack keeps its 2-packs, as its seller names s
     { modelId: product, condition: "used" },
   );
   expect(cached?.summary).toMatchObject({ count: 2, low: 1200, high: 1250 });
+});
+
+test("asking prices search the part number too, count a listing once, and leave out kits", async () => {
+  // Many titles give the part number and not the name the catalog searches by; a kit names the
+  // product beside another item's part number.
+  const { db } = testDb();
+  const lens = addProductByHand(
+    db,
+    { brand: "Acme", name: "Lumo 50mm Lens 2210-14", partNumber: "2210-14" },
+    T0,
+  ).modelId;
+  const byName = ebayAskingRoute(
+    [
+      { id: "a", title: "Acme Lumo 50mm Lens 2210-14", price: 100 },
+      { id: "b", title: "Acme Lumo 50mm Lens 2210-14", price: 110 },
+    ],
+    NOW,
+  );
+  const byNumber = ebayAskingRoute(
+    [
+      { id: "b", title: "Acme Lumo 50mm Lens 2210-14", price: 110 },
+      ...[120, 130, 140].map((price, i) => ({
+        id: `n${i}`,
+        title: "Acme 2210-14 Prime Lens",
+        price,
+      })),
+      { id: "kit", title: "Acme Camera Body 7710-20 Kit w/ 2210-14 Lens", price: 900 },
+    ],
+    NOW,
+  );
+  const { http, requests } = fakeHttp((req) =>
+    /^2210.14$/.test(new URL(req.url).searchParams.get("q") ?? "") ? byNumber(req) : byName(req),
+  );
+  const cached = await refreshAsking(
+    { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) },
+    { modelId: lens, condition: "used" },
+  );
+  expect(
+    requests
+      .filter((r) => r.url.includes("item_summary"))
+      .map((r) => new URL(r.url).searchParams.get("q")),
+  ).toEqual([expect.stringContaining("lumo"), expect.stringMatching(/^2210.14$/)]);
+  expect(cached?.summary).toMatchObject({ count: 5, low: 100, high: 140 });
 });

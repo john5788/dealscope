@@ -26,7 +26,7 @@ type Pricing = NonNullable<ListingView["pricing"]>;
 const RANGE_SOURCES: Record<string, string> = {
   local_sold: "local sales (listings that went away)",
   reported_sold: "reported sales",
-  estimated: "estimated sale price, from live eBay asking prices",
+  estimated: "estimated sale price, from live asking prices",
 };
 
 function section(title: string, ...children: Parameters<typeof h>[2][]): HTMLElement {
@@ -52,7 +52,7 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
     {
       type: "button",
       class: "small",
-      title: "Fetch live eBay asking prices for this product now",
+      title: "Add an eBay search's asking prices now, when the live listings are too few",
       onclick: async () => {
         refresh.disabled = true;
         const r = await ctx.run(
@@ -109,7 +109,9 @@ function pricingPanel(ctx: Ctx, v: ListingView, reload: () => Promise<void>): HT
       h(
         "p",
         { class: "muted" },
-        `eBay asking prices (not sold prices): ${c.asking.ageHours} h old.`,
+        c.asking.ageHours === null
+          ? "Asking prices of live listings on the marketplaces (not sold prices)."
+          : `Asking prices (not sold prices), with an eBay search's from ${c.asking.ageHours} h ago.`,
       ),
     p?.offer &&
       h(

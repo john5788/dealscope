@@ -2,7 +2,7 @@
 // The comparables cache and the calibration factor (design §5, §8). eBay asking prices are cached
 // as summaries only (no per-listing rows) and for at most 6 hours (design §7.7).
 import type { Database } from "bun:sqlite";
-import type { AskingSummary } from "../../domain/estimate.ts";
+import type { AskingFrom, AskingSummary } from "../../domain/estimate.ts";
 
 export const ASKING_TTL_MS = 6 * 3600 * 1000;
 
@@ -10,6 +10,8 @@ export interface CachedAsking {
   summary: AskingSummary;
   /** The eBay category most of the asking listings were in, for calibration by category. */
   category: string | null;
+  /** How many of its prices were live listings Dealscope found, and how many an eBay search's. */
+  from: AskingFrom;
   fetchedAt: string;
 }
 
@@ -17,7 +19,7 @@ export function putAsking(
   db: Database,
   modelId: number,
   condition: string,
-  value: { summary: AskingSummary; category: string | null },
+  value: { summary: AskingSummary; category: string | null; from: AskingFrom },
   at: string,
 ): void {
   const expires = new Date(Date.parse(at) + ASKING_TTL_MS).toISOString();
@@ -57,7 +59,12 @@ export function getAsking(
     )
     .get(modelId, condition, now);
   if (!r) return null;
-  const v = JSON.parse(r.json) as { summary: AskingSummary; category: string | null };
+  // Cached summaries are dropped at startup, so every row is in this release's shape.
+  const v = JSON.parse(r.json) as {
+    summary: AskingSummary;
+    category: string | null;
+    from: AskingFrom;
+  };
   return { ...v, fetchedAt: r.fetchedAt };
 }
 

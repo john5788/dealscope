@@ -211,6 +211,21 @@ export function codesIn(text: string | null | undefined): string[] {
   return [...out];
 }
 
+/**
+ * Part numbers written with a dash in a title ("3453-20", "48-59-2401") that aren't the product's
+ * own: the listing is a kit or bundle with another item ("Impact Driver 3453-20 w/ CP2.0
+ * Battery"), or another item. A seller's prefix on the product's own ("MLW48-11-2420") is its own.
+ * Short ones ("1/2-20") and year ranges ("2024-2025") aren't part numbers. Comparable prices use it:
+ * leaving out a real listing costs one price, letting in a kit inflates the estimate.
+ */
+export function otherDashedCodes(title: string, own: ReadonlySet<string>): string[] {
+  const words = title.match(/[A-Za-z0-9]*\d+-\d+[A-Za-z0-9-]*/g) ?? [];
+  return words
+    .filter((w) => !/^(?:19|20)\d\d-(?:19|20)\d\d$/.test(w))
+    .flatMap((w) => codesIn(w))
+    .filter((c) => c.length >= 6 && ![...own].some((o) => c.includes(o)));
+}
+
 /** A barcode without its leading zeros: UPC-A, EAN-13 and GTIN-14 of one item compare equal. */
 export function gtinKey(digits: string): string {
   return `G${digits.replace(/^0+/, "")}`;

@@ -30,7 +30,7 @@ const LEVELS = [
 const RANGE_LABEL: Record<string, string> = {
   local_sold: "local sales",
   reported_sold: "reported sales",
-  estimated: "estimated from live eBay asking prices",
+  estimated: "estimated from live asking prices",
 };
 
 export function comparablesBox(c: Comparables | null): HTMLElement {
@@ -63,7 +63,9 @@ export function comparablesBox(c: Comparables | null): HTMLElement {
       h(
         "p",
         { class: "muted small" },
-        `eBay asking prices (not sold prices) are ${c.comparables.asking.ageHours} h old.`,
+        c.comparables.asking.ageHours === null
+          ? "Asking prices of live listings on the marketplaces (not sold prices)."
+          : `Asking prices (not sold prices), with an eBay search's from ${c.comparables.asking.ageHours} h ago.`,
       ),
     c.note && h("p", { class: "muted small" }, c.note),
   );

@@ -407,6 +407,8 @@ function aspectsOf(item: Json): Record<string, string> {
 // ---------------------------------------------------------------- comps and catalog samples
 
 export interface AskingComp {
+  /** eBay's item id: the same listing found by two searches counts once. */
+  itemId: string | null;
   title: string;
   price: number;
   shipping: number | null;
@@ -559,6 +561,7 @@ export const ebay: EbaySource = {
       const title = str(item.title);
       if (price === null || !title) continue;
       out.push({
+        itemId: str(item.itemId) ?? null,
         title,
         price,
         shipping: shippingOf(item),

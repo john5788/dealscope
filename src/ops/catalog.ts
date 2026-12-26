@@ -458,14 +458,14 @@ export const getComparables = op({
   name: "get_comparables",
   summary: "Comparables for a listing, a want for one product, or a product",
   description:
-    "The comparable range from the strongest source with enough data (local sales, reported sales, then the estimated sale price from live eBay asking prices), for the product itself or, when it has too little, its whole line (the range says so), bounds, the calibration factor, and for a listing the suggested offer. Say which kind of comparable a price is judged against: sold, asking or local gone. Asking prices are never sold prices.",
+    "The comparable range from the strongest source with enough data (local sales, reported sales, then the estimated sale price from live asking prices: the listings found on every marketplace, with an eBay search's added when they're fewer than 10), for the product itself or, when it has too little, its whole line (the range says so), bounds, the calibration factor, and for a listing the suggested offer. Say which kind of comparable a price is judged against: sold, asking or local gone. Asking prices are never sold prices.",
   input: z
     .object({
       listingId: Id.optional(),
       wantId: Id.optional(),
       modelId: Id.optional(),
       condition: z.enum(["used", "new"]).optional(),
-      /** Fetch live eBay asking prices even when a fresh summary is cached. */
+      /** Add an eBay search's asking prices even when a fresh one is cached (only when the live listings are too few). */
       refresh: z.boolean().optional(),
     })
     .strict(),

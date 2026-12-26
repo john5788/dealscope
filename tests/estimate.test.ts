@@ -11,6 +11,7 @@ import {
   isOutlier,
   MIN_POINTS,
   offerGap,
+  pricedLikeOthers,
   suggestOffer,
   weightedQuantile,
 } from "../src/domain/estimate.ts";
@@ -244,6 +245,20 @@ describe("outliers", () => {
     expect(isOutlier(250, range, null)).toBe(true);
     expect(isOutlier(450, range, null)).toBe(false);
     expect(isOutlier(250, range, 240)).toBe(false);
+  });
+
+  test("another seller asking within 15% makes a low price the market's; a repost doesn't", () => {
+    const self = { listingId: 1, price: 36, title: "M12 CP3.0 Battery" };
+    const other = (listingId: number, price: number, title = "Milwaukee CP3.0 battery") => ({
+      listingId,
+      price,
+      title,
+    });
+    expect(pricedLikeOthers([self, other(2, 35)], self)).toBe(true);
+    expect(pricedLikeOthers([self, other(2, 41)], self)).toBe(true);
+    expect(pricedLikeOthers([self, other(2, 42)], self)).toBe(false);
+    expect(pricedLikeOthers([self, other(2, 36, " m12 cp3.0 BATTERY ")], self)).toBe(false);
+    expect(pricedLikeOthers([self], self)).toBe(false);
   });
 
   test("an estimate from a few asking prices isn't enough to call it a scam", () => {

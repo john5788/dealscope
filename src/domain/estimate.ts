@@ -149,14 +149,14 @@ function finish(
   confidence: Confidence,
   exact: number,
 ): ChosenRange {
-  const base = `${r.count} ${r.source === "estimated" ? "eBay asking prices" : SOURCE_LABEL[r.source]}`;
+  const base = `${r.count} ${r.source === "estimated" ? "asking prices" : SOURCE_LABEL[r.source]}`;
   const note = line
     ? `based on all ${line} products (${base}); only ${exact} ${exact === 1 ? "sale" : "sales"} of this one`
     : `from ${SOURCE_LABEL[r.source]} (${base})`;
   return { ...r, line, confidence, note };
 }
 
-/** Aggregates of live eBay asking prices: the only form they're cached in (design §7.7). */
+/** Aggregates of live asking prices: the only form an eBay search's are cached in (design §7.7). */
 export interface AskingSummary {
   count: number;
   median: number;
@@ -224,6 +224,23 @@ export interface Estimate extends Range {
 }
 
 /**
+ * Where an estimate's asking prices came from (design §8.2): live listings Dealscope found on any
+ * marketplace, and when those were too few, an eBay search's.
+ */
+export interface AskingFrom {
+  market: number;
+  ebay: number;
+}
+
+function askingFromText(f: AskingFrom): string {
+  const market = `${f.market} live ${f.market === 1 ? "listing" : "listings"} on the marketplaces`;
+  const ebay = `${f.ebay} eBay asking ${f.ebay === 1 ? "price" : "prices"}`;
+  if (f.ebay === 0) return market;
+  if (f.market === 0) return ebay;
+  return `${market} and ${ebay} from a search to add to them`;
+}
+
+/**
  * The estimated sale price (design §8.2): the lower part of the asking range (about the 32nd
  * percentile, weighted to fresh listings) times the calibration factor, within the bounds.
  */
@@ -231,6 +248,7 @@ export function estimateFromAsking(
   s: AskingSummary | null,
   cal: Calibration,
   bounds: Bounds,
+  from: AskingFrom = { market: 0, ebay: s?.count ?? 0 },
 ): Estimate | null {
   if (!s || s.count < MIN_POINTS) return null;
   const f = cal.factor;
@@ -256,7 +274,7 @@ export function estimateFromAsking(
     cal.points > 0
       ? `uncalibrated: ${cal.points} ${cal.points === 1 ? "sale" : "sales"} so far, ${MIN_CALIBRATION_SALES} needed`
       : "uncalibrated: no sales recorded yet";
-  const basis = `${s.count} eBay asking prices, ${cal.calibrated ? `calibration from ${cal.points} sales` : uncalibrated}`;
+  const basis = `${askingFromText(from)}, ${cal.calibrated ? `calibration from ${cal.points} sales` : uncalibrated}`;
   return { value, typical: value, low, high, count: s.count, ageDays: 0, confidence, basis };
 }
 
@@ -344,6 +362,27 @@ export function suggestOffer(input: {
     offer,
     reason: `listed at $${Math.round(input.listPrice)}; ${how}${sold}: offer about $${Number.isInteger(offer) ? offer : offer.toFixed(2)}`,
   };
+}
+
+/** Another seller asking within this share of a price makes it a market price, not an outlier. */
+export const PEER_PRICE_SHARE = 0.15;
+
+/**
+ * Whether another live listing of the product asks about the same (within PEER_PRICE_SHARE): then
+ * a low price is what the market asks, not a possible scam, however far under the range it is. The
+ * same title at the same price is likely the same seller posting twice, so it doesn't count.
+ */
+export function pricedLikeOthers(
+  others: readonly { listingId: number; price: number; title: string }[],
+  self: { listingId: number; price: number; title: string },
+): boolean {
+  const title = self.title.trim().toLowerCase();
+  return others.some(
+    (o) =>
+      o.listingId !== self.listingId &&
+      !(o.price === self.price && o.title.trim().toLowerCase() === title) &&
+      Math.abs(o.price - self.price) <= PEER_PRICE_SHARE * self.price,
+  );
 }
 
 /**

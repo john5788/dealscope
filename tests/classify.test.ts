@@ -10,6 +10,7 @@ import {
   classify,
   codesIn,
   indexCatalog,
+  otherDashedCodes,
   titleRulesOut,
 } from "../src/domain/classify.ts";
 import { batterySample, garminSample, sonySample } from "./fixtures/catalog/samples.ts";
@@ -428,6 +429,29 @@ describe("part numbers in text", () => {
     expect(codesIn("Sony a7 IV 28-70mm")).toEqual([]);
     // A count isn't a code: it would tie every 2-pack, of any product, together.
     expect(codesIn("Milwaukee M12 CP3.0 2-Pack 2PK 48-11-2430")).toEqual(["48112430"]);
+  });
+
+  test("another item's hyphenated part number marks a kit or bundle; the product's own doesn't", () => {
+    const battery = new Set(["48112420"]);
+    expect(
+      otherDashedCodes("Milwaukee M12 FUEL Impact Driver 3453-20 w/ CP2.0 Battery", battery),
+    ).toEqual(["345320"]);
+    expect(otherDashedCodes("M12 CP2.0 Battery 48-11-2420 + Charger 48-59-2401", battery)).toEqual([
+      "48592401",
+    ]);
+    expect(
+      otherDashedCodes(
+        "Garmin Fenix 8 51mm 010-02905-00 with band 010-13111-00",
+        new Set(["0100290500"]),
+      ),
+    ).toEqual(["0101311100"]);
+    // The product's own, a seller's prefix on it, sizes, voltages and years aren't another item.
+    expect(otherDashedCodes("M12 REDLITH CP2.0 BATT MLW48-11-2420", battery)).toEqual([]);
+    expect(otherDashedCodes("Milwaukee 48-11-2420 12-Volt M12 CP2.0 Battery", battery)).toEqual([]);
+    expect(
+      otherDashedCodes("Sony a7 IV 28-70mm Kit 2024-2025 model", new Set(["ILCE7M4"])),
+    ).toEqual([]);
+    expect(otherDashedCodes("Ratchet 1/2-20 thread", battery)).toEqual([]);
   });
 });
 

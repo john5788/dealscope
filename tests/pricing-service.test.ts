@@ -221,12 +221,16 @@ describe("real sales", () => {
     expect(c?.range).toBeNull();
   });
 
-  test("a listing still up isn't a sale", async () => {
+  test("a listing still up isn't a sale, but it's the live market's asking price", async () => {
     await observe(
       me,
       [500, 510, 520, 530, 540].map((p) => fenix(p)),
     );
-    expect(comparables(db, me, target, NOW)?.range).toBeNull();
+    const c = comparables(db, me, target, NOW);
+    expect(c?.sales.local).toBe(0);
+    expect(c?.range?.source).toBe("estimated");
+    expect(c?.estimate?.basis).toContain("5 live listings on the marketplaces");
+    expect(c?.asking).toMatchObject({ from: { market: 5, ebay: 0 }, ageHours: null });
   });
 
   test("reported sales; private ones reach only their reporter", () => {
@@ -287,7 +291,11 @@ describe("a want's asking prices", () => {
       now: () => new Date(at),
     } as unknown as Env;
     expect(await refreshWantAsking(env, me, w.wantId)).toBe(1);
-    expect(getAsking(db, f51, "used", NOW)?.summary.count).toBe(10);
+    // The 3 live listings Dealscope found, and the search's 10 added to them.
+    expect(getAsking(db, f51, "used", NOW)).toMatchObject({
+      summary: { count: 13 },
+      from: { market: 3, ebay: 10 },
+    });
     // Fresh: nothing to fetch.
     const before = requests.length;
     expect(await refreshWantAsking(env, me, w.wantId)).toBe(0);
@@ -323,7 +331,7 @@ describe("a want's asking prices", () => {
     ]);
     expect(calls).toBe(1);
     expect(view.refreshedAsking).toBe(true);
-    expect(view.comparables?.asking?.summary.count).toBe(10);
+    expect(view.comparables?.asking?.summary.count).toBe(13);
   });
 
   test("showing listings fetches what their products are missing, sparingly", async () => {
@@ -358,7 +366,7 @@ describe("a want's asking prices", () => {
       now: () => new Date(at),
     } as unknown as Env;
     expect(await refreshAskingForListings(env, me, ids)).toBe(2);
-    expect(getAsking(db, f51, "used", NOW)?.summary.count).toBe(10);
+    expect(getAsking(db, f51, "used", NOW)?.summary.count).toBe(13);
     expect(getAsking(db, solar, "used", NOW)).toBeNull();
     // The 51mm's prices are fresh, and eBay had nothing for the Solar: not asked again for 6 hours.
     const before = requests.length;
@@ -525,5 +533,103 @@ describe("a listing's pricing", () => {
     );
     const [cheap] = await observe(me, [fenix(200)]);
     expect(listingPricing(db, me, cheap as number, NOW)?.outlier).toBe(false);
+  });
+});
+
+describe("the live market sets the estimate (design §8.2)", () => {
+  const counting = () => {
+    const { http, requests } = fakeHttp(ebayAskingRoute(ASKING, NOW));
+    const env = {
+      db,
+      ebay: () => ({ source: ebay, ctx: ctx(http) }),
+      now: () => new Date(NOW),
+    } as unknown as Env;
+    return { env, searches: () => requests.filter((r) => r.url.includes("item_summary")).length };
+  };
+
+  // eBay sightings count only under 6 hours old; the runs here saw them at T0.
+  const seenNowOnEbay = () =>
+    db.run("UPDATE listings SET last_seen_at = ? WHERE source = 'ebay'", [NOW]);
+
+  test("ten live listings, on any marketplace, set it alone: no eBay search", async () => {
+    // A product is a product wherever it's listed: Craigslist and eBay listings count alike.
+    const ids = [
+      ...(await observe(
+        me,
+        [500, 510, 520, 530, 540, 550].map((p) => fenix(p)),
+      )),
+      ...(await observe(
+        me,
+        [560, 570, 580, 590].map((p) => fenix(p)),
+        "ebay",
+      )),
+    ];
+    seenNowOnEbay();
+    const { env, searches } = counting();
+    expect(await refreshAskingForListings(env, me, ids)).toBe(0);
+    expect(searches()).toBe(0);
+    const c = comparables(db, me, target, NOW);
+    expect(c?.asking).toMatchObject({ from: { market: 10, ebay: 0 }, ageHours: null });
+    expect(c?.estimate?.basis).toContain("10 live listings on the marketplaces");
+    expect(c?.market.map((m) => m.source).sort()).toEqual([
+      ...Array(6).fill("craigslist"),
+      ...Array(4).fill("ebay"),
+    ]);
+  });
+
+  test("too few: an eBay search adds the asking prices it doesn't already have", async () => {
+    // Two of the search's listings are ones Dealscope already found: counted once.
+    await observe(me, [item("v1|900000000|0", 600, "Garmin Fenix 8 51mm AMOLED")], "ebay");
+    await observe(me, [item("v1|900000001|0", 610, "Garmin Fenix 8 51mm AMOLED")], "ebay");
+    await observe(me, [fenix(505)]);
+    seenNowOnEbay();
+    const { env, searches } = counting();
+    expect(await refreshAskingForListings(env, me, [])).toBe(0);
+    const view = await comparablesFor(env, me, { modelId: f51, condition: "used" });
+    expect(searches()).toBeGreaterThan(0);
+    expect(view.comparables?.asking).toMatchObject({
+      summary: { count: 11, low: 505 },
+      from: { market: 3, ebay: 8 },
+    });
+    expect(view.comparables?.estimate?.basis).toContain(
+      "3 live listings on the marketplaces and 8 eBay asking prices from a search to add to them",
+    );
+  });
+
+  test("an eBay listing counts only while its sighting is under 6 hours old (design §7.7)", async () => {
+    const [seen] = await observe(me, [fenix(500)], "ebay");
+    const at = (h: number) => new Date(Date.parse(NOW) + h * 3600_000).toISOString();
+    db.run("UPDATE listings SET last_seen_at = ? WHERE id = ?", [NOW, seen as number]);
+    expect(comparables(db, me, target, at(5))?.market).toHaveLength(1);
+    expect(comparables(db, me, target, at(7))?.market).toHaveLength(0);
+  });
+
+  test("gone listings and ones unseen for 30 days aren't the live market", async () => {
+    const [down, old, ...rest] = await observe(
+      me,
+      [500, 510, 520, 530, 540].map((p) => fenix(p)),
+    );
+    gone(down as number);
+    db.run("UPDATE listings SET last_seen_at = '2026-11-14T10:00:00.000Z' WHERE id = ?", [
+      old as number,
+    ]);
+    expect(comparables(db, me, target, NOW)?.market.map((m) => m.listingId)).toEqual(rest);
+  });
+
+  test("a cheap listing another seller also asks about is the market's price, not a scam", async () => {
+    addMarketObservations(
+      db,
+      me,
+      [500, 510, 520, 530, 540].map((price) => ({ kind: "sold" as const, modelId: f51, price })),
+      T0,
+    );
+    const [lone] = await observe(me, [fenix(200)]);
+    expect(listingPricing(db, me, lone as number, NOW)?.outlier).toBe(true);
+    // The same title at the same price is likely the same seller twice: still alone.
+    await observe(me, [fenix(200)]);
+    expect(listingPricing(db, me, lone as number, NOW)?.outlier).toBe(true);
+    // Another seller asks $215: that's what the market asks.
+    await observe(me, [fenix(215, "Garmin Fenix 8 51mm AMOLED GPS watch")]);
+    expect(listingPricing(db, me, lone as number, NOW)?.outlier).toBe(false);
   });
 });

@@ -80,7 +80,13 @@ export function ebayCatalogRoute(samples: Record<string, Sample>) {
 
 /** A fake-http route answering eBay searches with these asking listings (for comps). */
 export function ebayAskingRoute(
-  items: readonly { title: string; price: number; ageDays?: number; condition?: string }[],
+  items: readonly {
+    title: string;
+    price: number;
+    ageDays?: number;
+    condition?: string;
+    id?: string;
+  }[],
   now: string,
 ) {
   return (req: HttpRequest): FakeReply | undefined => {
@@ -94,7 +100,7 @@ export function ebayAskingRoute(
         offset: 0,
         limit: 200,
         itemSummaries: items.map((it, i) => ({
-          itemId: `v1|9${String(i).padStart(8, "0")}|0`,
+          itemId: it.id ?? `v1|9${String(i).padStart(8, "0")}|0`,
           title: it.title,
           price: { value: it.price.toFixed(2), currency: "USD" },
           conditionId: CONDITION_IDS[it.condition ?? "used"] ?? "3000",

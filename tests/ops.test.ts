@@ -317,7 +317,7 @@ describe("comparables without enough data", () => {
       { modelId: p.modelId },
     );
     expect(r.comparables?.range).toBeNull();
-    expect(r.note).toContain("Not enough data for a price range yet: 0 eBay asking prices");
+    expect(r.note).toContain("Not enough data for a price range yet: 0 asking prices");
     expect(r.note).toContain("Acme Zap 8 line's real sales stand in");
   });
 

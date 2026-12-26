@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Comparables and pricing (design §8): local sales, reported sales, the calibrated estimate from
-// eBay asking prices (cached as summaries for at most 6 hours), bounds and suggested offers. Per
-// product, falling back to the product's whole line when the product alone has too little.
+// the live market's asking prices (the listings Dealscope found on every marketplace, with an eBay
+// search's added when they're too few, cached as summaries for at most 6 hours), bounds and
+// suggested offers. Per product, falling back to its whole line when the product has too little.
 import type { Database } from "bun:sqlite";
 import { loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
 import { listingsClaimedAs } from "../db/repo/claims.ts";
 import { listingsClassifiedAs } from "../db/repo/classifications.ts";
 import {
+  ASKING_TTL_MS,
   type CachedAsking,
   clearAsking,
   getAsking,
@@ -16,11 +18,26 @@ import {
   setCalibrationRow,
 } from "../db/repo/comps.ts";
 import { soldReported } from "../db/repo/feedback.ts";
-import { currentPrice, getListings, listingGone, listingPrices } from "../db/repo/listings.ts";
+import {
+  currentPrice,
+  getListings,
+  listingGone,
+  listingPrices,
+  rawJsonFor,
+} from "../db/repo/listings.ts";
 import { visibleModelNotes, visibleObservations } from "../db/repo/market.ts";
-import { type CatalogModel, classify, indexCatalog } from "../domain/classify.ts";
+import { buyingOf, isAuctionOnly } from "../domain/buying.ts";
+import {
+  type Catalog,
+  type CatalogModel,
+  classify,
+  indexCatalog,
+  otherDashedCodes,
+} from "../domain/classify.ts";
 import { extractConditionSignals } from "../domain/conditions.ts";
 import {
+  type AskingFrom,
+  type AskingSummary,
   askingSummary,
   CATEGORY_SPLIT_AT,
   type Calibration,
@@ -34,6 +51,7 @@ import {
   MIN_CALIBRATION_SALES,
   type OfferGap,
   offerGap,
+  pricedLikeOthers,
   suggestOffer,
   weightedQuantile,
 } from "../domain/estimate.ts";
@@ -49,9 +67,10 @@ import {
 } from "../domain/market.ts";
 import { sellerName } from "../domain/matching.ts";
 import { unitCount } from "../domain/text.ts";
-import type { EbaySource } from "../sources/ebay.ts";
+import type { AskingComp, EbaySource } from "../sources/ebay.ts";
 import type { SourceContext } from "../sources/types.ts";
 import { loadFacts, modelResolver, viewsFor } from "./listing-facts.ts";
+import { partNumberQueries } from "./part-numbers.ts";
 
 export type CompCondition = "used" | "new";
 
@@ -102,6 +121,7 @@ function localSold(
     ...new Set([...listingsClassifiedAs(db, [model.id]), ...listingsClaimedAs(db, [model.id])]),
   ];
   const listings = getListings(db, ids);
+  const own = ownCodes(catalog, model.id);
   const soldSaid = soldReported(db, ids);
   const views = viewsFor(db, SHARED_VIEW, ids, catalog);
   const out: CompPoint[] = [];
@@ -109,12 +129,7 @@ function localSold(
     const l = listings.get(id);
     const v = views.get(id);
     if (!l || l.source === "ebay" || !v || r.resolve(v.modelId ?? -1) !== model.id) continue;
-    if (v.flags.includes("accessory") || v.flags.includes("not_a_product") || v.disputed.length)
-      continue;
-    if (facts.signals.some((s) => EXCLUDED_SIGNALS.has(s)) || conditionGroup(l.condition) !== cond)
-      continue;
-    // A 2-pack sold isn't what one is worth.
-    if (unitCount(l.title) !== productUnits(model)) continue;
+    if (!pricesProduct(model, own, l, v, facts.signals, cond)) continue;
     const history = listingPrices(db, id);
     const last = history.at(-1);
     if (!last || last.price === null || !listingGone(db, id)) continue;
@@ -128,6 +143,142 @@ function localSold(
     });
   }
   return out;
+}
+
+/**
+ * Whether a listing of the product says what one of it is worth (design §8.4): not an accessory,
+ * not "no product", not disputed, not damaged, for parts or scam-flagged, in the condition asked,
+ * and one of it: not a 2-pack of a single, nor a kit with another item's part number.
+ */
+function pricesProduct(
+  model: CatalogModel,
+  own: ReadonlySet<string>,
+  l: { title: string; condition: string | null },
+  v: { flags: readonly string[]; disputed: readonly unknown[] },
+  signals: readonly string[],
+  cond: CompCondition,
+): boolean {
+  if (v.flags.includes("accessory") || v.flags.includes("not_a_product") || v.disputed.length)
+    return false;
+  if (signals.some((s) => EXCLUDED_SIGNALS.has(s)) || conditionGroup(l.condition) !== cond)
+    return false;
+  return unitCount(l.title) === productUnits(model) && otherDashedCodes(l.title, own).length === 0;
+}
+
+/**
+ * A listing seen this recently, and not confirmed gone, is live in the market; an eBay listing
+ * only within 6 hours (design §7.7).
+ */
+export const MARKET_LIVE_DAYS = 30;
+/**
+ * With this many live listings of a product in the market, they alone set its estimate; with
+ * fewer, an eBay search for it adds asking prices (design §8.2).
+ */
+export const MARKET_ENOUGH = 10;
+
+/** A live listing of the product, on any marketplace: what the market asks for it now. */
+export interface MarketPoint {
+  listingId: number;
+  source: string;
+  price: number;
+  title: string;
+  /** How long it's been listed, for weighting fresh listings up. */
+  ageDays: number;
+  /** eBay's item id, so an eBay search's copy of it isn't counted twice. */
+  ebayItemId: string | null;
+}
+
+/**
+ * The live market for a product (design §8.2): every listing Dealscope found of it, on every
+ * marketplace and from anyone's searches, seen in the last MARKET_LIVE_DAYS (eBay's in the last 6
+ * hours) and not gone, priced
+ * (an auction's current bid isn't an asking price), and saying what one of it is worth. A product
+ * is a product, wherever it's listed.
+ */
+export function marketListings(
+  db: Database,
+  model: CatalogModel,
+  cond: CompCondition,
+  now: string,
+): MarketPoint[] {
+  const catalog = loadCatalog(db);
+  const r = modelResolver(db, catalog);
+  const ids = [
+    ...new Set([...listingsClassifiedAs(db, [model.id]), ...listingsClaimedAs(db, [model.id])]),
+  ];
+  const listings = getListings(db, ids);
+  const raws = rawJsonFor(db, ids);
+  const own = ownCodes(catalog, model.id);
+  const views = viewsFor(db, SHARED_VIEW, ids, catalog);
+  const out: MarketPoint[] = [];
+  for (const [id, facts] of loadFacts(db, ids)) {
+    const l = listings.get(id);
+    const v = views.get(id);
+    if (!l || l.price === null || !v || r.resolve(v.modelId ?? -1) !== model.id) continue;
+    // eBay's listing data may be at most 6 hours old (design §7.7): an older eBay sighting is left
+    // to the eBay search, which finds it again if it's still up.
+    const age = Date.parse(now) - Date.parse(l.last_seen_at);
+    if (age > (l.source === "ebay" ? ASKING_TTL_MS : MARKET_LIVE_DAYS * DAY)) continue;
+    if (!pricesProduct(model, own, l, v, facts.signals, cond)) continue;
+    if (isAuctionOnly(buyingOf(l.source, raws.get(id))) || listingGone(db, id)) continue;
+    out.push({
+      listingId: id,
+      source: l.source,
+      price: l.price,
+      title: l.title,
+      ageDays: days(l.first_seen_at, now),
+      ebayItemId: l.source === "ebay" ? l.source_listing_id : null,
+    });
+  }
+  return out;
+}
+
+/** The asking prices an estimate stands on, with where they came from (design §8.2). */
+export interface AskingInUse {
+  summary: AskingSummary;
+  category: string | null;
+  from: AskingFrom;
+  /** When the eBay search behind it ran; null when it's the market's listings alone. */
+  fetchedAt: string | null;
+}
+
+/**
+ * The live market's listings when there are MARKET_ENOUGH; else the summary made when an eBay
+ * search last added its asking prices to them (at most 6 hours old); else the market's alone.
+ */
+function askingFor(
+  db: Database,
+  modelId: number,
+  cond: CompCondition,
+  now: string,
+  market: readonly MarketPoint[],
+): AskingInUse | null {
+  const cached = getAsking(db, modelId, cond, now);
+  if (cached && market.length < MARKET_ENOUGH) return cached;
+  const summary = askingSummary(market.map((m) => ({ price: m.price, ageDays: m.ageDays })));
+  if (!summary) return null;
+  return {
+    summary,
+    category: cached?.category ?? null,
+    from: { market: summary.count, ebay: 0 },
+    fetchedAt: null,
+  };
+}
+
+/**
+ * Whether a product's estimate needs an eBay search now: its live market has fewer than
+ * MARKET_ENOUGH listings and no search added to them in the last 6 hours (or a refresh was asked).
+ */
+export function needsEbayAsking(
+  db: Database,
+  target: CompsTarget,
+  now: string,
+  opts: { evenIfCached?: boolean } = {},
+): boolean {
+  const model = liveModel(db, target.modelId);
+  if (!model) return false;
+  if (!opts.evenIfCached && getAsking(db, model.id, target.condition, now)) return false;
+  return marketListings(db, model, target.condition, now).length < MARKET_ENOUGH;
 }
 
 /** Reported sales and accepted offers, visible to this user and not stale (design §7.9). */
@@ -210,8 +361,13 @@ export interface Comparables {
   range: ChosenRange | null;
   /** The estimated sale price for the product. */
   estimate: Estimate | null;
-  /** Live eBay asking prices for the product, when cached (never more than 6 hours old). */
-  asking: (CachedAsking & { ageHours: number }) | null;
+  /**
+   * The asking prices the estimate stands on: the live market's, with an eBay search's added when
+   * they were too few (that search never more than 6 hours old).
+   */
+  asking: (AskingInUse & { ageHours: number | null }) | null;
+  /** The live listings of the product on every marketplace, for telling a market price from an outlier. */
+  market: { listingId: number; source: string; price: number; title: string }[];
   /** Real sales behind each source, for the product itself. */
   sales: { local: number; reported: number };
   bounds: MarketBounds;
@@ -235,9 +391,10 @@ export function comparables(
     ...reportedSold(db, userId, model, cond, now),
   ];
   const bounds = boundsFrom(visibleObservations(db, userId, { modelIds: [model.id] }), now);
-  const asking = getAsking(db, model.id, cond, now);
+  const market = marketListings(db, model, cond, now);
+  const asking = askingFor(db, model.id, cond, now, market);
   const calibration = calibrationFor(db, asking?.category ?? null, cond);
-  const estimate = estimateFromAsking(asking?.summary ?? null, calibration, bounds);
+  const estimate = estimateFromAsking(asking?.summary ?? null, calibration, bounds, asking?.from);
   const siblings = lineProducts(db, model).filter((m) => m.id !== model.id);
   const line =
     model.line && siblings.length
@@ -260,8 +417,20 @@ export function comparables(
     range: chooseRange({ points, estimate }, line),
     estimate,
     asking: asking
-      ? { ...asking, ageHours: Math.round(days(asking.fetchedAt, now) * 24 * 10) / 10 }
+      ? {
+          ...asking,
+          ageHours:
+            asking.fetchedAt === null
+              ? null
+              : Math.round(days(asking.fetchedAt, now) * 24 * 10) / 10,
+        }
       : null,
+    market: market.map(({ listingId, source, price, title }) => ({
+      listingId,
+      source,
+      price,
+      title,
+    })),
     sales: {
       local: points.filter((p) => p.source === "local_sold").length,
       reported: points
@@ -281,11 +450,6 @@ export interface AskingDeps {
 }
 
 /**
- * Fetch live eBay asking prices for a product and cache their summary (design §7.7: summaries
- * only, at most 6 hours). Listings are classified with the same pipeline as everything else, so
- * a sibling product, a "one of these" listing or an accessory never lands in its range.
- */
-/**
  * How many units the product itself is: what its name or seller names say ("2 Pack", "2 pk").
  * eBay's catalogue title for a 2-pack doesn't always say so, but what sets it apart in sellers'
  * titles does.
@@ -294,6 +458,18 @@ function productUnits(model: CatalogModel): number {
   return Math.max(unitCount(model.displayName), ...model.aliases.map(unitCount));
 }
 
+/** The product's own part numbers and barcodes, normalized. */
+function ownCodes(catalog: Catalog, modelId: number): Set<string> {
+  return new Set([...catalog.codes].filter(([, id]) => id === modelId).map(([c]) => c));
+}
+
+/**
+ * Add an eBay search's asking prices to a product's live market and cache the summary (§7.7: summaries
+ * only, at most 6 hours). It searches the product's name and, when sellers' way of writing it is
+ * known, its part number: many titles give only one of them ("48-11-2430 M12 REDLITHIUM 3.0").
+ * Listings are classified with the same pipeline as everything else, so a sibling product, a "one
+ * of these" listing or an accessory never lands in its range.
+ */
 export async function refreshAsking(
   deps: AskingDeps,
   target: CompsTarget,
@@ -302,14 +478,35 @@ export async function refreshAsking(
   const now = (deps.now ?? (() => new Date()))().toISOString();
   const model = liveModel(deps.db, target.modelId);
   if (!model) return null;
-  const comps = await deps.ebay.source.comps(
-    { text: `${model.brand} ${sellerName(model)}`, condition: target.condition, limit: 200 },
-    deps.ebay.ctx,
-  );
-  const index = indexCatalog(loadCatalog(deps.db));
-  const kept: { price: number; ageDays: number | null; category: string | null }[] = [];
+  const catalog = loadCatalog(deps.db);
+  const texts = [`${model.brand} ${sellerName(model)}`];
+  const partNumber = partNumberQueries(deps.db, catalog, [model.id]).get(model.id);
+  if (partNumber) texts.push(partNumber);
+  const comps: AskingComp[] = [];
+  const seen = new Set<string>();
+  for (const text of texts) {
+    const found = await deps.ebay.source.comps(
+      { text, condition: target.condition, limit: 200 },
+      deps.ebay.ctx,
+    );
+    for (const c of found) {
+      if (c.itemId && seen.has(c.itemId)) continue;
+      if (c.itemId) seen.add(c.itemId);
+      comps.push(c);
+    }
+  }
+  const index = indexCatalog(catalog);
+  const own = ownCodes(catalog, model.id);
+  const kept: {
+    itemId: string | null;
+    price: number;
+    ageDays: number | null;
+    category: string | null;
+  }[] = [];
   for (const c of comps) {
     if (conditionGroup(c.condition) !== target.condition) continue;
+    // "Impact Driver 3453-20 w/ CP2.0 Battery" is a kit: the battery's name is in it, not its price.
+    if (otherDashedCodes(c.title, own).length) continue;
     const k = classify(
       { title: c.title, description: null, mpn: null, condition: c.condition },
       index,
@@ -325,20 +522,32 @@ export async function refreshAsking(
     )
       continue;
     kept.push({
+      itemId: c.itemId,
       price: c.price,
       ageDays: c.listedAt ? days(c.listedAt, now) : null,
       category: c.categoryId,
     });
   }
+  // The live market's listings come first; the search adds the ones it doesn't already have.
+  const market = marketListings(deps.db, model, target.condition, now);
+  const inMarket = new Set(market.map((m) => m.ebayItemId).filter((x) => x !== null));
+  const added = kept.filter((k) => !(k.itemId && inMarket.has(k.itemId)));
   const categories = kept.map((k) => k.category).filter((c): c is string => !!c);
   const category =
     categories.sort(
       (a, b) => categories.filter((x) => x === b).length - categories.filter((x) => x === a).length,
     )[0] ?? null;
   return deps.db.transaction(() => {
-    const summary = askingSummary(kept);
+    const summary = askingSummary([...market, ...added]);
     // Nothing on eBay is this product now: the old prices go too, rather than pass for fresh.
-    if (summary) putAsking(deps.db, model.id, target.condition, { summary, category }, now);
+    if (summary && added.length)
+      putAsking(
+        deps.db,
+        model.id,
+        target.condition,
+        { summary, category, from: { market: market.length, ebay: added.length } },
+        now,
+      );
     else clearAsking(deps.db, { modelId: model.id, condition: target.condition });
     return getAsking(deps.db, model.id, target.condition, now);
   })();
@@ -367,7 +576,8 @@ export function recalibrate(
       ];
       const n = pts.reduce((a, p) => a + (p.n ?? 1), 0);
       sales += n;
-      const asking = getAsking(db, model.id, cond, at);
+      const asking =
+        n === 0 ? null : askingFor(db, model.id, cond, at, marketListings(db, model, cond, at));
       if (!asking || n === 0) continue;
       const soldMedian = weightedQuantile(
         pts.map((p) => ({ value: p.price, weight: (p.n ?? 1) * p.weight })),
@@ -445,9 +655,11 @@ export function listingPricing(
       price === null || !comps
         ? null
         : suggestOffer({ listPrice: price, comparable, gap: comps.gap }),
+    // Far under the range, unless another seller asks about the same: then it's the market's price.
     outlier:
       price !== null && comps?.range
-        ? isOutlier(price, comps.range, comps.bounds.low ?? null)
+        ? isOutlier(price, comps.range, comps.bounds.low ?? null) &&
+          !pricedLikeOthers(comps.market, { listingId, price, title: listing.title })
         : false,
     questions: sellerQuestions(notes),
     timing: timingAdvice(obs, now),

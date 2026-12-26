@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// get_comparables (design §8, §9.2): for a listing, a want, or a product. Live eBay
-// asking prices are fetched when the 6-hour summary is missing and eBay is set up.
+// get_comparables (design §8, §9.2): for a listing, a want, or a product. When a product's live
+// market has too few listings, an eBay search adds asking prices (at most every 6 hours).
 import { loadCatalog } from "../db/repo/catalog.ts";
-import { getAsking } from "../db/repo/comps.ts";
 import { getWant, listWants } from "../db/repo/wants.ts";
 import { MIN_POINTS } from "../domain/estimate.ts";
 import {
@@ -11,6 +10,7 @@ import {
   type CompsTarget,
   comparables,
   listingPricing,
+  needsEbayAsking,
   pricingTargets,
   refreshAsking,
 } from "./comps.ts";
@@ -48,7 +48,7 @@ function noRangeNote(c: Comparables | null): string | null {
   const line = c.line
     ? ` The ${c.line.name} line's real sales stand in when a product has too few, and there aren't ${MIN_POINTS} of those either.`
     : "";
-  return `Not enough data for a price range yet: ${plural(asks, "eBay asking price")} and ${plural(sales, "sale")} of this product, where ${MIN_POINTS} of one kind are needed.${line} Reporting sales adds them.`;
+  return `Not enough data for a price range yet: ${plural(asks, "asking price")} and ${plural(sales, "sale")} of this product, where ${MIN_POINTS} of one kind are needed.${line} Reporting sales adds them.`;
 }
 
 export async function comparablesFor(
@@ -102,7 +102,8 @@ export async function comparablesFor(
   }
   let refreshed = false;
   const ebay = env.ebay();
-  if (ebay && (opts.refresh || !getAsking(db, tg.modelId, tg.condition, now()))) {
+  // Only when the live market has too few listings: then an eBay search adds to them.
+  if (ebay && needsEbayAsking(db, tg, now(), { evenIfCached: opts.refresh === true })) {
     try {
       await fetchShared(env, ebay, tg);
       refreshed = true;
@@ -126,7 +127,12 @@ export async function comparablesFor(
     offer: null,
     refreshedAsking: refreshed,
     note:
-      [ebay ? null : "eBay isn't set up, so there are no live asking prices.", noRangeNote(c)]
+      [
+        ebay
+          ? null
+          : "eBay isn't set up, so only the live listings Dealscope found give asking prices.",
+        noRangeNote(c),
+      ]
         .filter(Boolean)
         .join(" ") || null,
   };
@@ -195,7 +201,7 @@ export async function refreshExpiredAsking(
     if (n >= ASKING_FETCH_MAX) break;
     const k = `${t.modelId}|${t.condition}`;
     if ((st.emptyUntil.get(k) ?? 0) > nowMs()) continue;
-    if (getAsking(env.db, t.modelId, t.condition, env.now().toISOString())) continue;
+    if (!needsEbayAsking(env.db, t, env.now().toISOString())) continue;
     try {
       const got = await fetchShared(env, ebay, t);
       if (!got) st.emptyUntil.set(k, nowMs() + EMPTY_FOR_MS);
