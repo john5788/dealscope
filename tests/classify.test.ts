@@ -82,8 +82,10 @@ describe("batteries (the acceptance cases)", () => {
       expect([title, product(c), c.candidates]).toEqual([title, null, []]);
       expect(c.line).toBe("milwaukee|m18");
     }
-    // With a unit it's the capacity.
-    expect(oneOf(run("Milwaukee M18 6ah battery"))).toEqual(ids(HO, XC, TWO));
+    // A bare decimal is the capacity. A unit their names never state ("XC6.0", no "Ah") isn't
+    // enough: 6" could be a size as well.
+    expect(oneOf(run("Milwaukee M18 6.0 battery"))).toEqual(ids(HO, XC, TWO));
+    expect(oneOf(run("Milwaukee M18 6ah battery"))).toEqual([]);
   });
 
   test("a different capacity is no product, only the line", () => {
@@ -383,6 +385,14 @@ describe("a line whose names give capacities with a unit (M12 … 3.0Ah CP3.0)",
     expect(sort("Milwaukee M12 12V 3.0Ah battery")).toBe(CP3);
   });
 
+  test("a size in another unit isn't the capacity", () => {
+    expect(sort('Milwaukee 2554-20 M12 FUEL 1/2" Stubby Impact Wrench')).toBeNull();
+    expect(sort('Milwaukee 2522-20 M12 FUEL 3" Compact Cut Off Tool')).toBeNull();
+    expect(sort('Milwaukee M12 1.5" hole saw')).toBeNull();
+    // The unit its name states is.
+    expect(sort("Milwaukee M12 3.0Ah battery")).toBe(CP3);
+  });
+
   test("another capacity written with its unit rules the product out", () => {
     expect(out("4 Pack Milwaukee M12 B6 M12 12V 6.0Ah RedLithium-Ion Battery")).toEqual([
       1, 2, 3, 4,
@@ -391,8 +401,10 @@ describe("a line whose names give capacities with a unit (M12 … 3.0Ah CP3.0)",
 
   test("a charger's part number beside the wanted capacity doesn't rule it out", () => {
     expect(out("Milwaukee M12 CP3.0 & CP1.5 batteries with charger 48-59-2401")).toEqual([1, 2]);
-    // Without the capacity, the other part number still does.
+    // Without its own word for it, the other part number still does: an XC3.0 is another battery.
     expect(out("Milwaukee M12 battery 48-59-2401")).toContain(CP3);
+    expect(out("Milwaukee M12 XC3.0 battery 48-11-2402")).toContain(CP3);
+    expect(out("Milwaukee M12 REDLITHIUM XC 3.0Ah 48-11-2412")).toContain(CP3);
   });
 });
 

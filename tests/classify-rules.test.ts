@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// CLASSIFY_RULES is what makes startup sort every listing again (design §7.3): a change to what
+// classify() or titleRulesOut() decide must bump it, or listings no run sees keep the old answer.
+// This pins a fingerprint of their answers for a fixed set of titles to the rules version. When
+// it fails because the answers changed on purpose, bump CLASSIFY_RULES and record the new
+// fingerprint here.
+import { describe, expect, test } from "bun:test";
+import { mineSample } from "../src/catalog/mining.ts";
+import {
+  type Catalog,
+  type CatalogModel,
+  CLASSIFY_RULES,
+  classify,
+  indexCatalog,
+  titleRulesOut,
+} from "../src/domain/classify.ts";
+import { batterySample, garminSample, sonySample } from "./fixtures/catalog/samples.ts";
+
+function catalogFrom(...samples: ReturnType<typeof garminSample>[]): Catalog {
+  const models: CatalogModel[] = [];
+  const codes = new Map<string, number>();
+  for (const s of samples) {
+    for (const m of mineSample(s.items).products) {
+      const id = models.length + 1;
+      models.push({
+        id,
+        key: m.key,
+        brand: m.brand,
+        line: m.line,
+        displayName: m.displayName,
+        status: m.support >= 10 ? "established" : "provisional",
+        aliases: m.aliases,
+      });
+      for (const c of m.codes) codes.set(c, id);
+    }
+  }
+  return { version: 1, models, codes };
+}
+
+const samples = [batterySample(), sonySample(), garminSample()];
+const catalog = catalogFrom(...samples);
+const index = indexCatalog(catalog);
+
+/** Every title the samples hold, and some that have tripped the rules before. */
+const titles = [
+  ...new Set([
+    ...samples.flatMap((s) => s.items.map((i) => i.title)),
+    'Milwaukee M18 FUEL 1/2" High Torque Impact Wrench',
+    'Milwaukee M18 3" cut off tool',
+    "Milwaukee M18 6-Tool Combo Kit",
+    "Milwaukee M18 6 Pack of blades",
+    "Milwaukee M18 5.0 6.0 and 2.0 batteries",
+    "Milwaukee M18 6.0Ah battery 2PK",
+    "Milwaukee M18 XC6.0 battery 48-11-1850",
+    "Garmin Fenix 8 Pro 51mm",
+    "Garmin Fenix 8 Sapphire 47mm",
+    "Sony a7 III body",
+    "Sony A7R3 body",
+    "Battery Pack for M18",
+  ]),
+].sort();
+
+function fingerprint(): string {
+  const answers = titles.map((title) => {
+    const c = classify({ title, description: null, mpn: null, condition: "used" }, index);
+    const out = catalog.models.filter((m) => titleRulesOut({ title, mpn: null }, m.id, index));
+    return [title, c.modelId, c.candidates, c.line, c.flags, out.map((m) => m.id)];
+  });
+  return new Bun.CryptoHasher("sha256").update(JSON.stringify(answers)).digest("hex").slice(0, 16);
+}
+
+describe("the classify rules version", () => {
+  test("changes whenever what the rules decide changes", () => {
+    expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
+      rules: 10,
+      answers: "ae980ff270e8679b",
+    });
+  });
+});
