@@ -7,6 +7,7 @@
 import type { OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { ask, confirmBox, fill, h, toast } from "../dom.ts";
+import { idText } from "../format.ts";
 import { marketPanel } from "./market.ts";
 
 type Model = OpOutput<"search_catalog">["items"][number];
@@ -59,6 +60,7 @@ function modelRow(ctx: Ctx, m: Row, extra?: HTMLElement | false) {
     "li",
     null,
     h("a", { href: `#/catalog/${m.id}` }, m.displayName),
+    h("span", { class: "muted small" }, ` ${idText(m.id)}`),
     " ",
     statusBadge(m.status),
     m.listings !== undefined &&
@@ -644,7 +646,13 @@ export function modelView(ctx: Ctx, modelId: number): View {
       h(
         "header",
         { class: "view-head" },
-        h("div", { class: "title-row" }, h("h1", null, m.displayName), statusBadge(m.status)),
+        h(
+          "div",
+          { class: "title-row" },
+          h("h1", null, m.displayName),
+          h("span", { class: "muted", title: "The product's id" }, `Product ${idText(m.id)}`),
+          statusBadge(m.status),
+        ),
         h(
           "p",
           { class: "muted" },

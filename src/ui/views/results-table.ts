@@ -7,6 +7,7 @@ import { extLink, h, proxied } from "../dom.ts";
 import {
   badges,
   distanceText,
+  idText,
   isAuctionOnly,
   money,
   nextPriceSort,
@@ -111,7 +112,12 @@ function titleCell(i: ResultItem): HTMLElement {
         h("span", { class: ["badge", `badge-${b.kind}`], title: b.title }, b.text),
       ),
       i.level && h("span", { class: ["badge", `level-${i.level}`] }, i.level),
-      i.model && h("span", { class: "badge badge-model", title: "Catalog product" }, i.model),
+      i.model &&
+        h(
+          "span",
+          { class: "badge badge-model", title: "Catalog product, with its id" },
+          i.modelId === null ? i.model : `${i.model} ${idText(i.modelId)}`,
+        ),
       i.warnings
         .slice(0, 2)
         .map((w) => h("span", { class: "badge badge-warn", title: w }, `⚠ ${w}`)),
@@ -144,6 +150,7 @@ export function resultsTable(items: readonly ResultItem[], host: TableHost): HTM
       }),
     ),
     h("th", { class: "thumb" }, ""),
+    h("th", { class: "id-col", title: "The listing's id, as your assistant refers to it" }, "ID"),
     h("th", null, "Listing"),
     h(
       "th",
@@ -225,6 +232,7 @@ export function resultsTable(items: readonly ResultItem[], host: TableHost): HTM
           ? h("img", { src: thumb, alt: "", loading: "lazy", width: 72, height: 72 })
           : h("div", { class: "no-thumb" }, ""),
       ),
+      h("td", { class: "id-col muted small" }, idText(i.listingId)),
       titleCell(i),
       h(
         "td",

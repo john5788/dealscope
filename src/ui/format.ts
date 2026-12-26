@@ -424,3 +424,8 @@ export function parseMoney(s: string | boolean | string[] | undefined): number |
   const n = Number(s.replace(/[$,\s]/g, ""));
   return Number.isFinite(n) && n >= 0 ? n : new Error(`"${s}" isn't a price`);
 }
+
+/** An id as Dealscope and your assistant refer to it: "#324". */
+export function idText(id: number): string {
+  return `#${id}`;
+}

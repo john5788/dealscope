@@ -8,6 +8,7 @@ import { ask, confirmBox, fill, h, toast } from "../dom.ts";
 import {
   ago,
   filteredByOperators,
+  idText,
   money,
   type ResultItem,
   type ResultSort,
@@ -464,6 +465,7 @@ export function searchView(ctx: Ctx, searchId: number): View {
         "div",
         { class: "title-row" },
         h("h1", null, s.name),
+        h("span", { class: "muted", title: "The search's id" }, `Search ${idText(s.id)}`),
         s.kind === "scratch" &&
           h(
             "span",

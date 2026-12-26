@@ -294,6 +294,7 @@ describe("unitCount: how many units a title says it is", () => {
       ["M12 Battery 2 or 4 Pack", 2],
       ["2 Pack3.5Ah12V Battery for M12", 2],
       ["Milwaukee M12 12 Pack", 12],
+      ["Milwaukee M12 REDLITHIUM XC3.0 Two Pack", 2],
     ] as const)
       expect([title, unitCount(title)]).toEqual([title, n]);
   });

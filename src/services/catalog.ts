@@ -2,7 +2,12 @@
 // Building the catalog (design §7.2): sample eBay, mine specific products, store plain facts,
 // reclassify. Without eBay keys it falls back to marketplace titles alone, which is much weaker.
 import type { Database } from "bun:sqlite";
-import { type MinedProduct, type MiningResult, mineSample } from "../catalog/mining.ts";
+import {
+  type MinedProduct,
+  type MiningResult,
+  mineSample,
+  SIBLING_SHARE,
+} from "../catalog/mining.ts";
 import {
   addAliases,
   addCodes,
@@ -19,8 +24,9 @@ import {
   setModelNames,
   setModelStatus,
 } from "../db/repo/catalog.ts";
-import { countClassifiedAs } from "../db/repo/classifications.ts";
-import type { ProductLine } from "../domain/classify.ts";
+import { countClassifiedAs, listingsClassifiedAs } from "../db/repo/classifications.ts";
+import { getListings } from "../db/repo/listings.ts";
+import { canonical, type ProductLine } from "../domain/classify.ts";
 import { findPhrase, normalizeMpns, titleTokens } from "../domain/normalize.ts";
 import type { EbaySource } from "../sources/ebay.ts";
 import type { SourceContext } from "../sources/types.ts";
@@ -112,7 +118,10 @@ export function applyMining(
       }
       ids.set(m.key, id);
       if (addCodes(db, id, m.codes).length) changed = true;
-      const aliases = m.aliases.filter((a) => (owners.get(a) ?? id) === id);
+      const line = getModel(db, id)?.line?.key ?? m.line?.key ?? null;
+      const aliases = m.aliases.filter(
+        (a) => (owners.get(a) ?? id) === id && !commonInLine(db, line, id, a),
+      );
       if (addAliases(db, id, aliases).length) changed = true;
       for (const a of aliases) owners.set(a, id);
       const row = getModel(db, id);
@@ -129,6 +138,33 @@ export function applyMining(
     if (changed) bumpCatalogVersion(db, at);
     return { created, established, changed, ids };
   })();
+}
+
+/** At least this many titles of a line's other products before they can say a name is common. */
+const LINE_TITLES_TO_JUDGE = 10;
+/** The most of them read: enough to judge, few enough to stay quick. */
+const LINE_TITLES_READ = 500;
+
+/**
+ * Whether a seller name is common in the titles of listings Dealscope already sorted to the line's
+ * other products (in more than SIBLING_SHARE of them, its words in any order). Mining checks the
+ * same against the sample's other products, but a narrow lookup ("m12 xc3.0") has few, so a name
+ * like "batteries 12v" looks rare there while it fits most of the line.
+ */
+function commonInLine(db: Database, line: string | null, id: number, alias: string): boolean {
+  if (!line) return false;
+  const others = listModels(db)
+    .filter((m) => m.id !== id && m.status !== "rejected" && m.line?.key === line)
+    .map((m) => m.id);
+  if (others.length === 0) return false;
+  const ids = listingsClassifiedAs(db, others).slice(0, LINE_TITLES_READ);
+  if (ids.length < LINE_TITLES_TO_JUDGE) return false;
+  const words = alias.split(" ").map(canonical);
+  const titles = [...getListings(db, ids).values()].map(
+    (l) => new Set(titleTokens(l.title).map(canonical)),
+  );
+  const holding = titles.filter((t) => words.every((w) => t.has(w))).length;
+  return holding / titles.length > SIBLING_SHARE;
 }
 
 export interface CatalogDeps {

@@ -123,7 +123,8 @@ function generationAfter(tokens: readonly string[], span: { end: number }): stri
  * The same word, however a seller abbreviates or pluralizes it: "pk", "pcs" and "packs" are
  * "pack"; "batteries" is "battery". General English, not product words.
  */
-function canonical(word: string): string {
+/** A word in the one form titles and names are compared in: "batteries" → "battery", "2pk" pieces → "pack". */
+export function canonical(word: string): string {
   if (/^(pk|pks|pck|pcs|pc|pieces|packs)$/.test(word)) return "pack";
   if (word.length > 4 && word.endsWith("ies")) return `${word.slice(0, -3)}y`;
   if (word.length > 3 && /[^s]s$/.test(word) && !/\d/.test(word)) return word.slice(0, -1);

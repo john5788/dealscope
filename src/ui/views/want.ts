@@ -6,6 +6,7 @@ import type { OpInput, OpOutput } from "../api.ts";
 import type { Ctx, View } from "../context.ts";
 import { ask, confirmBox, fill, h, toast } from "../dom.ts";
 import {
+  idText,
   money,
   parseMoney,
   type ResultItem,
@@ -204,6 +205,7 @@ export function wantView(ctx: Ctx, wantId: number): View {
           "div",
           { class: "title-row" },
           h("h1", null, w.name),
+          h("span", { class: "muted", title: "The want's id" }, `Want ${idText(w.id)}`),
           h("span", { class: "badge badge-gone" }, "archived"),
         ),
         h("p", { class: "muted" }, what.join(" · ")),
@@ -319,6 +321,7 @@ export function wantView(ctx: Ctx, wantId: number): View {
           "div",
           { class: "title-row" },
           h("h1", null, w.name),
+          h("span", { class: "muted", title: "The want's id" }, `Want ${idText(w.id)}`),
           w.createdBy === "agent" && h("span", { class: "badge" }, "created by your assistant"),
           h(
             "select",

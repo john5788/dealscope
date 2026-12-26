@@ -12,6 +12,7 @@ import {
   claimSource,
   distanceText,
   fromLabel,
+  idText,
   isAuctionOnly,
   money,
   parseMoney,
@@ -436,7 +437,12 @@ function classificationSection(ctx: Ctx, v: ListingView): HTMLElement {
       "p",
       null,
       cl.modelId !== null
-        ? h("a", { href: `#/catalog/${cl.modelId}` }, h("b", null, cl.modelName ?? ""))
+        ? h(
+            "a",
+            { href: `#/catalog/${cl.modelId}` },
+            h("b", null, cl.modelName ?? ""),
+            ` ${idText(cl.modelId)}`,
+          )
         : cl.candidates.length > 0
           ? h("span", null, `Could be one of ${cl.candidates.length} products:`)
           : h("span", { class: "muted" }, "Unknown product"),
@@ -819,7 +825,7 @@ export function createDrawer(ctx: Ctx, onChange: () => void): Drawer {
           ]
             .filter(Boolean)
             .join(" · "),
-          ` · first seen ${ago(L.firstSeenAt)}, last seen ${ago(L.lastSeenAt)}`,
+          ` · first seen ${ago(L.firstSeenAt)}, last seen ${ago(L.lastSeenAt)} · listing ${idText(L.id)}`,
         ),
         h(
           "p",

@@ -82,7 +82,7 @@ const NAME_SHARE = 0.4;
 /** …and in at least this many of them: two sellers' wording isn't a name. */
 const NAME_TITLES = 3;
 /** …unless it's in more than this share of the other products' titles. */
-const SIBLING_SHARE = 0.1;
+export const SIBLING_SHARE = 0.1;
 const MAX_ALIASES = 3;
 const MAX_NAME = 80;
 

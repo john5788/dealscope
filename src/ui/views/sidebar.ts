@@ -6,7 +6,7 @@ import { signOut } from "../auth.ts";
 import { brand } from "../brand.ts";
 import type { Ctx } from "../context.ts";
 import { ask, fill, h, toast } from "../dom.ts";
-import { ago, parseMoney } from "../format.ts";
+import { ago, idText, parseMoney } from "../format.ts";
 
 type Want = OpOutput<"list_wants">["items"][number];
 type Search = OpOutput<"list_searches">["items"][number];
@@ -117,6 +117,7 @@ export function renderSidebar(ctx: Ctx, el: HTMLElement, d: SidebarData, route: 
           `#/want/${w.id}`,
           route,
           h("span", { class: "nav-name" }, w.name),
+          h("span", { class: "muted small nav-id", title: "The want's id" }, ` ${idText(w.id)}`),
           w.status !== "active" && h("span", { class: "muted small" }, ` ${w.status}`),
           w.createdBy === "agent" &&
             h("span", { class: "by-agent", title: "created by your assistant" }, " ✦"),
@@ -138,6 +139,7 @@ export function renderSidebar(ctx: Ctx, el: HTMLElement, d: SidebarData, route: 
           `#/search/${s.id}`,
           route,
           h("span", { class: "nav-name" }, s.name),
+          h("span", { class: "muted small nav-id", title: "The search's id" }, ` ${idText(s.id)}`),
           s.counts.new > 0 &&
             h(
               "span",
@@ -161,7 +163,12 @@ export function renderSidebar(ctx: Ctx, el: HTMLElement, d: SidebarData, route: 
           h(
             "div",
             { class: "nav-row" },
-            link(`#/search/${s.id}`, route, h("span", { class: "nav-name" }, s.name)),
+            link(
+              `#/search/${s.id}`,
+              route,
+              h("span", { class: "nav-name" }, s.name),
+              h("span", { class: "muted small nav-id" }, ` ${idText(s.id)}`),
+            ),
             h(
               "button",
               {

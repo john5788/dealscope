@@ -103,6 +103,33 @@ const productKey = (db: Database, listingId: number) => {
   return live ? (getModel(db, live)?.key ?? null) : null;
 };
 
+describe("seller names common across the line", () => {
+  test("a narrow lookup's seller name that most of the line's listings fit isn't stored", () => {
+    const { db } = testDb();
+    mineInto(db);
+    // Listings Dealscope already sorted to the line's products, by part number.
+    for (let i = 0; i < 12; i++)
+      listing(db, `Milwaukee M18 18V Batteries 48-11-${i % 2 ? "1865" : "1860"} lot ${i}`);
+    const forge = {
+      key: "code:48111813",
+      brand: "milwaukee",
+      line: { key: "milwaukee|m18", name: "Milwaukee M18" },
+      displayName: "Milwaukee M18 FORGE 12.0 Battery",
+      aliases: ["batteries 18v", "forge 12.0"],
+      codes: ["48111813"],
+      support: 6,
+    };
+    applyMining(
+      db,
+      { products: [forge], productCategories: [], excluded: { offCategory: 0, accessory: 0 } },
+      { query: "milwaukee m18 forge", items: 6, details: 6 },
+      T1,
+    );
+    // "batteries 18v" fits every M18 battery; "forge 12.0" is this one's.
+    expect(aliasesOf(db, idOf(db, "code:48111813"))).toEqual(["forge 12.0"]);
+  });
+});
+
 describe("storing a sample", () => {
   test("products arrive provisional, with part numbers, barcodes, names and a line", () => {
     const { db } = testDb();

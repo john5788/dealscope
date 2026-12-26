@@ -85,6 +85,11 @@ describe("searching and the results table", () => {
     expect(text(document.querySelector(".view-head"))).toMatch(/refreshed \S+/);
     // The sidebar lists it, with its new count.
     await until(() => text(document.querySelector(".sidebar")).includes("garmin fenix -band"));
+    // Ids as the assistant refers to them: the listing's in its row, the search's by its name.
+    expect(text(a.querySelector(".id-col"))).toBe(`#${a.dataset.listing}`);
+    const id = location.hash.match(/#\/search\/(\d+)/)?.[1];
+    expect(text(document.querySelector(".view-head"))).toContain(`Search #${id}`);
+    expect(text(document.querySelector(".sidebar"))).toContain(`#${id}`);
   });
 
   test("a row click opens the drawer; the same row again closes it; Escape closes it too", async () => {

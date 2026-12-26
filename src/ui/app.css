@@ -448,6 +448,16 @@ ul.plain li {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.nav-id {
+  flex: none;
+  margin-right: 0.35rem;
+  font-variant-numeric: tabular-nums;
+}
+.id-col {
+  width: 3.5rem;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 .nav-age {
   white-space: nowrap;
 }

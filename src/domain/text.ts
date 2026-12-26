@@ -317,7 +317,9 @@ export function unitCount(title: string): number {
   const word =
     /^(two|three|four|five|six|ten|twelve) (?:new|brand|genuine|oem|sealed|original|authentic) /.exec(
       t,
-    )?.[1];
+    )?.[1] ??
+    // "Two Pack", "three pcs", anywhere in the title.
+    /(?:^| )(two|three|four|five|six|ten|twelve) ?(?:pack|packs|pk|pcs|pieces)(?: |$)/.exec(t)?.[1];
   // "2/4 Pack": a listing offering either; its price is for the smaller one.
   const either =
     /(?:^|[^a-z0-9.])(\d{1,2}) ?(?:\/|or) ?(\d{1,2})[ -]?(?:pack|packs|pk|pks|pcs|pc)(?=[^a-z]|$)/.exec(
