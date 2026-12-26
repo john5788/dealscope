@@ -2,7 +2,7 @@
 // OfferUp (reference notes §4, live probe 2026-12-12). Synthetic fixtures; no network.
 import { describe, expect, test } from "bun:test";
 import type { SearchLocation } from "../src/domain/location.ts";
-import { type OfferUpSettings, offerup } from "../src/sources/offerup.ts";
+import { type OfferUpSettings, offerup, parseSearch } from "../src/sources/offerup.ts";
 import { SourceError, SourceNotConfigured, type SourceQuery } from "../src/sources/types.ts";
 import { ctx, fakeHttp, fixture } from "./helpers/fake-http.ts";
 
@@ -152,4 +152,18 @@ describe("parsing", () => {
     const { http: h2 } = page();
     expect((await offerup.search(query({ limit: 1 }), ctx(h2))).listings).toHaveLength(1);
   });
+});
+
+test("a listing OfferUp gives no condition for takes it from its title", () => {
+  const plain = fixture("offerup", "search.html");
+  const said = plain
+    .replaceAll('"Garmin epix Pro (Gen 2) 47mm Sapphire"', '"Brand New Garmin epix Pro (Gen 2)"')
+    .replaceAll('"Garmin Edge 1050"', '"Brand New Garmin Edge 1050"');
+  const at = (h: string, title: string) =>
+    parseSearch(h, { limit: 50 }).find((l) => l.title === title)?.condition;
+  // OfferUp says nothing about the epix: used, unless its title plainly says new.
+  expect(at(plain, "Garmin epix Pro (Gen 2) 47mm Sapphire")).toBe("used");
+  expect(at(said, "Brand New Garmin epix Pro (Gen 2)")).toBe("new");
+  // It says "Used (normal wear)" for the Edge: the site's word wins over the title's.
+  expect(at(said, "Brand New Garmin Edge 1050")).toBe("used");
 });

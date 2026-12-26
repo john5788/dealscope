@@ -159,6 +159,8 @@ function finish(
 /** Aggregates of live asking prices: the only form an eBay search's are cached in (design §7.7). */
 export interface AskingSummary {
   count: number;
+  /** The prices kept: none under the first or over the second (cleanAsking). */
+  kept: { from: number; to: number };
   median: number;
   low: number;
   high: number;
@@ -181,21 +183,26 @@ export const ASKING_FLOOR_SHARE = 0.3;
  * product). The same share both ways.
  */
 export function cleanAsking<T extends { price: number }>(all: readonly T[]): T[] {
-  if (all.length === 0) return [];
+  const span = keptSpan(all);
+  return span ? all.filter((a) => a.price >= span.from && a.price <= span.to) : [];
+}
+
+function keptSpan(all: readonly { price: number }[]): { from: number; to: number } | null {
+  if (all.length === 0) return null;
   const middle = weightedQuantile(
     all.map((a) => ({ value: a.price, weight: 1 })),
     0.5,
   );
-  return all.filter(
-    (a) => a.price >= middle * ASKING_FLOOR_SHARE && a.price <= middle / ASKING_FLOOR_SHARE,
-  );
+  const cents = (n: number) => Math.round(n * 100) / 100;
+  return { from: cents(middle * ASKING_FLOOR_SHARE), to: cents(middle / ASKING_FLOOR_SHARE) };
 }
 
 export function askingSummary(
   all: readonly { price: number; ageDays: number | null }[],
 ): AskingSummary | null {
+  const kept = keptSpan(all);
   const asks = cleanAsking(all);
-  if (asks.length === 0) return null;
+  if (!kept || asks.length === 0) return null;
   const fresh = (age: number | null) =>
     age === null || age <= FRESH_ASKING_DAYS
       ? 1
@@ -204,6 +211,7 @@ export function askingSummary(
   const plain = asks.map((a) => ({ value: a.price, weight: 1 }));
   return {
     count: asks.length,
+    kept,
     median: Math.round(weightedQuantile(plain, 0.5)),
     low: Math.min(...asks.map((a) => a.price)),
     high: Math.max(...asks.map((a) => a.price)),
@@ -394,7 +402,8 @@ export function pricedLikeOthers(
     (o) =>
       o.listingId !== self.listingId &&
       !(o.price === self.price && o.title.trim().toLowerCase() === title) &&
-      Math.abs(o.price - self.price) <= PEER_PRICE_SHARE * self.price,
+      // Of the higher of the two, so two listings vouch for each other or neither does.
+      Math.abs(o.price - self.price) <= PEER_PRICE_SHARE * Math.max(o.price, self.price),
   );
 }
 

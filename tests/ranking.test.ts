@@ -365,6 +365,13 @@ describe("a price counts as much as Dealscope knows what the item is", () => {
     const pair = pricePart({ price: 126, comparable: one, units: { listing: 2, product: 1 } });
     expect(pair?.label).toContain("$126 for 2, $63 for 1, is $0 under");
     expect(pair?.points).toBe(25);
+    // Flagged far below the range, the warning still says what it was judged at.
+    const cheap = rank(
+      base({ price: 40, comparable: one, outlier: true, units: { listing: 2, product: 1 } }),
+    );
+    expect(cheap.warnings).toContain(
+      "far below the comparable range ($40 for 2, $20 for 1): possible scam or broken unit",
+    );
     // Without it, $126 would be twice the single's price.
     expect(pricePart({ price: 126, comparable: one })?.points ?? 0).toBeLessThan(25);
   });

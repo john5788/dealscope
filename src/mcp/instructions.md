@@ -24,7 +24,7 @@ Pruning results:
   - A multi-pack the rules missed ("Two batteries …"): it's priced as several.
   - A condition misread: sealed in its photos but treated as used, or "like new" treated as new. You can't change a listing's condition; mention it when you present the listing.
 - How to prune each:
-  - Not what this search is for: listings → wrong_product (that search only, several listingIds at once). This is the usual one, and the one to use when you're unsure.
+  - Not what this saved search is for: listings → wrong_product (that search only, several listingIds at once). This is the usual one in a saved search, and the one to use there when you're unsure. It doesn't reach a want: a want's matches are the listings sorted to its products, wherever they were found, so prune those with a claim (below), which also fixes the product's price data.
   - Not any catalog product (accessories, repair parts, manuals, kits and bundles that aren't a catalog product of their own): claims → add_many with the listingIds, attr "model", value "none", and one short piece of evidence ("titles: drill kits with a battery"); claims → add for a single one. That's shared: it takes the listing out of everyone's wants and price estimates.
   - Another product the catalog has (the other variant, the 2-pack): claims → add with attr "model" and that product's id, with the evidence (the part number in the title or photo). Find it with catalog → search.
   - A title with look-alike letters from another alphabet ("MіІwaukеe") already carries a scam warning; mention it rather than recommending the listing.

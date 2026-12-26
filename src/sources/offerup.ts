@@ -6,7 +6,7 @@
 import { load } from "cheerio/slim";
 import { z } from "zod";
 import { snapUpToStep } from "../domain/location.ts";
-import { parsePrice } from "../domain/text.ts";
+import { conditionFromTitle, parsePrice } from "../domain/text.ts";
 import {
   type ListingCondition,
   type RawListing,
@@ -92,9 +92,9 @@ function collectListings(node: unknown, out: Json[]): void {
   }
 }
 
-function conditionOf(text: unknown): ListingCondition {
+function conditionOf(text: unknown, title: string): ListingCondition {
   const t = typeof text === "string" ? text.toLowerCase() : "";
-  if (!t) return "used";
+  if (!t) return conditionFromTitle(title);
   if (t.startsWith("new")) return "new";
   if (t.includes("open box")) return "open_box";
   if (t.includes("recondition") || t.includes("refurb")) return "refurbished";
@@ -146,7 +146,8 @@ export function parseSearch(
         typeof item.locationName === "string" && item.locationName.trim()
           ? item.locationName.trim()
           : null,
-      condition: conditionOf(item.conditionText),
+      // OfferUp doesn't always say: then the title may.
+      condition: conditionOf(item.conditionText, title),
       seller: null,
       delivery,
       raw: item,

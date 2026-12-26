@@ -192,7 +192,10 @@ export function scoreListings(
               range ?? { low: est?.low ?? 0, count: est?.count ?? 0, source: "estimated" },
               comps?.bounds.low ?? null,
             ) &&
-            !pricedLikeOthers(comps?.market ?? [], { listingId: id, price: cost, title: l.title }),
+            !pricedLikeOthers(
+              (comps?.market ?? []).map((m) => ({ ...m, price: m.cost })),
+              { listingId: id, price: cost, title: l.title },
+            ),
           flags: v.flags,
           signals: v.signals,
           mark: mark ? { verdict: mark.verdict, targetPrice: mark.targetPrice } : null,

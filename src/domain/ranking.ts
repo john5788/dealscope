@@ -267,7 +267,9 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     // A low bid isn't a sign of a scam or a broken unit.
     if (input.outlier && !input.auction) {
       pricePoints = w.outlierPrice;
-      priceWarnings.push("far below the comparable range: possible scam or broken unit");
+      // A multi-pack says what it was judged at per unit.
+      const per = input.units ? ` (${what.replace(/, is $/, "")})` : "";
+      priceWarnings.push(`far below the comparable range${per}: possible scam or broken unit`);
     } else if (
       input.identity === "candidates" &&
       input.comparable &&

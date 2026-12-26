@@ -127,6 +127,7 @@ describe("asking prices and the estimate", () => {
     expect(Object.keys(s ?? {}).sort()).toEqual([
       "count",
       "high",
+      "kept",
       "low",
       "median",
       "p25",
@@ -256,7 +257,7 @@ describe("outliers", () => {
     expect(isOutlier(250, range, 240)).toBe(false);
   });
 
-  test("another seller asking within 15% makes a low price the market's; a repost doesn't", () => {
+  test("another seller asking within 15% of the higher price makes a low price the market's; a repost doesn't", () => {
     const self = { listingId: 1, price: 36, title: "M12 CP3.0 Battery" };
     const other = (listingId: number, price: number, title = "Milwaukee CP3.0 battery") => ({
       listingId,
@@ -265,7 +266,12 @@ describe("outliers", () => {
     });
     expect(pricedLikeOthers([self, other(2, 35)], self)).toBe(true);
     expect(pricedLikeOthers([self, other(2, 41)], self)).toBe(true);
-    expect(pricedLikeOthers([self, other(2, 42)], self)).toBe(false);
+    expect(pricedLikeOthers([self, other(2, 42)], self)).toBe(true);
+    expect(pricedLikeOthers([self, other(2, 43)], self)).toBe(false);
+    // Both ways or neither: $35.99 shipped and $41.54 shipped vouch for each other.
+    const a = { listingId: 3, price: 35.99, title: "Battery A" };
+    const b = { listingId: 4, price: 41.54, title: "Battery B" };
+    expect([pricedLikeOthers([b], a), pricedLikeOthers([a], b)]).toEqual([true, true]);
     expect(pricedLikeOthers([self, other(2, 36, " m12 cp3.0 BATTERY ")], self)).toBe(false);
     expect(pricedLikeOthers([self], self)).toBe(false);
   });

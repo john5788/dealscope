@@ -183,7 +183,10 @@ export interface MarketPoint {
   source: string;
   price: number;
   title: string;
-  /** How long it's been listed, for weighting fresh listings up. (price: with shipping.) */
+  /** The listing's own price and shipping; `price` is the two together, what the estimate counts. */
+  itemPrice: number;
+  shipping: number | null;
+  /** How long it's been listed, for weighting fresh listings up. */
   ageDays: number;
   /** eBay's item id, so an eBay search's copy of it isn't counted twice. */
   ebayItemId: string | null;
@@ -226,7 +229,9 @@ export function marketListings(
       listingId: id,
       source: l.source,
       // What it costs to get it, as a score judges a listing: price and shipping.
-      price: l.price + (l.shipping ?? 0),
+      price: Math.round((l.price + (l.shipping ?? 0)) * 100) / 100,
+      itemPrice: l.price,
+      shipping: l.shipping,
       title: l.title,
       ageDays: days(l.first_seen_at, now),
       ebayItemId: l.source === "ebay" ? l.source_listing_id : null,
@@ -369,12 +374,26 @@ export interface Comparables {
    */
   asking: (AskingInUse & { ageHours: number | null }) | null;
   /** The live listings of the product on every marketplace, for telling a market price from an outlier. */
-  market: { listingId: number; source: string; price: number; title: string }[];
+  market: MarketRow[];
   /** Real sales behind each source, for the product itself. */
   sales: { local: number; reported: number };
   bounds: MarketBounds;
   calibration: Calibration;
   gap: OfferGap;
+}
+
+/** A live listing of the product, as the comparables show it. */
+export interface MarketRow {
+  listingId: number;
+  source: string;
+  title: string;
+  /** The listing's price and shipping, as the site gives them. */
+  price: number;
+  shipping: number | null;
+  /** What it costs to get it, price and shipping: what the estimate counts. */
+  cost: number;
+  /** Whether the estimate kept it: one far under or over the others' median is left out. */
+  counted: boolean;
 }
 
 /** Comparables for a product (design §8), as one user sees them; its line when it's thin. */
@@ -427,11 +446,14 @@ export function comparables(
               : Math.round(days(asking.fetchedAt, now) * 24 * 10) / 10,
         }
       : null,
-    market: market.map(({ listingId, source, price, title }) => ({
-      listingId,
-      source,
-      price,
-      title,
+    market: market.map((m) => ({
+      listingId: m.listingId,
+      source: m.source,
+      title: m.title,
+      price: m.itemPrice,
+      shipping: m.shipping,
+      cost: m.price,
+      counted: !!asking && m.price >= asking.summary.kept.from && m.price <= asking.summary.kept.to,
     })),
     sales: {
       local: points.filter((p) => p.source === "local_sold").length,
@@ -672,7 +694,10 @@ export function listingPricing(
   const outlierAt = (cost: number) =>
     !!comps?.range &&
     isOutlier(cost, comps.range, comps.bounds.low ?? null) &&
-    !pricedLikeOthers(comps.market, { listingId, price: cost, title: listing.title });
+    !pricedLikeOthers(
+      comps.market.map((m) => ({ ...m, price: m.cost })),
+      { listingId, price: cost, title: listing.title },
+    );
   const obs = visibleObservations(db, userId, { modelIds: [model.id] });
   const comparable = comps?.range?.typical ?? comps?.estimate?.value ?? null;
   return {

@@ -608,7 +608,7 @@ describe("the live market sets the estimate (design §8.2)", () => {
     const [shipped] = await observe(me, [{ ...fenix(480), shipping: 20 }], "ebay");
     seenNowOnEbay();
     expect(comparables(db, me, target, NOW)?.market).toMatchObject([
-      { listingId: shipped, price: 500 },
+      { listingId: shipped, price: 480, shipping: 20, cost: 500, counted: true },
     ]);
   });
 
@@ -635,6 +635,17 @@ describe("the live market sets the estimate (design §8.2)", () => {
       summary: { count: 11, low: 505 },
       from: { market: 1, ebay: 10 },
     });
+  });
+
+  test("the market rows say which ones the estimate kept, priced to the cent", async () => {
+    const ids = await observe(
+      me,
+      [500, 510, 520, 530, 540, 9].map((p) => ({ ...fenix(p), shipping: 6.55 })),
+    );
+    const rows = comparables(db, me, target, NOW)?.market ?? [];
+    expect(rows.find((r) => r.listingId === ids[0])).toMatchObject({ cost: 506.55, counted: true });
+    // A placeholder price is shown, but not counted.
+    expect(rows.find((r) => r.listingId === ids[5])).toMatchObject({ cost: 15.55, counted: false });
   });
 
   test("gone listings and ones unseen for 30 days aren't the live market", async () => {
