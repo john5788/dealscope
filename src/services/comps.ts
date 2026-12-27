@@ -48,7 +48,8 @@ import {
   cleanAsking,
   type Estimate,
   estimateFromAsking,
-  fillShare,
+  filledAs,
+  fillRoom,
   isOutlier,
   MIN_CALIBRATION_SALES,
   type OfferGap,
@@ -644,15 +645,16 @@ export async function refreshAsking(
     categories.sort(
       (a, b) => categories.filter((x) => x === b).length - categories.filter((x) => x === a).length,
     )[0] ?? null;
-  const share = fillShare(market.length, added.length, MARKET_ENOUGH);
+  const room = fillRoom(market.length, MARKET_ENOUGH);
   return deps.db.transaction(() => {
     const all = [
-      ...market.map((m) => ({ ...m, ebay: false, weight: 1 })),
-      ...added.map((a) => ({ ...a, listingId: -1, ebay: true, weight: share })),
+      ...market.map((m) => ({ ...m, fills: false })),
+      ...added.map((a) => ({ ...a, listingId: -1, fills: true })),
     ];
-    const summary = askingSummary(all);
-    const counted = cleanAsking(all);
-    const ebayCounted = counted.filter((c) => c.ebay).length;
+    const summary = askingSummary(all, room);
+    const counted = cleanAsking(all, room);
+    const ebayCounted = counted.filter((c) => c.fills).length;
+    const ebayCountsAs = filledAs(counted, room);
     // Nothing on eBay is this product now: the old prices go too, rather than pass for fresh.
     if (summary && ebayCounted)
       putAsking(
@@ -665,9 +667,9 @@ export async function refreshAsking(
           from: {
             market: counted.length - ebayCounted,
             ebay: ebayCounted,
-            ebayCountsAs: Math.max(1, Math.round(share * ebayCounted)),
+            ...(ebayCountsAs === null ? {} : { ebayCountsAs }),
           },
-          listingIds: counted.flatMap((c) => (c.ebay ? [] : [c.listingId])),
+          listingIds: counted.flatMap((c) => (c.fills ? [] : [c.listingId])),
         },
         now,
       );

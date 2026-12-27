@@ -9,7 +9,8 @@ import {
   chooseRange,
   type Estimate,
   estimateFromAsking,
-  fillShare,
+  filledAs,
+  fillRoom,
   isOutlier,
   MIN_POINTS,
   offerGap,
@@ -165,21 +166,51 @@ describe("asking prices and the estimate", () => {
     expect(s?.low).toBe(500);
   });
 
-  test("a price's weight is how much of a listing it counts as", () => {
+  const fills = (prices: number[], ageDays = 5) =>
+    asks(prices, ageDays).map((a) => ({ ...a, fills: true }));
+
+  test("eBay's prices count as the room left for them, together", () => {
     const market = asks([700, 720, 740, 760, 780]);
-    const ebay = asks([500, 505, 510, 515, 520, 525, 530, 535, 540, 545]);
-    const full = askingSummary([...market, ...ebay]);
-    const filling = askingSummary([...market, ...ebay.map((a) => ({ ...a, weight: 0.1 }))]);
-    expect(full).toMatchObject({ count: 15, median: 535 });
-    expect(filling).toMatchObject({ count: 15, median: 730, p32: 700 });
+    const ebay = fills([500, 505, 510, 515, 520, 525, 530, 535, 540, 545]);
+    expect(askingSummary([...market, ...ebay])).toMatchObject({ count: 15, median: 535 });
+    expect(askingSummary([...market, ...ebay], 1)).toMatchObject({
+      count: 15,
+      median: 730,
+      p32: 700,
+    });
+    expect(filledAs([...market, ...ebay], 1)).toBe(1);
+    expect(filledAs([...market, ...ebay], 10)).toBeNull();
   });
 
-  test("eBay's prices fill the market up to enough, together", () => {
-    expect(fillShare(0, 44, 10) * 44).toBeCloseTo(10);
-    expect(fillShare(9, 16, 10) * 16).toBeCloseTo(1);
-    expect(fillShare(3, 6, 10)).toBe(1);
-    expect(fillShare(12, 5, 10)).toBe(0);
-    expect(fillShare(0, 0, 10)).toBe(1);
+  test("two and a half for each listing the market is short, and all of them beside none", () => {
+    expect([1, 2, 5, 9, 10, 12].map((n) => fillRoom(n, 10))).toEqual([22.5, 20, 12.5, 2.5, 0, 0]);
+    expect(fillRoom(0, 10)).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  test("old eBay listings fade first, and only what's left is scaled down", () => {
+    // Most eBay listings are months old: these eighty count as about eleven. Scaled to 8 first and
+    // then faded, they'd count as one beside two live ones.
+    const ebay = [
+      ...fills(
+        Array.from({ length: 10 }, (_, i) => 300 + i),
+        20,
+      ),
+      ...fills(
+        Array.from({ length: 70 }, (_, i) => 300 + i / 7),
+        200,
+      ),
+    ];
+    const all = [...asks([440, 450]), ...ebay];
+    expect(filledAs(all, 20)).toBeNull();
+    expect(filledAs(all, 8)).toBe(8);
+    for (const room of [20, 8]) expect(askingSummary(all, room)?.p40).toBeLessThan(320);
+  });
+
+  test("a few live listings don't outweigh many eBay prices", () => {
+    const ebay = fills(Array.from({ length: 80 }, (_, i) => 300 + i));
+    const alone = askingSummary(ebay, fillRoom(0, 10));
+    const withTwo = askingSummary([...asks([440, 450]), ...ebay], fillRoom(2, 10));
+    expect((withTwo?.p32 ?? 0) - (alone?.p32 ?? 0)).toBeLessThan(5);
   });
 
   test("uncalibrated estimates say so and are less confident", () => {

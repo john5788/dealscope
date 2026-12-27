@@ -618,13 +618,34 @@ describe("the live market sets the estimate (design §8.2)", () => {
       from: { market: 3, ebay: 8 },
     });
     expect(view.comparables?.estimate?.basis).toContain(
-      "3 live listings on the marketplaces and 8 eBay asking prices from a search, counted as 7 listings",
+      "3 live listings on the marketplaces and 8 eBay asking prices from a search to add to them",
     );
   });
 
+  test("two live listings don't outweigh dozens of eBay prices, most of them old", async () => {
+    await observe(me, [fenix(900), fenix(910)]);
+    const { http } = fakeHttp(
+      ebayAskingRoute(
+        Array.from({ length: 40 }, (_, i) => ({
+          title: "Garmin Fenix 8 51mm AMOLED",
+          price: 600 + i,
+          ageDays: i % 20 === 0 ? 5 : 200,
+        })),
+        NOW,
+      ),
+    );
+    await refreshAsking(
+      { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) },
+      target,
+    );
+    const c = comparables(db, me, target, NOW);
+    expect(c?.asking?.from).toMatchObject({ market: 2, ebay: 40 });
+    expect(c?.estimate?.value).toBeLessThan(640);
+  });
+
   test("the tenth live listing doesn't make the estimate jump", async () => {
-    // eBay asks 600 to 690, the marketplaces about 400. At nine live listings eBay's prices count
-    // as the one that's missing, so the tenth changes the estimate as much as any other would.
+    // eBay asks 600 to 690, the marketplaces about 400. At nine live listings eBay's ten prices
+    // count as two and a half, so the tenth changes the estimate about as much as any other would.
     await observe(
       me,
       [400, 404, 408, 412, 416, 420, 424, 428, 432].map((p) => fenix(p)),
@@ -633,8 +654,11 @@ describe("the live market sets the estimate (design §8.2)", () => {
     const look = async () =>
       (await comparablesFor(env, me, { modelId: f51, condition: "used" })).comparables;
     const nine = await look();
-    expect(nine?.asking).toMatchObject({ from: { market: 9, ebay: 10, ebayCountsAs: 1 } });
+    expect(nine?.asking).toMatchObject({ from: { market: 9, ebay: 10, ebayCountsAs: 2.5 } });
     await observe(me, [fenix(436)]);
+    expect(nine?.estimate?.basis).toContain(
+      "9 live listings on the marketplaces and 10 eBay asking prices from a search, counted as 2.5 listings",
+    );
     const ten = await look();
     expect(ten?.asking).toMatchObject({ from: { market: 10, ebay: 0 } });
     expect(Math.abs((nine?.estimate?.value ?? 0) - (ten?.estimate?.value ?? 0))).toBeLessThan(10);

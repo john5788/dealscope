@@ -186,36 +186,82 @@ export const ASKING_FLOOR_SHARE = 0.3;
  * an accessory, a broken unit) or over the median divided by it (a kit or bundle that read as the
  * product). The same share both ways.
  */
-export function cleanAsking<T extends { price: number; weight?: number }>(all: readonly T[]): T[] {
-  const span = keptSpan(all);
+export function cleanAsking<T extends Filling>(
+  all: readonly T[],
+  room = Number.POSITIVE_INFINITY,
+): T[] {
+  const span = keptSpan(all, room);
   return span ? all.filter((a) => a.price >= span.from && a.price <= span.to) : [];
 }
 
-function keptSpan(
-  all: readonly { price: number; weight?: number }[],
-): { from: number; to: number } | null {
+function keptSpan(all: readonly Filling[], room: number): { from: number; to: number } | null {
   if (all.length === 0) return null;
   const middle = weightedQuantile(
-    all.map((a) => ({ value: a.price, weight: a.weight ?? 1 })),
+    weigh(all, room, () => 1),
     0.5,
   );
   const cents = (n: number) => Math.round(n * 100) / 100;
   return { from: cents(middle * ASKING_FLOOR_SHARE), to: cents(middle / ASKING_FLOOR_SHARE) };
 }
 
-/** What asking prices come to. A price's `weight` is how much of a listing it counts as (default 1). */
+/** An asking price; `fills` marks an eBay search's, which only fill up a short live market. */
+interface Filling {
+  price: number;
+  fills?: boolean;
+}
+type Aged = Filling & { ageDays: number | null };
+
+/** For each listing the live market is short, eBay's prices count as this many. */
+export const FILL_PER_MISSING = 2.5;
+
+/**
+ * How many listings an eBay search's prices may count as together, beside `market` live ones where
+ * `enough` stand on their own. Counted in full, forty eBay prices would outvote nine live listings
+ * and all vanish at the tenth, and the estimate would jump; counted as just the missing ones, two
+ * live listings would outweigh eighty. In between, a tenth listing moves an estimate about as much
+ * as any other, and the first few hardly move one that rests on many prices.
+ */
+export function fillRoom(market: number, enough: number): number {
+  return market === 0 ? Number.POSITIVE_INFINITY : Math.max(0, enough - market) * FILL_PER_MISSING;
+}
+
+const fresh = (a: Aged) =>
+  a.ageDays === null || a.ageDays <= FRESH_ASKING_DAYS
+    ? 1
+    : 0.5 ** ((a.ageDays - FRESH_ASKING_DAYS) / FRESH_ASKING_DAYS);
+
+const fillTotal = <T extends Filling>(all: readonly T[], weight: (a: T) => number) =>
+  all.reduce((sum, a) => sum + (a.fills ? weight(a) : 0), 0);
+
+/**
+ * Prices with their weights, the filling ones scaled down to `room` together. Scaled after their
+ * age is counted: most eBay listings are months old and count for little already.
+ */
+function weigh<T extends Filling>(
+  all: readonly T[],
+  room: number,
+  weight: (a: T) => number,
+): { value: number; weight: number }[] {
+  const total = fillTotal(all, weight);
+  const share = total > room ? room / total : 1;
+  return all.map((a) => ({ value: a.price, weight: weight(a) * (a.fills ? share : 1) }));
+}
+
+/** How many listings the filling prices were scaled down to, or null when they count in full. */
+export function filledAs(asks: readonly Aged[], room: number): number | null {
+  return fillTotal(asks, fresh) > room ? room : null;
+}
+
+/** What asking prices come to, the filling ones counting as at most `room` listings together. */
 export function askingSummary(
-  all: readonly { price: number; ageDays: number | null; weight?: number }[],
+  all: readonly Aged[],
+  room = Number.POSITIVE_INFINITY,
 ): AskingSummary | null {
-  const kept = keptSpan(all);
-  const asks = cleanAsking(all);
+  const kept = keptSpan(all, room);
+  const asks = cleanAsking(all, room);
   if (!kept || asks.length === 0) return null;
-  const fresh = (age: number | null) =>
-    age === null || age <= FRESH_ASKING_DAYS
-      ? 1
-      : 0.5 ** ((age - FRESH_ASKING_DAYS) / FRESH_ASKING_DAYS);
-  const w = asks.map((a) => ({ value: a.price, weight: fresh(a.ageDays) * (a.weight ?? 1) }));
-  const plain = asks.map((a) => ({ value: a.price, weight: a.weight ?? 1 }));
+  const w = weigh(asks, room, fresh);
+  const plain = weigh(asks, room, () => 1);
   const prices = asks.map((a) => a.price).sort((a, b) => a - b);
   const low = prices[0] as number;
   return {
@@ -261,17 +307,8 @@ export interface Estimate extends Range {
 export interface AskingFrom {
   market: number;
   ebay: number;
-  /** How many listings eBay's prices count as together, when they only fill the market up. */
+  /** How many listings eBay's prices were scaled down to together; absent when they count in full. */
   ebayCountsAs?: number;
-}
-
-/**
- * How much of a listing each eBay price counts as when `ebay` of them add to `market` live
- * listings: together they only fill the market up to `enough`. Counted in full, forty eBay prices
- * would outvote nine live listings and all vanish at the tenth, and the estimate would jump.
- */
-export function fillShare(market: number, ebay: number, enough: number): number {
-  return Math.min(1, Math.max(0, enough - market) / Math.max(1, ebay));
 }
 
 function askingFromText(f: AskingFrom): string {
@@ -279,9 +316,9 @@ function askingFromText(f: AskingFrom): string {
   const ebay = `${f.ebay} eBay asking ${f.ebay === 1 ? "price" : "prices"}`;
   if (f.ebay === 0) return market;
   if (f.market === 0) return ebay;
-  return f.ebayCountsAs !== undefined && f.ebayCountsAs < f.ebay
-    ? `${market} and ${ebay} from a search, counted as ${f.ebayCountsAs} ${f.ebayCountsAs === 1 ? "listing" : "listings"}`
-    : `${market} and ${ebay} from a search to add to them`;
+  return f.ebayCountsAs === undefined
+    ? `${market} and ${ebay} from a search to add to them`
+    : `${market} and ${ebay} from a search, counted as ${f.ebayCountsAs} listings`;
 }
 
 /**
