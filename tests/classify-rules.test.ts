@@ -78,8 +78,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 14,
-      answers: "7e04b2ce6ca1176b",
+      rules: 15,
+      answers: "1a50cbc535efc496",
     });
   });
 });

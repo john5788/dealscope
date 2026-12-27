@@ -231,6 +231,55 @@ describe("messy seller data", () => {
     expect(kept.products[0]?.displayName).toBe("Acme Z12 XC6.0 Lithium Pack");
   });
 
+  // A single item, its 2-pack and a kit with it, each with its own part number. Sellers write its
+  // model name both ways, and eBay's titles leave it out.
+  const z12 = (code: string, ebayTitle: string, titles: string[]) =>
+    titles.map((title) =>
+      item(title, {
+        mpn: code,
+        product: { title: ebayTitle, mpns: [code], gtins: [] },
+        aspects: { Model: "Z12" },
+      }),
+    );
+  const sets = mineSample([
+    ...z12("51-20-0040", "Acme Z12 4.0 Lithium Battery Pack", [
+      "Acme Z12 XC4.0 Lithium Battery 51-20-0040",
+      "Acme Z12 XC 4.0 Lithium Battery 51-20-0040",
+      "Genuine Acme Z12 XC4.0 4.0Ah Lithium Battery",
+      "Acme Z12 XC 4.0 Lithium Battery New",
+    ]),
+    ...z12("51-20-0042", "Acme Z12 4.0 Lithium Battery Pack", [
+      "Acme Z12 XC4.0 Lithium Battery 2-Pack 51-20-0042",
+      "Acme Z12 XC 4.0 Lithium Battery 2-Pack",
+      "Acme Z12 XC4.0 Lithium Battery (2 Pack)",
+      "Acme Z12 XC 4.0 4.0Ah Lithium Battery 2-Pack New",
+    ]),
+    ...z12("51-60-0040", "Acme Z12 4.0 Lithium Starter Kit", [
+      "Acme Z12 XC4.0 Starter Kit 51-60-0040",
+      "Acme Z12 XC4.0 Starter Kit with Charger",
+      "Acme Z12 XC 4.0 Starter Kit",
+    ]),
+  ]);
+  const withCode = (code: string) => sets.products.find((p) => p.codes.includes(code));
+
+  test("a 2-pack is its own product, and its name says so", () => {
+    expect(withCode("51200040")).toBeDefined();
+    expect(withCode("51200040")?.codes).not.toContain("51200042");
+    expect(withCode("51200040")?.displayName).not.toMatch(/2.pack/i);
+    expect(withCode("51200042")?.displayName).toMatch(/2.pack/i);
+  });
+
+  test("a name has the model name its listings give, however they write it", () => {
+    expect(withCode("51200040")?.displayName).toMatch(/\bXC ?4\.0/);
+    expect(withCode("51200042")?.displayName).toMatch(/\bXC ?4\.0/);
+    // A kit is named as a kit.
+    expect(withCode("51600040")?.displayName).toBe("Acme Z12 4.0 Lithium Starter Kit");
+  });
+
+  test("a model name is the single item's, though its 2-pack's and kit's titles have it too", () => {
+    expect(withCode("51200040")?.aliases).toContain("xc4.0");
+  });
+
   test("a word some of one's titles use and none of the other's keeps them apart", () => {
     // Sellers call the Solar a Sapphire too, but only it is ever called Solar.
     const solar = times(5, (k) =>
@@ -317,6 +366,24 @@ describe("messy seller data", () => {
     );
     const r = mineSample([...lower, ...usual]);
     expect(r.products.map((p) => p.line?.name)).toEqual(["Acme Zap 8", "Acme Zap 8"]);
+  });
+
+  test("a line only an odd Model field gives isn't lent to a product without one", () => {
+    const of = (code: string, title: string, n: number, model?: string) =>
+      times(n, () => item(title, { mpn: code, aspects: model ? { Model: model } : {} }));
+    const r = mineSample([
+      // No Model field, and more listings than the one below: looked at first.
+      ...of("ZQB203-2", "Acme Z12 Battery ZQB203-2 2Ah 2-Pack", 5),
+      ...of("ZQB203", "Acme Z12 Battery ZQB203 2Ah", 3, "ZQB203-2"),
+      ...of("ZQB204", "Acme Z12 Battery ZQB204 4Ah", 3, "Z12"),
+      ...of("ZQB206", "Acme Z12 Battery ZQB206 6Ah", 3, "Z12"),
+    ]);
+    expect(r.products.map((p) => [p.codes[0], p.line?.key]).sort()).toEqual([
+      ["ZQB203", "acme|z12"],
+      ["ZQB2032", "acme|z12"],
+      ["ZQB204", "acme|z12"],
+      ["ZQB206", "acme|z12"],
+    ]);
   });
 
   test("a seller's title doesn't move a product out of the line eBay's product names", () => {

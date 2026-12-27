@@ -647,6 +647,115 @@ describe("learning more of a line doesn't loosen what's known", () => {
   });
 });
 
+describe("a line with a single item, its 2-pack and kits with it", () => {
+  const inLine =
+    (brand: string, name: string) =>
+    (id: number, displayName: string, aliases: string[] = []): CatalogModel => ({
+      id,
+      key: `k${id}`,
+      brand,
+      line: { key: `${brand}|${name.toLowerCase()}`, name },
+      displayName,
+      status: "established",
+      aliases,
+    });
+  const sorter = (models: CatalogModel[], codes: [string, number][] = []) => {
+    const index = indexCatalog({ version: 1, models, codes: new Map(codes) });
+    return {
+      of: (title: string) =>
+        classify({ title, description: null, mpn: null, condition: null }, index).modelId,
+      out: (title: string, id: number) => titleRulesOut({ title, mpn: null }, id, index),
+    };
+  };
+  const m12 = inLine("milwaukee", "Milwaukee M12");
+  const CP3 = 3;
+  const XC4 = 19;
+  const KIT4 = 21;
+  const PACK4 = 22;
+  const others = [
+    m12(1, "Milwaukee M12 Lithium-Ion Battery Red (48-11-2420)", ["cp2.0", "2ah"]),
+    m12(CP3, "Milwaukee M12 REDLITHIUM 3.0 12V 3Ah Lithium-Ion Battery 48-11-2430", ["cp3.0"]),
+    m12(8, "Milwaukee M12 XC 3.0 Battery Pack 12V 3.0Ah 36Wh 48-11-2402"),
+    m12(9, "Milwaukee M12 High Output XC5.0 Lithium-Ion Battery Pack (48-11-2450)"),
+  ];
+  const single = (aliases: string[]) =>
+    m12(XC4, "Milwaukee M12 4.0 RedLithium Extended Capacity Battery Pack (48-11-2440)", aliases);
+  const kits = [
+    m12(20, "Milwaukee Tool 48-59-2440 M12 Redlithium Xc4.0 Starter Kit"),
+    m12(KIT4, "Milwaukee M12 4.0 Battery, Charger Bag Kit 48-59-2440B"),
+  ];
+  const codes: [string, number][] = [
+    ["48112420", 1],
+    ["48112430", CP3],
+    ["48112402", 8],
+    ["48112450", 9],
+    ["48112440", XC4],
+    ["48592440", 20],
+    ["48592440B", KIT4],
+    ["48112442", PACK4],
+  ];
+
+  test("a word after a bare number is the edition, not the number's unit", () => {
+    // Its name says "4.0 RedLithium", and nothing of "XC".
+    const { of } = sorter([...others, single([]), ...kits], codes);
+    expect(of("Milwaukee M12 REDLITHIUM XC4.0 12V 4.0Ah Li-Ion Battery Pack Black")).toBe(XC4);
+  });
+
+  test("a model name is said by its letters and the size it stands for, in two places", () => {
+    const { of } = sorter([...others, single(["xc4.0"]), ...kits], codes);
+    expect(of("Milwaukee M12 12-Volt Lithium-Ion XC Extended Capacity Battery Pack 4.0Ah")).toBe(
+      XC4,
+    );
+    expect(of("Milwaukee M12 REDLITHIUM CP 4.0Ah")).not.toBe(8);
+  });
+
+  test("what a kit has in it isn't an edition a single item lacks", () => {
+    const { out } = sorter([...others, single(["xc4.0"]), ...kits], codes);
+    expect(out("Milwaukee M12 Charger + CP3.0 & CP1.5 Batteries", CP3)).toBe(false);
+  });
+
+  test("a title with another item's part number isn't surely the product, nor its kit", () => {
+    const { of } = sorter([...others, single(["xc4.0"]), ...kits], codes);
+    for (const title of [
+      "Milwaukee M12 ROVER LED Flood Light 2367-20 + XC4.0 Battery + Charger",
+      "Milwaukee 2520-21XC M12 FUEL HACKZALL Kit w/ XC4.0 Battery, Charger",
+      "Milwaukee 2560-20 M12 FUEL Extended Reach Ratchet with XC4.0 Battery",
+    ])
+      expect([title, of(title)]).toEqual([title, null]);
+    // The product's own part number cut short isn't another item's.
+    const fenix = inLine("garmin", "Garmin Fenix 8");
+    const watch = sorter(
+      [fenix(1, "Garmin Fenix 8 47mm AMOLED Sapphire"), fenix(2, "Garmin Fenix 8 51mm Solar")],
+      [
+        ["0100290420", 1],
+        ["0100290710", 2],
+      ],
+    );
+    expect(watch.of("Garmin Fenix 8 47mm AMOLED Sapphire 010-02904")).toBe(1);
+  });
+
+  test("a 2-pack is the 2-pack only when the title says how many", () => {
+    const { of } = sorter(
+      [
+        ...others,
+        single(["xc4.0"]),
+        ...kits,
+        m12(PACK4, "Milwaukee M12 XC 4.0Ah 12V Battery 2-Pack 48-11-2442"),
+      ],
+      codes,
+    );
+    expect(of("Milwaukee M12 XC 4.0Ah 12V Battery")).toBe(XC4);
+    expect(of("Milwaukee M12 REDLITHIUM XC 4.0Ah 12V Battery 2-Pack")).toBe(PACK4);
+    const hue = inLine("philips", "Philips Hue");
+    const bulb = sorter([
+      hue(1, "Philips Hue White Ambiance 60W Smart LED Bulb"),
+      hue(2, "Philips Hue White A19 60W Smart Bulb 4-Pack"),
+    ]);
+    expect(bulb.of("Philips Hue White A19 60W smart bulb")).not.toBe(2);
+    expect(bulb.of("Philips Hue White A19 60W smart bulbs, 4 pack")).toBe(2);
+  });
+});
+
 describe("words written run together or apart", () => {
   // One product's name says "Red Lithium", its siblings' and the sellers' "REDLITHIUM".
   const line = { key: "milwaukee|m12", name: "Milwaukee M12" };

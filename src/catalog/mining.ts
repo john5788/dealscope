@@ -7,10 +7,11 @@
 //   3. Pull in listings, and groups linked only by an ePID, whose titles have a group's part number.
 //   4. Merge groups that differ only by colour: same brand and sizes, and no word one's titles use
 //      that the other's lack, apart from colours (words listings also put in their Color fields).
+//      A 2-pack is another product, whatever its words.
 //   5. Keep groups with enough listings, or one with eBay product data and a part number.
 //   6. Learn each product's line (eBay's Model field), its name and the phrases that set it apart.
 // Nothing about prices is kept (design §7.7).
-import { codesIn, gtinKey, phrasedAsAccessory } from "../domain/classify.ts";
+import { codesIn, gtinKey, phrasedAsAccessory, saysKit } from "../domain/classify.ts";
 import {
   FILLER_WORDS,
   findPhrase,
@@ -21,6 +22,7 @@ import {
   titleTokens,
   unitOf,
 } from "../domain/normalize.ts";
+import { unitCount } from "../domain/text.ts";
 
 export interface SampleItem {
   title: string;
@@ -395,14 +397,17 @@ export function mineSample(
   // seller's title is what's wrong ("Fenix 8" on a listing whose part number is a Fenix 6X Pro).
   const holders = new Map<string, number>();
   for (const l of lines.values()) if (l) holders.set(l.key, (holders.get(l.key) ?? 0) + 1);
-  const known = [...new Map([...lines.values()].filter((l) => l).map((l) => [l?.key, l])).values()];
-  const shared = known.filter((l) => (holders.get(l?.key ?? "") ?? 0) > 1);
-  for (const c of kept) {
+  const known = () => [
+    ...new Map([...lines.values()].filter((l) => l).map((l) => [l?.key, l])).values(),
+  ];
+  const shared = known().filter((l) => (holders.get(l?.key ?? "") ?? 0) > 1);
+  // Those with a line of their own first: an odd one corrected here ("DCB203-2") isn't lent on.
+  for (const c of [...kept].sort((a, b) => Number(!lines.get(a)) - Number(!lines.get(b)))) {
     const own = lines.get(c);
     if (own && (holders.get(own.key) ?? 0) > 1) continue;
     const ownWords = own ? (own.key.split("|")[1] ?? "").split(" ") : [];
     if (own && c.productTitles.some((t) => findPhrase(titleTokens(t), ownWords))) continue;
-    const pool = own ? shared : known;
+    const pool = own ? shared : known();
     const brand = brandOf(c);
     const fits = pool
       .filter((l): l is NonNullable<typeof l> => !!l && l.key !== own?.key)
@@ -420,10 +425,14 @@ export function mineSample(
     const brand = brandOf(c);
     const line = lines.get(c) ?? null;
     const displayName = nameOf(c, colourWords, filler, brandShown(brand));
-    const others = kept.filter((o) => o !== c).flatMap((o) => o.items.map((x) => x.tokens));
+    const rest = kept.filter((o) => o !== c);
+    const titlesOf = (cs: readonly Cluster[]) => cs.flatMap((o) => o.items.map((x) => x.tokens));
     const aliases = distinctive(
       c.items.map((x) => x.tokens),
-      others,
+      titlesOf(rest),
+      // A kit's or a 2-pack's titles name the item in it ("XC4.0 Starter Kit"), so they don't make
+      // that model name any less the item's own.
+      titlesOf(c.set ? rest : rest.filter((o) => !o.set)),
       colourWords,
       filler,
       brand,
@@ -458,6 +467,17 @@ interface Cluster {
   sizes: string;
   /** Each title's words without part numbers: what the colour merge compares. */
   rows: Set<string>[];
+  /** How many it is, as at least half its titles say: 2 for a "2-Pack". */
+  pack: number;
+  /** A pack, or what at least half its titles call a kit. */
+  set: boolean;
+}
+
+/** How many of the product at least half these titles say it is; 1 when they don't agree. */
+function packOf(titles: readonly string[]): number {
+  const counts = titles.map(unitCount);
+  const top = mostCommon(counts) ?? 1;
+  return counts.filter((n) => n === top).length * 2 >= counts.length ? top : 1;
 }
 
 function describe(items: Item[], typos: ReadonlySet<string>): Cluster {
@@ -482,10 +502,13 @@ function describe(items: Item[], typos: ReadonlySet<string>): Cluster {
           .flatMap((w) => titleTokens(w)),
       ),
   );
+  const pack = packOf(items.map((x) => x.it.title));
   return {
     items,
     codes,
     productTitles,
+    pack,
+    set: pack > 1 || items.filter((x) => saysKit(x.tokens)).length * 2 >= items.length,
     brand: mostCommon(items.map((x) => x.brand).filter(Boolean)) ?? "",
     sizes,
     rows,
@@ -539,14 +562,14 @@ const NOTABLE_SHARE = 0.4;
 const NOTABLE_TITLES = 2;
 
 /**
- * Same product but for colour (design §7.2): same brand and sizes, and nothing in one's titles that
- * the other's lack: no word nearly all of one's titles use that few of the other's do, and none in
- * 40% of one's (two titles at least) that none of the other's has. Colours, the brand, listing words and
- * part numbers don't count. "Sapphire", "Pro" or "Solar" keeps two apart; "Spark Orange" vs
- * "Carbon Gray" doesn't.
+ * Same product but for colour (design §7.2): same brand, sizes and count, and nothing in one's
+ * titles that the other's lack: no word nearly all of one's titles use that few of the other's do,
+ * and none in 40% of one's (two titles at least) that none of the other's has. Colours, the brand,
+ * listing words and part numbers don't count. "Sapphire", "Pro" or "Solar" keeps two apart; "Spark
+ * Orange" vs "Carbon Gray" doesn't.
  */
 function sameButColour(a: Cluster, b: Cluster, colourWords: ReadonlySet<string>): boolean {
-  if (!a.brand || a.brand !== b.brand || a.sizes !== b.sizes) return false;
+  if (!a.brand || a.brand !== b.brand || a.sizes !== b.sizes || a.pack !== b.pack) return false;
   return covers(a, b, colourWords) && covers(b, a, colourWords);
 }
 
@@ -578,12 +601,19 @@ const SPREAD_HIGH = 0.6;
  */
 function fillerWords(clusters: readonly Cluster[]): Set<string> {
   const big = clusters.filter((c) => c.rows.length >= 3);
-  const words = new Set(big.flatMap((c) => c.rows.flatMap((r) => [...r])));
+  // Those who write "XC4.0" say "XC" as much as those who write "XC 4.0".
+  const rows = new Map(
+    big.map((c) => [
+      c,
+      c.rows.map((r) => new Set([...r].flatMap((w) => [w, MODEL_NAME.exec(w)?.[1] ?? w]))),
+    ]),
+  );
+  const words = new Set([...rows.values()].flat().flatMap((r) => [...r]));
   const out = new Set<string>();
   for (const w of words) {
     if (/\d/.test(w)) continue;
     const between = big.filter((c) => {
-      const share = c.rows.filter((r) => r.has(w)).length / c.rows.length;
+      const share = (rows.get(c) ?? []).filter((r) => r.has(w)).length / c.rows.length;
       return share > SPREAD_LOW && share < SPREAD_HIGH;
     }).length;
     if (between >= 2 && between * 2 >= big.length) out.add(w);
@@ -663,8 +693,8 @@ function gives(title: string, numbers: readonly number[]): boolean {
 
 /**
  * eBay's product title when there is one, else the most common listing title; tidied. Either must
- * give the sizes at least half the listings give: eBay calls the XC6.0 just "48-11-2460 12V
- * Battery", a name that fits every 12V battery.
+ * give the sizes and model names at least half the listings give, and how many it is: eBay calls the XC6.0 just
+ * "48-11-2460 12V Battery", a name that fits every 12V battery, and its 2-pack the same as the one.
  */
 function nameOf(
   c: Cluster,
@@ -679,7 +709,21 @@ function nameOf(
   for (const t of titles)
     for (const n of new Set(measuredIn(t))) counts.set(n, (counts.get(n) ?? 0) + 1);
   const usual = [...counts].filter(([, k]) => k * 2 >= titles.length).map(([n]) => n);
-  const full = (ts: readonly string[]) => ts.filter((t) => gives(t, usual));
+  // A model name too: eBay calls the XC4.0 "M12 REDLITHIUM 4.0 Battery". A kit is named as a kit.
+  const rows = titles.map(titleTokens);
+  const models =
+    c.set && c.pack === 1
+      ? []
+      : modelNames(rows).filter(
+          (w) => rows.filter((t) => saysModel(t, w)).length * 2 >= rows.length,
+        );
+  const full = (ts: readonly string[]) =>
+    ts.filter(
+      (t) =>
+        gives(t, usual) &&
+        (c.pack === 1 || unitCount(t) === c.pack) &&
+        models.every((w) => saysModel(titleTokens(t), w)),
+    );
   const catalogued = mostCommon(full(c.productTitles));
   const source =
     catalogued ??
@@ -717,14 +761,33 @@ function nameOf(
   return name;
 }
 
+/** A model name with its size in it: "xc4.0", "cp2.5". */
+export const MODEL_NAME = /^([a-z]+)\d+\.\d+$/;
+
+/** Whether a product's name says it's a kit or a pack: several things, named by what's in them. */
+export const isSet = (name: string) => saysKit(titleTokens(name)) || unitCount(name) > 1;
+
+/** The model names more than one of these titles writes run together. */
+function modelNames(titles: readonly string[][]): string[] {
+  const written = titles.flatMap((t) => [...new Set(t)].filter((w) => MODEL_NAME.test(w)));
+  return [...new Set(written.filter((w, i) => written.indexOf(w) !== i))];
+}
+
+/** Whether a title says a model name, run together or apart ("XC4.0", "XC Extended 4.0Ah"). */
+const saysModel = (tokens: readonly string[], name: string) =>
+  tokens.includes(name) || tokens.includes(MODEL_NAME.exec(name)?.[1] ?? name);
+
 /**
  * Phrases common in this product's titles and rare in the others': what tells it apart ("high
- * output xc6.0", "2 pk"). Up to three, longest first, none inside another; never only filler,
- * listing words, colours, the brand or the line.
+ * output xc6.0", "2 pk"). Up to three, a model name first ("xc4.0", which "XC 4.0" writes too),
+ * then the longest, none inside another; never only filler, listing words, colours, the brand or
+ * the line.
  */
 function distinctive(
   own: readonly string[][],
   others: readonly string[][],
+  /** The others' titles a model name must be rare in: not those of sets with this product in them. */
+  modelOthers: readonly string[][],
   colourWords: ReadonlySet<string>,
   filler: ReadonlySet<string>,
   brand: string,
@@ -735,12 +798,17 @@ function distinctive(
     ...brand.split(" "),
     ...(line ? (line.key.split("|")[1]?.split(" ") ?? []) : []),
   ]);
+  const models = new Set(modelNames(own));
   const counts = new Map<string, number>();
   for (const t of own) {
     const seen = new Set<string>();
     for (let n = 1; n <= 3; n++) {
       for (let i = 0; i + n <= t.length; i++) {
         const words = t.slice(i, i + n);
+        if (n === 2 && models.has(words.join(""))) {
+          seen.add(words.join(""));
+          continue;
+        }
         if (FILLER_WORDS.has(words[0] as string) || FILLER_WORDS.has(words[n - 1] as string))
           continue;
         if (words.every((w) => LISTING_WORDS.has(w) || colourWords.has(w) || skip.has(w))) continue;
@@ -756,6 +824,10 @@ function distinctive(
   // name just because the AMOLED watches' titles say "51mm amoled sapphire".
   const otherSets = others.map((r) => new Set(r));
   const shareInOthers = (phrase: string) => {
+    if (models.has(phrase))
+      return modelOthers.length
+        ? modelOthers.filter((r) => findPhrase(r, [phrase])).length / modelOthers.length
+        : 0;
     const words = phrase.split(" ");
     return otherSets.length
       ? otherSets.filter((r) => words.every((w) => r.has(w))).length / otherSets.length
@@ -769,7 +841,10 @@ function distinctive(
     .filter(([p]) => shareInOthers(p) <= SIBLING_SHARE)
     .sort(
       (a, b) =>
-        b[0].split(" ").length - a[0].split(" ").length || b[1] - a[1] || a[0].localeCompare(b[0]),
+        Number(models.has(b[0])) - Number(models.has(a[0])) ||
+        b[0].split(" ").length - a[0].split(" ").length ||
+        b[1] - a[1] ||
+        a[0].localeCompare(b[0]),
     );
   for (const [p] of ranked) {
     if (picked.some((q) => q.includes(p) || p.includes(q))) continue;

@@ -22,14 +22,14 @@ import {
   trimFiller,
   unitOf,
 } from "./normalize.ts";
-import { FOR_REACH, forWordAt } from "./text.ts";
+import { FOR_REACH, forWordAt, unitCount } from "./text.ts";
 
 /**
  * The version of the classification rules (this file and the text normalization it uses). Bump it
  * whenever a change would sort a listing differently: at startup, listings classified under older
  * rules are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 14;
+export const CLASSIFY_RULES = 15;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -111,10 +111,24 @@ interface IndexedProduct {
    * besides "kit" (see kitSigns). Null for anything else.
    */
   kit: { words: ReadonlySet<string>; units: ReadonlySet<string> } | null;
+  /** How many it is: 2 when its name says "2-Pack", else 1. */
+  pack: number;
+  /** The units its line's names write decimals with: "4.0Ah" says the "XC4.0" where they're "ah". */
+  decimalUnits: ReadonlySet<string>;
+  /** Its own part numbers, and the shapes of its line's, as digits only ("99999999"). */
+  codes: ReadonlySet<string>;
+  lineShapes: ReadonlySet<string>;
 }
 
 /** Several things sold as one product: general English, as "pack" is, not product words. */
 const KIT_WORDS: ReadonlySet<string> = new Set(["kit", "bundle", "combo"]);
+
+/** Whether a name or a title says it's a kit. */
+export const saysKit = (tokens: readonly string[]) =>
+  tokens.some((t) => KIT_WORDS.has(canonical(t)));
+
+/** A part number's digits alone, as "9": "48-11-2462B" is written like the 48-11-2460. */
+const digitShape = (code: string) => "9".repeat(code.replace(/\D/g, "").length);
 
 /** A part number's shape: its letters and digits as "A" and "9". */
 function codeShape(code: string): string {
@@ -321,6 +335,10 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
       usual: new Set(),
       varies: new Set(),
       kit: null,
+      pack: unitCount(m.displayName),
+      decimalUnits: new Set(),
+      codes: new Set([...(codeShapes.get(m.id)?.values() ?? [])].flat()),
+      lineShapes: new Set(),
     });
   }
   // Words every product in a line shares ("gps watch") don't tell them apart. What's left, across
@@ -329,13 +347,26 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
   for (const p of products)
     if (p.model.line) byLine.set(p.model.line.key, [...(byLine.get(p.model.line.key) ?? []), p]);
   for (const siblings of byLine.values()) {
+    const decimalUnits = new Set(
+      siblings.flatMap((p) =>
+        p.sizes.flatMap((w) => {
+          const u = unitOf(w);
+          return u && p.decimals.has(u.number) ? [u.unit] : [];
+        }),
+      ),
+    );
+    const lineShapes = new Set(siblings.flatMap((p) => [...p.codes].map(digitShape)));
+    for (const p of siblings) {
+      p.decimalUnits = decimalUnits;
+      p.lineShapes = lineShapes;
+    }
     if (siblings.length < 2) continue;
     const df = new Map<string, number>();
     for (const p of siblings) for (const w of p.words) df.set(w, (df.get(w) ?? 0) + 1);
     // A kit's name lists what's in it, not what each thing is ("XC6.0 Starter Kit" says nothing of
     // "Lithium-Ion"), so what most single items say is judged among themselves: learning two kits
     // mustn't make "lithium" the word that sets one battery apart.
-    const singles = siblings.filter((p) => !p.words.some((w) => KIT_WORDS.has(w)));
+    const singles = siblings.filter((p) => !saysKit(p.words));
     const peersOf = (p: IndexedProduct) =>
       singles.length > 1 && singles.includes(p) ? singles : siblings;
     for (const p of siblings)
@@ -343,12 +374,16 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     for (const p of siblings) p.words = p.words.filter((w) => (df.get(w) ?? 0) < siblings.length);
     const vocabulary = new Set(siblings.flatMap((p) => p.words));
     const editions = new Set<string>();
+    // The words after the line in the single items' names: a kit's ("Charger Bag Kit") name what's
+    // in it, so a title with one isn't another edition of a single item.
+    const singleEditions = new Set<string>();
     for (const p of siblings) {
       const tokens = titleTokens(p.model.displayName);
       const span = findLine(tokens, p.lineTokens);
-      const w = span ? editionAfter(tokens, span, brands) : null;
+      const w = span ? editionAfter(tokens, span, brands, vocabulary) : null;
       if (w && vocabulary.has(w) && p.words.includes(w)) {
         editions.add(w);
+        if (singles.includes(p)) singleEditions.add(w);
         // A word most of the line has ("redlithium") is its usual one, which sellers leave out.
         const peers = peersOf(p);
         if (peers.filter((x) => x.words.includes(w)).length * 2 < peers.length) p.edition = w;
@@ -364,14 +399,14 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     );
     for (const p of siblings) {
       p.vocabulary = vocabulary;
-      p.editions = editions;
+      p.editions = singles.includes(p) ? singleEditions : editions;
       p.usual = usual;
       p.varies = variesOf(p, siblings);
       if (!p.edition) continue;
       p.telling = tellingOf(p, peersOf(p));
       // Not one that is part of a word of its own: "red" says nothing against "REDLITHIUM".
       p.otherOwn = new Set(
-        siblings.flatMap((x) =>
+        peersOf(p).flatMap((x) =>
           x.edition && !usual.has(x.edition) && !p.words.some((w) => w.startsWith(x.edition ?? ""))
             ? [x.edition]
             : [],
@@ -450,14 +485,26 @@ function kitSigns(
   };
 }
 
-/** The title doesn't say it's a kit, for a product that is one while its line has the items singly. */
-function notTheKit(tokens: readonly string[], p: IndexedProduct): boolean {
+/**
+ * The title doesn't say it's a kit, for a product that is one while its line has the items singly;
+ * or how many it is, for a 2-pack.
+ */
+function notTheSet(title: string, tokens: readonly string[], p: IndexedProduct): boolean {
+  if (p.pack > 1 && unitCount(title) !== p.pack) return true;
   const kit = p.kit;
-  if (!kit) return false;
-  return !tokens.some((t) => {
-    const w = canonical(t);
-    return KIT_WORDS.has(w) || kit.words.has(w) || kit.units.has(t);
-  });
+  if (!kit || saysKit(tokens)) return false;
+  return !tokens.some((t) => kit.words.has(canonical(t)) || kit.units.has(t));
+}
+
+/**
+ * The title gives a part number written unlike any of the line's ("Flood Light 2367-20 + XC4.0
+ * Battery + Charger"): another item, sold with this one or as part of it.
+ */
+function withAnotherItem(title: string, p: IndexedProduct): boolean {
+  if (p.codes.size === 0) return false;
+  return otherDashedCodes(title, p.codes).some(
+    (c) => !p.lineShapes.has(digitShape(c)) && ![...p.codes].some((own) => own.startsWith(c)),
+  );
 }
 
 /** A line's own words: its name without the brand ("m18", "fenix 8"). */
@@ -509,6 +556,9 @@ function titleNumbers(text: string, tokens: readonly string[]): TitleNumbers {
  */
 function statesMeasured(numbers: TitleNumbers, p: IndexedProduct, n: number): boolean {
   if (numbers.bareDecimals.has(n)) return true;
+  // "XC4.0" is a "4.0Ah" where its line's names write decimals so.
+  if (p.decimals.has(n) && [...p.decimalUnits].some((u) => numbers.withUnit.has(`${n}|${u}`)))
+    return true;
   return p.sizes.some((w) => {
     const u = unitOf(w);
     return u !== null && u.number === n && numbers.withUnit.has(`${n}|${u.unit}`);
@@ -639,19 +689,23 @@ function otherCode(stated: readonly string[], p: IndexedProduct): boolean {
 /**
  * The first word after a line that could be an edition ("pro" in "Fenix 8 Pro", "solar" in
  * "Fenix 8 47mm Solar"): past sizes, a generation, listing words, brands, the unit after a bare
- * number ("18-Volt", "47 mm"), and any word `keep` turns down.
+ * number ("3.0 amp"), and any word `keep` turns down.
  */
 function editionAfter(
   tokens: readonly string[],
   span: { end: number },
   brands: ReadonlySet<string>,
+  vocabulary: ReadonlySet<string>,
   keep: (word: string) => boolean = () => true,
 ): string | null {
   for (let i = span.end; i < tokens.length; i++) {
     const t = tokens[i] as string;
     if (isUnitToken(t) || /^\d+(?:\.\d+)?$/.test(t) || NOT_PRODUCT_WORDS.has(t) || brands.has(t))
       continue;
-    if (i > span.end && /^\d+(?:\.\d+)?$/.test(tokens[i - 1] as string) && !/\d/.test(t)) continue;
+    // Not the unit of a bare number ("3.0 amp"), unless it's a word that tells the line's products
+    // apart ("4.0 REDLITHIUM").
+    const afterNumber = i > span.end && /^\d+(?:\.\d+)?$/.test(tokens[i - 1] as string);
+    if (afterNumber && !/\d/.test(t) && !vocabulary.has(canonical(t))) continue;
     if (!keep(canonical(t))) continue;
     return canonical(t);
   }
@@ -663,12 +717,19 @@ function editionAfter(
  * together with another of its words), or has a seller name of its own ("CP3.0" for a "REDLITHIUM
  * 3.0", whether or not it says "REDLITHIUM"), or it has none.
  */
-function saysEdition(tokens: readonly string[], p: IndexedProduct): boolean {
+function saysEdition(tokens: readonly string[], numbers: TitleNumbers, p: IndexedProduct): boolean {
   const e = p.edition;
   if (!e) return true;
   if (p.modelNames.length) {
     const title = new Set(spelledAs(tokens, p).map(canonical));
-    if (p.modelNames.some((name) => name.every((w) => title.has(w)))) return true;
+    // "XC Extended Capacity … 4.0Ah" says "XC4.0", in two places.
+    const says = (w: string) => {
+      const n = /^[a-z]+(\d+\.\d+)$/.exec(w)?.[1];
+      return (
+        n !== undefined && title.has(withoutDecimal(w)) && statesMeasured(numbers, p, Number(n))
+      );
+    };
+    if (p.modelNames.some((name) => name.every((w) => title.has(w) || says(w)))) return true;
   }
   return tokens.some(
     (t, i) =>
@@ -693,7 +754,7 @@ function otherEdition(
   p: IndexedProduct,
   brands: ReadonlySet<string>,
 ): boolean {
-  const next = editionAfter(tokens, span, brands);
+  const next = editionAfter(tokens, span, brands, p.vocabulary);
   // "XC3.0" says a sibling's "XC" as "XC 3.0" does.
   const w = next && !p.editions.has(next) ? withoutDecimal(next) : next;
   if (!w || !p.editions.has(w) || p.words.includes(w)) return false;
@@ -714,13 +775,14 @@ function otherEdition(
  */
 function leavesOutEdition(
   tokens: readonly string[],
+  numbers: TitleNumbers,
   span: { end: number },
   p: IndexedProduct,
   brands: ReadonlySet<string>,
 ): boolean {
   return (
-    !saysEdition(tokens, p) &&
-    editionAfter(tokens, span, brands, (x) => p.vocabulary.has(x)) !== null
+    !saysEdition(tokens, numbers, p) &&
+    editionAfter(tokens, span, brands, p.vocabulary, (x) => p.vocabulary.has(x)) !== null
   );
 }
 
@@ -848,9 +910,9 @@ export function classify(
       has: readonly string[];
       against: number;
       at: number;
-      /** The title leaves out its edition or that it's a kit: it can't be only this one. */
+      /** The title leaves out its edition or that it's a kit, or names another item: not surely it. */
       unsaid: boolean;
-      /** It's a kit, and the title doesn't say so. */
+      /** It's a kit or a pack, and the title doesn't say so. */
       loose: boolean;
     }[] = [];
     for (const p of index.products) {
@@ -864,9 +926,9 @@ export function classify(
         const gen = generationAfter(tokens, span);
         if (p.generation && gen && gen !== p.generation) continue;
         if (otherEdition(tokens, numbers, span, p, index.brands)) continue;
-        unsaid = leavesOutEdition(tokens, span, p, index.brands);
+        unsaid = leavesOutEdition(tokens, numbers, span, p, index.brands);
         if (unsaid && !statesTelling(tokens, numbers, p)) continue;
-        next = editionAfter(tokens, span, index.brands);
+        next = editionAfter(tokens, span, index.brands, p.vocabulary);
         at = span.start;
       }
       if (contradicted(tokens, numbers, p) || otherCode(stated, p)) continue;
@@ -882,8 +944,8 @@ export function classify(
           : 0;
       if (p.lineTokens.length === 0 && s < 1) continue;
       if (s === 0) continue;
-      const loose = notTheKit(tokens, p);
-      unsaid ||= loose;
+      const loose = notTheSet(listing.title, tokens, p);
+      unsaid ||= loose || withAnotherItem(listing.title, p);
       scored.push({ p, score: s, has, against: against(tokens, p, next), at, unsaid, loose });
     }
     // A battery whose capacity the title gives settles it over the kit with one in it.
@@ -914,7 +976,7 @@ export function classify(
         if (
           x.against <= fewest &&
           leader.has.every((w) => x.has.includes(w)) &&
-          saysEdition(tokens, x.p)
+          saysEdition(tokens, numbers, x.p)
         )
           scored.push(x);
       scored.sort((a, b) => b.score - a.score || a.p.model.id - b.p.model.id);
@@ -929,7 +991,7 @@ export function classify(
         const gen = generationAfter(tokens, span);
         if (p.generation && gen && gen !== p.generation) continue;
         if (otherEdition(tokens, numbers, span, p, index.brands)) continue;
-        if (leavesOutEdition(tokens, span, p, index.brands)) continue;
+        if (leavesOutEdition(tokens, numbers, span, p, index.brands)) continue;
         if (contradicted(tokens, numbers, p) || otherCode(stated, p)) continue;
         if (
           [...numbers.all].every(
@@ -944,7 +1006,7 @@ export function classify(
             has: [],
             against: 0,
             at: span.start,
-            unsaid: notTheKit(tokens, p),
+            unsaid: notTheSet(listing.title, tokens, p) || withAnotherItem(listing.title, p),
             loose: false,
           });
       }
@@ -1032,7 +1094,10 @@ export function titleRulesOut(
       const gen = generationAfter(tokens, span);
       if (p.generation && gen && gen !== p.generation) return true;
       if (otherEdition(tokens, numbers, span, p, index.brands)) return true;
-      if (leavesOutEdition(tokens, span, p, index.brands) && !statesTelling(tokens, numbers, p))
+      if (
+        leavesOutEdition(tokens, numbers, span, p, index.brands) &&
+        !statesTelling(tokens, numbers, p)
+      )
         return true;
     }
   }

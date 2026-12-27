@@ -128,6 +128,72 @@ describe("seller names common across the line", () => {
     // "batteries 18v" fits every M18 battery; "forge 12.0" is this one's.
     expect(aliasesOf(db, idOf(db, "code:48111813"))).toEqual(["forge 12.0"]);
   });
+
+  test("a model name is the single item's, however many 2-pack and kit listings have it", () => {
+    const { db } = testDb();
+    const product = (code: string, displayName: string, aliases: string[] = []) => ({
+      key: `code:${code}`,
+      brand: "acme",
+      line: { key: "acme|z12", name: "Acme Z12" },
+      displayName,
+      aliases,
+      codes: [code],
+      support: 6,
+    });
+    const learn = (...products: ReturnType<typeof product>[]) =>
+      applyMining(
+        db,
+        { products, productCategories: [], excluded: { offCategory: 0, accessory: 0 } },
+        { query: "acme z12", items: 6, details: 6 },
+        T1,
+      );
+    const pack = product("51200042", "Acme Z12 XC 4.0 Battery 2-Pack");
+    const kit = product("51600040", "Acme Z12 4.0 Starter Kit");
+    const big = product("51200060", "Acme Z12 High Output 6.0 Battery");
+    learn(pack, kit, big);
+    for (let i = 0; i < 8; i++) {
+      listing(db, `Acme Z12 XC4.0 Battery 2-Pack 51-20-0042 lot ${i}`);
+      listing(db, `Acme Z12 XC4.0 Starter Kit 51-60-0040 lot ${i}`);
+      listing(db, `Acme Z12 HO6.0 Battery 51-20-0060 lot ${i}`);
+      listing(db, `Acme Z12 HO6.0 Battery 51-20-0060 box ${i}`);
+    }
+    // "ho6.0" is the other single item's name, whatever this sample says.
+    const single = product("51200040", "Acme Z12 4.0 Battery", ["xc4.0", "ho6.0"]);
+    learn(single);
+    expect(aliasesOf(db, idOf(db, single.key))).toEqual(["xc4.0"]);
+  });
+
+  test("a product stored with its 2-pack's part number doesn't learn the 2-pack's names", () => {
+    const { db } = testDb();
+    const mined = (code: string, displayName: string, aliases: string[], codes = [code]) => ({
+      key: `code:${code}`,
+      brand: "acme",
+      line: { key: "acme|z12", name: "Acme Z12" },
+      displayName,
+      aliases,
+      codes,
+      support: 6,
+    });
+    const learn = (...products: ReturnType<typeof mined>[]) =>
+      applyMining(
+        db,
+        { products, productCategories: [], excluded: { offCategory: 0, accessory: 0 } },
+        { query: "acme z12", items: 6, details: 6 },
+        T1,
+      );
+    const both = ["51200040", "51200042"];
+    learn(mined("51200040", "Acme Z12 4.0 Battery", [], both));
+    const id = idOf(db, "code:51200040");
+    const pack = mined("51200042", "Acme Z12 XC4.0 Battery 2-Pack", ["battery 2 pack"]);
+    const r = learn(pack, mined("51200040", "Acme Z12 XC4.0 Battery", ["xc4.0"]));
+    expect(r.created).toEqual([]);
+    expect(r.ids.get(pack.key)).toBe(id);
+    expect(aliasesOf(db, id)).toEqual(["xc4.0"]);
+    // A 2-pack whose stored name doesn't say so still learns it, when it's the only one.
+    learn(mined("51200062", "Acme Z12 6.0 Battery", []));
+    learn(mined("51200062", "Acme Z12 6.0 Battery 2-Pack", ["6.0 2 pack"]));
+    expect(aliasesOf(db, idOf(db, "code:51200062"))).toEqual(["6.0 2 pack"]);
+  });
 });
 
 describe("storing a sample", () => {

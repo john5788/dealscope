@@ -3,8 +3,10 @@
 // reclassify. Without eBay keys it falls back to marketplace titles alone, which is much weaker.
 import type { Database } from "bun:sqlite";
 import {
+  isSet,
   type MinedProduct,
   type MiningResult,
+  MODEL_NAME,
   mineSample,
   SIBLING_SHARE,
 } from "../catalog/mining.ts";
@@ -28,6 +30,7 @@ import { countClassifiedAs, listingsClassifiedAs } from "../db/repo/classificati
 import { getListings } from "../db/repo/listings.ts";
 import { canonical, type ProductLine } from "../domain/classify.ts";
 import { findPhrase, normalizeMpns, titleTokens } from "../domain/normalize.ts";
+import { unitCount } from "../domain/text.ts";
 import type { EbaySource } from "../sources/ebay.ts";
 import type { SourceContext } from "../sources/types.ts";
 import { reclassifyStale } from "./classification.ts";
@@ -88,10 +91,25 @@ export function applyMining(
       if (m.status === "rejected") continue;
       for (const a of aliasesOf(db, m.id)) owners.set(a, m.id);
     }
+    // A stored product may hold what this sample tells apart: a battery and its 2-pack, merged. It
+    // only learns from the one that's as many as its name says, or its price would be a 2-pack's.
+    const stored = new Map(result.products.map((m) => [m, existingFor(db, m)]));
+    const notIts = (m: MinedProduct, row: ModelRow) => {
+      const units = unitCount(row.displayName);
+      return (
+        unitCount(m.displayName) !== units &&
+        [...stored].some(([o, r]) => r?.id === row.id && unitCount(o.displayName) === units)
+      );
+    };
     for (const m of result.products) {
-      const found = existingFor(db, m);
+      // One stored earlier in this loop may have its part number, too.
+      const found = stored.get(m) ?? existingFor(db, m);
       if (found?.status === "rejected") {
         ids.set(m.key, null);
+        continue;
+      }
+      if (found && notIts(m, found)) {
+        ids.set(m.key, found.id);
         continue;
       }
       let id: number;
@@ -149,12 +167,16 @@ const LINE_TITLES_READ = 500;
  * Whether a seller name is common in the titles of listings Dealscope already sorted to the line's
  * other products (in more than SIBLING_SHARE of them, its words in any order). Mining checks the
  * same against the sample's other products, but a narrow lookup ("m12 xc3.0") has few, so a name
- * like "batteries 12v" looks rare there while it fits most of the line.
+ * like "batteries 12v" looks rare there while it fits most of the line. A model name ("xc4.0") is
+ * judged as mining judges it: a kit's and a 2-pack's listings name what's in them.
  */
 function commonInLine(db: Database, line: string | null, id: number, alias: string): boolean {
   if (!line) return false;
+  const own = getModel(db, id);
+  const besideSets = MODEL_NAME.test(alias) && !!own && !isSet(own.displayName);
   const others = listModels(db)
     .filter((m) => m.id !== id && m.status !== "rejected" && m.line?.key === line)
+    .filter((m) => !besideSets || !isSet(m.displayName))
     .map((m) => m.id);
   if (others.length === 0) return false;
   const ids = listingsClassifiedAs(db, others).slice(0, LINE_TITLES_READ);
