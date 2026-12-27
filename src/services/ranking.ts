@@ -16,6 +16,7 @@ import type { MatchLevel } from "../domain/matching.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
 import { forTheSearched, unitCount } from "../domain/text.ts";
 import {
+  askedByOthers,
   type Comparables,
   comparables,
   conditionGroup,
@@ -89,6 +90,14 @@ export function scoreListings(
     if (!compsCache.has(key))
       compsCache.set(key, comparables(db, userId, { modelId, condition: cond }, ctx.now));
     return compsCache.get(key) ?? null;
+  };
+  const askedCache = new Map<string, ReturnType<typeof askedByOthers>>();
+  const askedOf = (modelId: number, condition: string | null) => {
+    const cond = conditionGroup(condition);
+    const key = `${modelId}|${cond}`;
+    const asked = askedCache.get(key) ?? askedByOthers(db, { modelId, condition: cond }, ctx.now);
+    askedCache.set(key, asked);
+    return asked;
   };
   /**
    * "One of these products": the middle of their typical prices, between the lowest and highest,
@@ -186,16 +195,18 @@ export function scoreListings(
           // Judged per one of the product, shipping included, as its comparables are.
           outlier:
             cost !== null &&
+            !!model &&
             (range ?? est) !== null &&
             isOutlier(
               cost,
               range ?? { low: est?.low ?? 0, count: est?.count ?? 0, source: "estimated" },
               comps?.bounds.low ?? null,
             ) &&
-            !pricedLikeOthers(
-              (comps?.market ?? []).map((m) => ({ ...m, price: m.cost })),
-              { listingId: id, price: cost, title: l.title },
-            ),
+            !pricedLikeOthers(askedOf(model.id, l.condition), {
+              listingId: id,
+              price: cost,
+              title: l.title,
+            }),
           flags: v.flags,
           signals: v.signals,
           mark: mark ? { verdict: mark.verdict, targetPrice: mark.targetPrice } : null,

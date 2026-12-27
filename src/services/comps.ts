@@ -205,6 +205,34 @@ export function marketListings(
   cond: CompCondition,
   now: string,
 ): MarketPoint[] {
+  // eBay's listing data may be at most 6 hours old in an estimate (design §7.7): an older eBay
+  // sighting is left to the eBay search, which finds it again if it's still up.
+  return foundListings(db, model, cond, now, ASKING_TTL_MS);
+}
+
+/**
+ * What the product's sellers ask, for telling a low market price from a possible scam
+ * (pricedLikeOthers): the live market's listings, and eBay's for as long as the others'. No price
+ * is made from these. A second seller asking about the same is no less a second seller six hours
+ * later, and two eBay listings mustn't both turn into scams overnight.
+ */
+export function askedByOthers(
+  db: Database,
+  target: CompsTarget,
+  now: string,
+): { listingId: number; price: number; title: string }[] {
+  const model = liveModel(db, target.modelId);
+  return model ? foundListings(db, model, target.condition, now, MARKET_LIVE_DAYS * DAY) : [];
+}
+
+/** The product's listings seen in the last MARKET_LIVE_DAYS, an eBay one within its own limit. */
+function foundListings(
+  db: Database,
+  model: CatalogModel,
+  cond: CompCondition,
+  now: string,
+  ebayMaxAgeMs: number,
+): MarketPoint[] {
   const catalog = loadCatalog(db);
   const r = modelResolver(db, catalog);
   const ids = [
@@ -219,10 +247,8 @@ export function marketListings(
     const l = listings.get(id);
     const v = views.get(id);
     if (!l || l.price === null || !v || r.resolve(v.modelId ?? -1) !== model.id) continue;
-    // eBay's listing data may be at most 6 hours old (design §7.7): an older eBay sighting is left
-    // to the eBay search, which finds it again if it's still up.
     const age = Date.parse(now) - Date.parse(l.last_seen_at);
-    if (age > (l.source === "ebay" ? ASKING_TTL_MS : MARKET_LIVE_DAYS * DAY)) continue;
+    if (age > (l.source === "ebay" ? ebayMaxAgeMs : MARKET_LIVE_DAYS * DAY)) continue;
     if (!pricesProduct(model, own, l, v, facts.signals, cond)) continue;
     if (isAuctionOnly(buyingOf(l.source, raws.get(id))) || listingGone(db, id)) continue;
     out.push({
@@ -403,7 +429,7 @@ export interface Comparables {
    * they were too few (that search never more than 6 hours old).
    */
   asking: (AskingInUse & { ageHours: number | null }) | null;
-  /** The live listings of the product on every marketplace, for telling a market price from an outlier. */
+  /** The live listings of the product on every marketplace: what the estimate counts first. */
   market: MarketRow[];
   /** Real sales behind each source, for the product itself. */
   sales: { local: number; reported: number };
@@ -718,20 +744,17 @@ export function listingPricing(
       scam: scamWarnings({ title: listing.title, price, source: listing.source }, []),
     };
   }
-  const comps = comparables(
-    db,
-    userId,
-    { modelId: model.id, condition: conditionGroup(listing.condition) },
-    now,
-  );
+  const target = { modelId: model.id, condition: conditionGroup(listing.condition) };
+  const comps = comparables(db, userId, target, now);
   const notes = visibleModelNotes(db, userId, { modelIds: [model.id] });
   const outlierAt = (cost: number) =>
     !!comps?.range &&
     isOutlier(cost, comps.range, comps.bounds.low ?? null) &&
-    !pricedLikeOthers(
-      comps.market.map((m) => ({ ...m, price: m.cost })),
-      { listingId, price: cost, title: listing.title },
-    );
+    !pricedLikeOthers(askedByOthers(db, target, now), {
+      listingId,
+      price: cost,
+      title: listing.title,
+    });
   const obs = visibleObservations(db, userId, { modelIds: [model.id] });
   const comparable = comps?.range?.typical ?? comps?.estimate?.value ?? null;
   return {

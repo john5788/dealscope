@@ -524,6 +524,129 @@ describe("a title that says no edition at all", () => {
   });
 });
 
+describe("learning more of a line doesn't loosen what's known", () => {
+  // A line with single items, then the same with another size and two kits, whose names say what's
+  // in them ("XC6.0 Starter Kit") and not what each thing is ("Battery").
+  const inLine =
+    (brand: string, name: string) =>
+    (id: number, displayName: string, aliases: string[] = []): CatalogModel => ({
+      id,
+      key: `k${id}`,
+      brand,
+      line: { key: `${brand}|${name.toLowerCase()}`, name },
+      displayName,
+      status: "established",
+      aliases,
+    });
+  const m12 = inLine("milwaukee", "Milwaukee M12");
+  const CP2 = 1;
+  const CP3 = 3;
+  const XC3 = 4;
+  const XC5 = 5;
+  const XC6 = 6;
+  const KIT6 = 7;
+  const singles = [
+    m12(CP2, "Milwaukee M12 Lithium-Ion Battery Red (48-11-2420)", ["cp2.0", "2ah"]),
+    m12(2, "Milwaukee M12 12V 1.5Ah Red Lithium-Ion Battery (48-11-2411)"),
+    m12(CP3, "Milwaukee M12 REDLITHIUM 3.0 12V 3Ah Lithium-Ion Battery 48-11-2430", ["cp3.0"]),
+    m12(XC3, "Milwaukee M12 XC 3.0 Battery Pack 12V 3.0Ah 36Wh 48-11-2402"),
+    m12(XC5, "Milwaukee M12 High Output XC5.0 Lithium-Ion Battery Pack (48-11-2450)"),
+  ];
+  const learned = [
+    ...singles,
+    m12(XC6, "Milwaukee 48-11-2460 M12 XC 12V 6.0 Ah Extended Capacity Lithium-Ion Battery", [
+      "6ah",
+    ]),
+    m12(KIT6, "Milwaukee M12 REDLITHIUM XC6.0 Starter Kit 48-59-2462"),
+    m12(8, "Milwaukee 48-59-2450P M12 High Output Dual XC5.0 Kit"),
+  ];
+  const indexOf = (models: CatalogModel[]) =>
+    indexCatalog({ version: 1, models, codes: new Map() });
+  const sorter = (models: CatalogModel[]) => {
+    const index = indexOf(models);
+    return (title: string) =>
+      classify({ title, description: null, mpn: null, condition: null }, index);
+  };
+  const of = sorter(learned);
+
+  test("a title with no size isn't one of the sizes, however many of its words it has", () => {
+    for (const title of [
+      "Milwaukee M12 and M18 12-Volt/18-Volt Lithium-Ion Multi-Voltage Battery Charger",
+      "Milwaukee M12 12-Volt Lithium-Ion Cordless Reciprocating Saw (Tool-Only)",
+      "2 Pack 12V Replacement Battery Pack compatible with Milwaukee M12",
+    ])
+      expect([title, of(title).modelId]).toEqual([title, null]);
+    // Nor a watch, whose names give sizes too, by its other words.
+    const fenix = inLine("garmin", "Garmin Fenix 8");
+    const watch = sorter([
+      fenix(1, "Garmin Fenix 8 47mm AMOLED Sapphire"),
+      fenix(2, "Garmin Fenix 8 51mm Solar Titanium"),
+    ]);
+    expect(watch("Garmin Fenix 8 Solar Titanium watch").modelId).toBeNull();
+    expect(watch("Garmin Fenix 8 51mm Solar watch").modelId).toBe(2);
+    expect(watch("Garmin Fenix 8 Solar Titanium 51").modelId).toBe(2);
+  });
+
+  test("a size that tells generations apart isn't asked of a title that says the generation", () => {
+    const a7 = inLine("sony", "Sony Alpha a7");
+    const camera = sorter([
+      a7(1, "Sony Alpha a7 IV 33MP Mirrorless Camera (Body Only)"),
+      a7(2, "Sony Alpha a7 III 24.2MP Mirrorless Camera (Body Only)"),
+    ]);
+    expect(camera("Sony a7 IV body").modelId).toBe(1);
+  });
+
+  test("kits don't make a word of the single items an edition of one of them", () => {
+    // "Lithium-Ion" is in most of the batteries' names, and in no kit's.
+    expect(sorter(singles)("Milwaukee M12, 2ah batteries.").modelId).toBe(CP2);
+    const kits = [
+      m12(9, "Milwaukee 48-59-2450B M12 XC5.0 High Output Charger Kit"),
+      m12(10, "Milwaukee M12 CP2.0 Starter Kit 48-59-2420"),
+      m12(11, "Milwaukee M12 XC3.0 Starter Kit 48-59-2432"),
+    ];
+    expect(sorter([...learned, ...kits])("Milwaukee M12, 2ah batteries.").modelId).toBe(CP2);
+  });
+
+  test("a kit is a kit only when the title says so", () => {
+    expect(of("Two Milwaukee M12 6.0 Ah REDLITHIUM-ION Batteries").modelId).not.toBe(KIT6);
+    expect(of("Milwaukee M12 REDLITHIUM XC6.0 Starter Kit").modelId).toBe(KIT6);
+    // With only the kit learned, a battery like the one in it isn't the kit.
+    const kitOnly = learned.filter((m) => m.id !== XC6);
+    expect(sorter(kitOnly)("Milwaukee M12 REDLITHIUM XC6.0 battery").modelId).toBeNull();
+    // A lens kit is said by the lens, a size no body comes in.
+    const a7 = inLine("sony", "Sony a7 IV");
+    const camera = sorter([
+      a7(1, "Sony a7 IV Mirrorless Camera Body"),
+      a7(2, "Sony a7 IV Mirrorless Camera 28-70mm Lens Kit"),
+    ]);
+    expect(camera("Sony a7 IV with 28-70mm").modelId).toBe(2);
+  });
+
+  test("the line's usual word before an edition isn't another edition", () => {
+    expect(of("Milwaukee M12 REDLITHIUM XC6.0 12V 6.0Ah Battery 2-Pack").modelId).toBe(XC6);
+    expect(of("Milwaukee M12 Red Lithium XC 6.0 Extended Capacity Battery").modelId).toBe(XC6);
+    expect(of("Milwaukee M12 REDLITHIUM XC6.0 Battery Pack Red").modelId).toBe(XC6);
+    expect(of("Milwaukee M12 REDLITHIUM XC3.0 Battery").modelId).toBe(XC3);
+    expect(of("Milwaukee M12 REDLITHIUM HIGH OUTPUT XC5.0 Battery").modelId).toBe(XC5);
+    // Most of this line is a Pro, but that's no way to describe the one that isn't.
+    const iphone = inLine("apple", "Apple iPhone 15");
+    const phone = sorter([
+      iphone(1, "Apple iPhone 15 Pro 128GB (Unlocked)"),
+      iphone(2, "Apple iPhone 15 Pro 256GB (Unlocked)"),
+      iphone(3, "Apple iPhone 15 Pro Max 512GB (Unlocked)"),
+      iphone(4, "Apple iPhone 15 Factory Unlocked 128GB"),
+    ]);
+    expect(phone("Apple iPhone 15 Pro Factory Unlocked 128GB").modelId).toBe(1);
+  });
+
+  test("a capacity the name writes with its unit rules out another written without", () => {
+    expect(of("M12 xc 4.0 battery").modelId).toBeNull();
+    const index = indexOf(learned);
+    expect(titleRulesOut({ title: "M12 xc 4.0 battery", mpn: null }, XC6, index)).toBe(true);
+    expect(of("M12 xc 6.0 battery").modelId).toBe(XC6);
+  });
+});
+
 describe("words written run together or apart", () => {
   // One product's name says "Red Lithium", its siblings' and the sellers' "REDLITHIUM".
   const line = { key: "milwaukee|m12", name: "Milwaukee M12" };

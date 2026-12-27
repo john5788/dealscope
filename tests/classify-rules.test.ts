@@ -61,6 +61,8 @@ const titles = [
     "Milwaukee M18 REDLITHIUM HIGHOUTPUT XC6.0 Battery",
     "Milwaukee M18 Red Lithium High Output 6.0 battery",
     "Milwaukee M18 battery pack 5. 0Ah",
+    "Garmin Fenix 8 Solar watch",
+    "Milwaukee M18 High Output 6.0 battery",
   ]),
 ].sort();
 
@@ -76,8 +78,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 13,
-      answers: "d5e4c247cdce5360",
+      rules: 14,
+      answers: "7e04b2ce6ca1176b",
     });
   });
 });

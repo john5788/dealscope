@@ -25,6 +25,7 @@ import {
 } from "../src/services/comps.ts";
 import type { Env } from "../src/services/env.ts";
 import { addMarketObservations, addModelNote } from "../src/services/market.ts";
+import { scoreListings } from "../src/services/ranking.ts";
 import { executeRun } from "../src/services/runs.ts";
 import { createWant } from "../src/services/wants.ts";
 import { ebay } from "../src/sources/ebay.ts";
@@ -717,5 +718,35 @@ describe("the live market sets the estimate (design §8.2)", () => {
     // Another seller asks $215: that's what the market asks.
     await observe(me, [fenix(215, "Garmin Fenix 8 51mm AMOLED GPS watch")]);
     expect(listingPricing(db, me, lone as number, NOW)?.outlier).toBe(false);
+  });
+
+  test("two eBay listings still vouch for each other when their sighting is too old to price by", async () => {
+    addMarketObservations(
+      db,
+      me,
+      [500, 510, 520, 530, 540].map((price) => ({ kind: "sold" as const, modelId: f51, price })),
+      T0,
+    );
+    const pair = await observe(
+      me,
+      [fenix(200), fenix(215, "Garmin Fenix 8 51mm AMOLED GPS watch")],
+      "ebay",
+    );
+    seenNowOnEbay();
+    const at = (h: number) => new Date(Date.parse(NOW) + h * 3600_000).toISOString();
+    const flagged = (now: string) => {
+      const scores = scoreListings(db, me, pair, { query: null, now });
+      return pair.map((id) => [
+        listingPricing(db, me, id, now)?.outlier,
+        (scores.get(id)?.warnings ?? []).some((w) => w.includes("far below")),
+      ]);
+    };
+    const fine = pair.map(() => [false, false]);
+    expect(flagged(NOW)).toEqual(fine);
+    expect(flagged(at(12))).toEqual(fine);
+    // Not in the market an estimate is made from, though.
+    expect(comparables(db, me, target, at(12))?.market).toHaveLength(0);
+    // Unseen for a month, or gone, it's no longer someone asking.
+    expect(flagged(at(31 * 24))).toEqual(pair.map(() => [true, true]));
   });
 });
