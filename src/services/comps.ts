@@ -48,6 +48,7 @@ import {
   cleanAsking,
   type Estimate,
   estimateFromAsking,
+  fillShare,
   isOutlier,
   MIN_CALIBRATION_SALES,
   type OfferGap,
@@ -163,7 +164,10 @@ function pricesProduct(
     return false;
   if (signals.some((s) => EXCLUDED_SIGNALS.has(s)) || conditionGroup(l.condition) !== cond)
     return false;
-  return unitCount(l.title) === productUnits(model) && otherDashedCodes(l.title, own).length === 0;
+  return (
+    listingUnits(l.title, model) === productUnits(model) &&
+    otherDashedCodes(l.title, own).length === 0
+  );
 }
 
 /**
@@ -173,7 +177,7 @@ function pricesProduct(
 export const MARKET_LIVE_DAYS = 30;
 /**
  * With this many live listings of a product in the market, they alone set its estimate; with
- * fewer, an eBay search for it adds asking prices (design §8.2).
+ * fewer, an eBay search's asking prices fill them up to it (design §8.2).
  */
 export const MARKET_ENOUGH = 10;
 
@@ -542,6 +546,15 @@ export function productUnits(model: CatalogModel): number {
 }
 
 /**
+ * How many units a listing of the product is. One that says no count is one of the product, so of
+ * a 2-pack it's two: it was filed there by the 2-pack's own part number or by someone's claim.
+ */
+export function listingUnits(title: string, model: CatalogModel): number {
+  const said = unitCount(title);
+  return said > 1 ? said : productUnits(model);
+}
+
+/**
  * What a listing costs per one of the product, as its comparables are priced: price and shipping,
  * divided by how many it is ("2 Pack" of a single: half), so a 2-pack is judged per unit.
  */
@@ -549,7 +562,7 @@ export function perProductCost(
   l: { title: string; price: number; shipping: number | null },
   model: CatalogModel,
 ): number {
-  return ((l.price + (l.shipping ?? 0)) * productUnits(model)) / unitCount(l.title);
+  return ((l.price + (l.shipping ?? 0)) * productUnits(model)) / listingUnits(l.title, model);
 }
 
 /** The product's own part numbers and barcodes, normalized. */
@@ -608,7 +621,7 @@ export async function refreshAsking(
     if (k.modelId !== model.id || k.flags.includes("accessory") || k.flags.includes("ambiguous"))
       continue;
     // "48-11-2430 2 Pack" names the product's part number, but it's two of them: not its price.
-    if (unitCount(c.title) !== productUnits(model)) continue;
+    if (listingUnits(c.title, model) !== productUnits(model)) continue;
     if (
       extractConditionSignals({ title: c.title, description: null, condition: c.condition }).some(
         (s) => EXCLUDED_SIGNALS.has(s.signal),
@@ -631,10 +644,11 @@ export async function refreshAsking(
     categories.sort(
       (a, b) => categories.filter((x) => x === b).length - categories.filter((x) => x === a).length,
     )[0] ?? null;
+  const share = fillShare(market.length, added.length, MARKET_ENOUGH);
   return deps.db.transaction(() => {
     const all = [
-      ...market.map((m) => ({ ...m, ebay: false })),
-      ...added.map((a) => ({ ...a, listingId: -1, ebay: true })),
+      ...market.map((m) => ({ ...m, ebay: false, weight: 1 })),
+      ...added.map((a) => ({ ...a, listingId: -1, ebay: true, weight: share })),
     ];
     const summary = askingSummary(all);
     const counted = cleanAsking(all);
@@ -648,7 +662,11 @@ export async function refreshAsking(
         {
           summary,
           category,
-          from: { market: counted.length - ebayCounted, ebay: ebayCounted },
+          from: {
+            market: counted.length - ebayCounted,
+            ebay: ebayCounted,
+            ebayCountsAs: Math.max(1, Math.round(share * ebayCounted)),
+          },
           listingIds: counted.flatMap((c) => (c.ebay ? [] : [c.listingId])),
         },
         now,

@@ -65,6 +65,8 @@ export interface Range {
   count: number;
   /** Median age of the points, in days. */
   ageDays: number;
+  /** An estimate's second-cheapest asking price, for judging a low price on few of them (isOutlier). */
+  secondLow?: number;
 }
 
 export interface ChosenRange extends Range {
@@ -163,6 +165,8 @@ export interface AskingSummary {
   kept: { from: number; to: number };
   median: number;
   low: number;
+  /** The second-cheapest price: the cheapest can be the very listing being judged. */
+  secondLow: number;
   high: number;
   /** Freshness-weighted percentiles. */
   p25: number;
@@ -182,23 +186,26 @@ export const ASKING_FLOOR_SHARE = 0.3;
  * an accessory, a broken unit) or over the median divided by it (a kit or bundle that read as the
  * product). The same share both ways.
  */
-export function cleanAsking<T extends { price: number }>(all: readonly T[]): T[] {
+export function cleanAsking<T extends { price: number; weight?: number }>(all: readonly T[]): T[] {
   const span = keptSpan(all);
   return span ? all.filter((a) => a.price >= span.from && a.price <= span.to) : [];
 }
 
-function keptSpan(all: readonly { price: number }[]): { from: number; to: number } | null {
+function keptSpan(
+  all: readonly { price: number; weight?: number }[],
+): { from: number; to: number } | null {
   if (all.length === 0) return null;
   const middle = weightedQuantile(
-    all.map((a) => ({ value: a.price, weight: 1 })),
+    all.map((a) => ({ value: a.price, weight: a.weight ?? 1 })),
     0.5,
   );
   const cents = (n: number) => Math.round(n * 100) / 100;
   return { from: cents(middle * ASKING_FLOOR_SHARE), to: cents(middle / ASKING_FLOOR_SHARE) };
 }
 
+/** What asking prices come to. A price's `weight` is how much of a listing it counts as (default 1). */
 export function askingSummary(
-  all: readonly { price: number; ageDays: number | null }[],
+  all: readonly { price: number; ageDays: number | null; weight?: number }[],
 ): AskingSummary | null {
   const kept = keptSpan(all);
   const asks = cleanAsking(all);
@@ -207,14 +214,17 @@ export function askingSummary(
     age === null || age <= FRESH_ASKING_DAYS
       ? 1
       : 0.5 ** ((age - FRESH_ASKING_DAYS) / FRESH_ASKING_DAYS);
-  const w = asks.map((a) => ({ value: a.price, weight: fresh(a.ageDays) }));
-  const plain = asks.map((a) => ({ value: a.price, weight: 1 }));
+  const w = asks.map((a) => ({ value: a.price, weight: fresh(a.ageDays) * (a.weight ?? 1) }));
+  const plain = asks.map((a) => ({ value: a.price, weight: a.weight ?? 1 }));
+  const prices = asks.map((a) => a.price).sort((a, b) => a - b);
+  const low = prices[0] as number;
   return {
     count: asks.length,
     kept,
     median: Math.round(weightedQuantile(plain, 0.5)),
-    low: Math.min(...asks.map((a) => a.price)),
-    high: Math.max(...asks.map((a) => a.price)),
+    low,
+    secondLow: prices[1] ?? low,
+    high: prices.at(-1) as number,
     p25: Math.round(weightedQuantile(w, 0.25)),
     p32: Math.round(weightedQuantile(w, 0.32)),
     p40: Math.round(weightedQuantile(w, 0.4)),
@@ -251,6 +261,17 @@ export interface Estimate extends Range {
 export interface AskingFrom {
   market: number;
   ebay: number;
+  /** How many listings eBay's prices count as together, when they only fill the market up. */
+  ebayCountsAs?: number;
+}
+
+/**
+ * How much of a listing each eBay price counts as when `ebay` of them add to `market` live
+ * listings: together they only fill the market up to `enough`. Counted in full, forty eBay prices
+ * would outvote nine live listings and all vanish at the tenth, and the estimate would jump.
+ */
+export function fillShare(market: number, ebay: number, enough: number): number {
+  return Math.min(1, Math.max(0, enough - market) / Math.max(1, ebay));
 }
 
 function askingFromText(f: AskingFrom): string {
@@ -258,7 +279,9 @@ function askingFromText(f: AskingFrom): string {
   const ebay = `${f.ebay} eBay asking ${f.ebay === 1 ? "price" : "prices"}`;
   if (f.ebay === 0) return market;
   if (f.market === 0) return ebay;
-  return `${market} and ${ebay} from a search to add to them`;
+  return f.ebayCountsAs !== undefined && f.ebayCountsAs < f.ebay
+    ? `${market} and ${ebay} from a search, counted as ${f.ebayCountsAs} ${f.ebayCountsAs === 1 ? "listing" : "listings"}`
+    : `${market} and ${ebay} from a search to add to them`;
 }
 
 /**
@@ -296,7 +319,18 @@ export function estimateFromAsking(
       ? `uncalibrated: ${cal.points} ${cal.points === 1 ? "sale" : "sales"} so far, ${MIN_CALIBRATION_SALES} needed`
       : "uncalibrated: no sales recorded yet";
   const basis = `${askingFromText(from)}, ${cal.calibrated ? `calibration from ${cal.points} sales` : uncalibrated}`;
-  return { value, typical: value, low, high, count: s.count, ageDays: 0, confidence, basis };
+  const secondLow = Math.round(s.secondLow * f);
+  return {
+    value,
+    typical: value,
+    low,
+    high,
+    count: s.count,
+    ageDays: 0,
+    secondLow,
+    confidence,
+    basis,
+  };
 }
 
 export interface CalibrationPair {
@@ -408,21 +442,23 @@ export function pricedLikeOthers(
 }
 
 /**
- * An estimate from fewer asking prices than this is good enough to price against, not to call a
- * listing a possible scam: five asking prices, one of them a 2-pack, aren't evidence of anything.
+ * From fewer asking prices than this, the estimate's low end isn't solid enough to call a listing a
+ * possible scam by: one of five being a 2-pack moves it. The second-cheapest price is used instead.
  */
 export const OUTLIER_MIN_ASKING = 10;
 
 /**
  * Far below the comparable range: a possible scam or broken unit, unless a reported low covers it.
- * Real sales always count; an estimate from asking prices only with OUTLIER_MIN_ASKING of them.
+ * With few asking prices behind an estimate (OUTLIER_MIN_ASKING), it has to be far below the
+ * second-cheapest of them: how many an eBay search finds goes up and down by one or two, and the
+ * warning shouldn't come and go with it. Not the cheapest, which can be this listing itself.
  */
 export function isOutlier(
   price: number,
-  range: Pick<Range, "low" | "count"> & { source: RangeSource },
+  range: Pick<Range, "low" | "count" | "secondLow"> & { source: RangeSource },
   reportedLow: number | null,
 ): boolean {
   if (reportedLow !== null && price >= reportedLow) return false;
-  if (range.source === "estimated" && range.count < OUTLIER_MIN_ASKING) return false;
-  return price < 0.7 * range.low;
+  const few = range.source === "estimated" && range.count < OUTLIER_MIN_ASKING;
+  return price < 0.7 * (few ? Math.min(range.low, range.secondLow ?? 0) : range.low);
 }

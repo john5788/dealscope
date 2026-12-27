@@ -14,12 +14,13 @@ import { friendWarnings } from "../domain/feedback.ts";
 import { pricedToGo, scamWarnings } from "../domain/market.ts";
 import type { MatchLevel } from "../domain/matching.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
-import { forTheSearched, unitCount } from "../domain/text.ts";
+import { forTheSearched } from "../domain/text.ts";
 import {
   askedByOthers,
   type Comparables,
   comparables,
   conditionGroup,
+  listingUnits,
   perProductCost,
   productUnits,
 } from "./comps.ts";
@@ -174,7 +175,9 @@ export function scoreListings(
           )
         : null;
     // A 2-pack of a single is priced per unit against the single's comparables.
-    const units = model ? { listing: unitCount(l.title), product: productUnits(model) } : null;
+    const units = model
+      ? { listing: listingUnits(l.title, model), product: productUnits(model) }
+      : null;
     out.set(
       id,
       rank(
@@ -199,7 +202,12 @@ export function scoreListings(
             (range ?? est) !== null &&
             isOutlier(
               cost,
-              range ?? { low: est?.low ?? 0, count: est?.count ?? 0, source: "estimated" },
+              range ?? {
+                low: est?.low ?? 0,
+                count: est?.count ?? 0,
+                secondLow: est?.secondLow ?? 0,
+                source: "estimated",
+              },
               comps?.bounds.low ?? null,
             ) &&
             !pricedLikeOthers(askedOf(model.id, l.condition), {

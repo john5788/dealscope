@@ -4,18 +4,22 @@
 // eBay asking prices come through the real eBay source (fake HTTP).
 import { expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
-import { addAliases, getModelByKey } from "../src/db/repo/catalog.ts";
+import { addAliases, getModelByKey, loadCatalog } from "../src/db/repo/catalog.ts";
 import { getCalibrationRow } from "../src/db/repo/comps.ts";
+import { insertSearch } from "../src/db/repo/searches.ts";
 import { getWant } from "../src/db/repo/wants.ts";
 import { addProductByHand, applyMining } from "../src/services/catalog.ts";
-import { refreshAsking, wantPricing } from "../src/services/comps.ts";
+import { comparables, perProductCost, refreshAsking, wantPricing } from "../src/services/comps.ts";
 import { addMarketObservations } from "../src/services/market.ts";
+import { scoreListings } from "../src/services/ranking.ts";
+import { executeRun } from "../src/services/runs.ts";
 import { createWant } from "../src/services/wants.ts";
 import { ebay } from "../src/sources/ebay.ts";
 import { garminSample } from "./fixtures/catalog/samples.ts";
 import { T0, testDb } from "./helpers/db.ts";
 import { ebayAskingRoute } from "./helpers/ebay-catalog.ts";
 import { ctx, fakeHttp } from "./helpers/fake-http.ts";
+import { fakeDeps, fakeSource, item, page } from "./helpers/fake-source.ts";
 
 const NOW = "2026-12-15T10:00:00.000Z";
 
@@ -139,7 +143,9 @@ test("a product that is itself a 2-pack keeps its 2-packs, as its seller names s
   const { http } = fakeHttp(
     ebayAskingRoute(
       [
-        { title: "Garmin Fenix 8 51mm AMOLED 010-02905-00", price: 620 },
+        // It has the 2-pack's part number, so it's the 2-pack too.
+        { title: "Garmin Fenix 8 51mm AMOLED 010-02905-00", price: 1180 },
+        { title: "Garmin Fenix 8 51mm AMOLED 010-02905-00 4 Pack", price: 2300 },
         ...[1200, 1250].map((price) => ({
           title: "Garmin Fenix 8 51mm AMOLED 010-02905-00 2 Pack",
           price,
@@ -152,7 +158,61 @@ test("a product that is itself a 2-pack keeps its 2-packs, as its seller names s
     { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) },
     { modelId: product, condition: "used" },
   );
-  expect(cached?.summary).toMatchObject({ count: 2, low: 1200, high: 1250 });
+  expect(cached?.summary).toMatchObject({ count: 3, low: 1180, high: 1250 });
+});
+
+test("a listing with a 2-pack's part number is the 2-pack, whether or not its title says so", async () => {
+  const { db, owner: me } = testDb();
+  const pack = addProductByHand(
+    db,
+    { brand: "Acme", name: "Lumo Filter 2-Pack 2210-14", partNumber: "2210-14" },
+    T0,
+  ).modelId;
+  const { http } = fakeHttp(
+    ebayAskingRoute(
+      [
+        ...[80, 84, 90, 96, 100].map((price) => ({
+          title: "Acme Lumo Filter 2-Pack 2210-14",
+          price,
+        })),
+        { title: "Acme Lumo Filter 2210-14", price: 78 },
+        // Two of the 2-pack: neither one of it nor its price.
+        { title: "Acme Lumo Filter 2210-14 4 Pack", price: 160 },
+      ],
+      NOW,
+    ),
+  );
+  const cached = await refreshAsking(
+    { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) },
+    { modelId: pack, condition: "used" },
+  );
+  expect(cached?.summary).toMatchObject({ count: 6, low: 78, high: 100 });
+
+  const model = loadCatalog(db).models.find((m) => m.id === pack);
+  if (!model) throw new Error("no product");
+  const cost = (title: string, price: number) =>
+    perProductCost({ title, price, shipping: null }, model);
+  expect(cost("Acme Lumo Filter 2210-14", 78)).toBe(78);
+  expect(cost("Acme Lumo Filter 2-Pack 2210-14", 80)).toBe(80);
+  expect(cost("Acme Lumo Filter 2210-14 4 Pack", 160)).toBe(80);
+
+  // Its score is against the 2-pack's price, not at double its own.
+  const cl = fakeSource("craigslist");
+  cl.script = [page(item("p1", 78, "Acme Lumo Filter 2210-14"))];
+  const searchId = insertSearch(db, {
+    userId: me,
+    kind: "saved",
+    name: "filters",
+    query: "acme lumo filter",
+    createdBy: "user",
+    createdAt: T0,
+  });
+  await executeRun(fakeDeps(db, [cl]), { userId: me, searchId, trigger: "ui" });
+  const id = db.query<{ id: number }, []>("SELECT id FROM listings").get()?.id ?? 0;
+  const score = scoreListings(db, me, [id], { query: "acme lumo filter", now: NOW }).get(id);
+  expect(score?.reasons.join("; ")).toContain("under the estimated sale price");
+  expect(score?.reasons.join("; ")).not.toContain("for 2");
+  expect(comparables(db, me, { modelId: pack, condition: "used" }, NOW)?.market).toHaveLength(1);
 });
 
 test("asking prices search the part number too, count a listing once, and leave out kits", async () => {

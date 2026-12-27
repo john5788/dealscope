@@ -7,7 +7,9 @@ import {
   type CompPoint,
   calibrationFrom,
   chooseRange,
+  type Estimate,
   estimateFromAsking,
+  fillShare,
   isOutlier,
   MIN_POINTS,
   offerGap,
@@ -133,6 +135,7 @@ describe("asking prices and the estimate", () => {
       "p25",
       "p32",
       "p40",
+      "secondLow",
     ]);
   });
 
@@ -160,6 +163,23 @@ describe("asking prices and the estimate", () => {
     const s = askingSummary(asks([9.99, 500, 520, 540, 560, 580, 600]));
     expect(s?.count).toBe(6);
     expect(s?.low).toBe(500);
+  });
+
+  test("a price's weight is how much of a listing it counts as", () => {
+    const market = asks([700, 720, 740, 760, 780]);
+    const ebay = asks([500, 505, 510, 515, 520, 525, 530, 535, 540, 545]);
+    const full = askingSummary([...market, ...ebay]);
+    const filling = askingSummary([...market, ...ebay.map((a) => ({ ...a, weight: 0.1 }))]);
+    expect(full).toMatchObject({ count: 15, median: 535 });
+    expect(filling).toMatchObject({ count: 15, median: 730, p32: 700 });
+  });
+
+  test("eBay's prices fill the market up to enough, together", () => {
+    expect(fillShare(0, 44, 10) * 44).toBeCloseTo(10);
+    expect(fillShare(9, 16, 10) * 16).toBeCloseTo(1);
+    expect(fillShare(3, 6, 10)).toBe(1);
+    expect(fillShare(12, 5, 10)).toBe(0);
+    expect(fillShare(0, 0, 10)).toBe(1);
   });
 
   test("uncalibrated estimates say so and are less confident", () => {
@@ -276,9 +296,34 @@ describe("outliers", () => {
     expect(pricedLikeOthers([self], self)).toBe(false);
   });
 
-  test("an estimate from a few asking prices isn't enough to call it a scam", () => {
-    const thin = { low: 480, count: 5, source: "estimated" as const };
-    expect(isOutlier(250, thin, null)).toBe(false);
-    expect(isOutlier(250, { ...thin, count: 10 }, null)).toBe(true);
+  test("on a few asking prices, it's flagged when far below all of them but the cheapest", () => {
+    // How many prices a search finds goes up and down; the warning mustn't come and go with it.
+    const at = (prices: number[]) => {
+      const e = estimateFromAsking(
+        askingSummary(prices.map((price) => ({ price, ageDays: 0 }))),
+        { factor: 1, points: 0, calibrated: false },
+        {},
+      );
+      if (!e) throw new Error("no estimate");
+      return { ...e, source: "estimated" as const };
+    };
+    const eight = [600, 630, 660, 790, 850, 870, 880, 900];
+    for (const prices of [eight, [...eight, 1040], [...eight, 1040, 1050]]) {
+      expect(isOutlier(300, at(prices), null)).toBe(true);
+      expect(isOutlier(480, at(prices), null)).toBe(false);
+    }
+    expect(isOutlier(300, at(eight), 290)).toBe(false);
+    // The cheapest price can be the listing itself: it doesn't clear itself.
+    expect(isOutlier(300, at([300, ...eight.slice(0, 5)]), null)).toBe(true);
+  });
+
+  test("a few asking prices with too-high ones among them don't make a normal price a scam", () => {
+    // Two ask 300 and 320; the others are 2-packs that don't say so.
+    const e = estimateFromAsking(
+      askingSummary([300, 320, 600, 620, 640].map((price) => ({ price, ageDays: 40 }))),
+      { factor: 1, points: 0, calibrated: false },
+      {},
+    );
+    expect(isOutlier(250, { ...(e as Estimate), source: "estimated" }, null)).toBe(false);
   });
 });

@@ -491,6 +491,31 @@ describe("a listing's pricing", () => {
     );
   });
 
+  test("a possible scam is flagged on eight asking prices as on ten", async () => {
+    // A search finds eight one day and ten the next; the warning mustn't come and go with it.
+    const [cheap, fair] = await observe(me, [
+      fenix(560, "2 Pack Garmin Fenix 8 51mm AMOLED"),
+      fenix(1100, "2 Pack Garmin Fenix 8 51mm AMOLED"),
+    ]);
+    for (const count of [8, 10]) {
+      const { http } = fakeHttp(ebayAskingRoute(ASKING.slice(0, count), NOW));
+      await refreshAsking(
+        { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) },
+        target,
+      );
+      expect(comparables(db, me, target, NOW)?.range?.count).toBe(count);
+      const scores = scoreListings(db, me, [cheap as number, fair as number], {
+        query: "garmin fenix 8",
+        now: NOW,
+      });
+      expect(scores.get(cheap as number)?.warnings.join()).toContain(
+        "$560 for 2, $280 for 1): possible scam",
+      );
+      expect(scores.get(fair as number)?.warnings).toEqual([]);
+      expect(listingPricing(db, me, cheap as number, NOW)?.outlier).toBe(true);
+    }
+  });
+
   test("an outlier, seller questions and scam warnings", async () => {
     sold([500, 510, 520, 530, 540]);
     addModelNote(
@@ -593,8 +618,26 @@ describe("the live market sets the estimate (design §8.2)", () => {
       from: { market: 3, ebay: 8 },
     });
     expect(view.comparables?.estimate?.basis).toContain(
-      "3 live listings on the marketplaces and 8 eBay asking prices from a search to add to them",
+      "3 live listings on the marketplaces and 8 eBay asking prices from a search, counted as 7 listings",
     );
+  });
+
+  test("the tenth live listing doesn't make the estimate jump", async () => {
+    // eBay asks 600 to 690, the marketplaces about 400. At nine live listings eBay's prices count
+    // as the one that's missing, so the tenth changes the estimate as much as any other would.
+    await observe(
+      me,
+      [400, 404, 408, 412, 416, 420, 424, 428, 432].map((p) => fenix(p)),
+    );
+    const { env } = counting();
+    const look = async () =>
+      (await comparablesFor(env, me, { modelId: f51, condition: "used" })).comparables;
+    const nine = await look();
+    expect(nine?.asking).toMatchObject({ from: { market: 9, ebay: 10, ebayCountsAs: 1 } });
+    await observe(me, [fenix(436)]);
+    const ten = await look();
+    expect(ten?.asking).toMatchObject({ from: { market: 10, ebay: 0 } });
+    expect(Math.abs((nine?.estimate?.value ?? 0) - (ten?.estimate?.value ?? 0))).toBeLessThan(10);
   });
 
   test("an eBay listing counts only while its sighting is under 6 hours old (design §7.7)", async () => {
