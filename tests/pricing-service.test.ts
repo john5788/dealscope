@@ -9,7 +9,7 @@ import { getAsking, purgeExpiredAsking } from "../src/db/repo/comps.ts";
 import { insertSearch } from "../src/db/repo/searches.ts";
 import { recordAvailabilityCheck } from "../src/services/availability.ts";
 import { applyMining } from "../src/services/catalog.ts";
-import { addClaim } from "../src/services/claims.ts";
+import { addClaim, withdrawClaim } from "../src/services/claims.ts";
 import {
   comparablesFor,
   refreshAskingForListings,
@@ -602,6 +602,48 @@ describe("the live market sets the estimate (design §8.2)", () => {
     db.run("UPDATE listings SET last_seen_at = ? WHERE id = ?", [NOW, seen as number]);
     expect(comparables(db, me, target, at(5))?.market).toHaveLength(1);
     expect(comparables(db, me, target, at(7))?.market).toHaveLength(0);
+  });
+
+  test("a claim changes the estimate at once, not when the eBay search expires", async () => {
+    await observe(me, [fenix(505)]);
+    // Its title says only the line: no product's price until someone says which it is.
+    const [vague] = await observe(me, [{ ...fenix(515), title: "Garmin Fenix 8 watch" }]);
+    const { env, searches } = counting();
+    const look = async () =>
+      (await comparablesFor(env, me, { modelId: f51, condition: "used" })).comparables;
+    expect((await look())?.asking?.from.market).toBe(1);
+    const once = searches();
+    await look();
+    expect(searches()).toBe(once);
+
+    const claim = (value: string) =>
+      addClaim(
+        db,
+        me,
+        { listingId: vague as number, attr: "model", value, evidence: "photo", by: "agent" },
+        NOW,
+      );
+    const id = claim(String(f51));
+    expect((await look())?.asking?.from.market).toBe(2);
+    withdrawClaim(db, me, id, NOW);
+    expect((await look())?.asking?.from.market).toBe(1);
+    // One that changes nothing about the listing keeps the search's prices.
+    const before = searches();
+    claim("none");
+    await look();
+    expect(searches()).toBe(before);
+  });
+
+  test("a listing found since the eBay search isn't shown as counted until the next", async () => {
+    const [first] = await observe(me, [fenix(505)]);
+    const { env } = counting();
+    await comparablesFor(env, me, { modelId: f51, condition: "used" });
+    const [later] = await observe(me, [fenix(515)]);
+    const rows = comparables(db, me, target, NOW)?.market ?? [];
+    expect(rows.map((r) => [r.listingId, r.counted]).toSorted()).toEqual([
+      [first as number, true],
+      [later as number, false],
+    ]);
   });
 
   test("a listing's shipping counts in its market price, as a score judges it", async () => {

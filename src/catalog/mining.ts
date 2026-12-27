@@ -19,6 +19,7 @@ import {
   LISTING_WORDS,
   normalizeMpns,
   titleTokens,
+  unitOf,
 } from "../domain/normalize.ts";
 
 export interface SampleItem {
@@ -644,7 +645,27 @@ function lineCut(tokens: readonly string[]): number {
   return end;
 }
 
-/** eBay's product title when there is one, else the most common listing title; tidied. */
+/** The sizes and decimals a title gives: 12 and 6 in "12V XC6.0", 51 in "51mm". */
+function measuredIn(title: string): number[] {
+  return titleTokens(title).flatMap((t) => {
+    const n = unitOf(t)?.number ?? /\d+\.\d+/.exec(t)?.[0];
+    return n === undefined ? [] : [Number(n)];
+  });
+}
+
+/** Whether a title gives each of these numbers, in any word: "M12" gives the 12 of "12V". */
+function gives(title: string, numbers: readonly number[]): boolean {
+  const own = new Set(
+    titleTokens(title).flatMap((t) => (t.match(/\d+(?:\.\d+)?/g) ?? []).map(Number)),
+  );
+  return numbers.every((n) => own.has(n));
+}
+
+/**
+ * eBay's product title when there is one, else the most common listing title; tidied. Either must
+ * give the sizes at least half the listings give: eBay calls the XC6.0 just "48-11-2460 12V
+ * Battery", a name that fits every 12V battery.
+ */
 function nameOf(
   c: Cluster,
   colourWords: ReadonlySet<string>,
@@ -654,8 +675,18 @@ function nameOf(
   // Not a title that names another product's part number: a seller's mislabelled listing.
   const titles = c.items.map((x) => x.it.title);
   const own = titles.filter((t) => codesIn(t).every((code) => c.codes.includes(code)));
-  const catalogued = mostCommon(c.productTitles);
-  const source = catalogued ?? mostCommon(own.length ? own : titles) ?? "";
+  const counts = new Map<number, number>();
+  for (const t of titles)
+    for (const n of new Set(measuredIn(t))) counts.set(n, (counts.get(n) ?? 0) + 1);
+  const usual = [...counts].filter(([, k]) => k * 2 >= titles.length).map(([n]) => n);
+  const full = (ts: readonly string[]) => ts.filter((t) => gives(t, usual));
+  const catalogued = mostCommon(full(c.productTitles));
+  const source =
+    catalogued ??
+    mostCommon(full(own)) ??
+    mostCommon(c.productTitles) ??
+    mostCommon(own.length ? own : titles) ??
+    "";
   // A seller's title carries their filler ("Multisport GPS Watch"); eBay's product title doesn't.
   const drop = catalogued ? colourWords : new Set([...colourWords, ...filler]);
   const kept = source

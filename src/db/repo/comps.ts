@@ -12,6 +12,8 @@ export interface CachedAsking {
   category: string | null;
   /** How many of its prices were live listings Dealscope found, and how many an eBay search's. */
   from: AskingFrom;
+  /** Which of our own listings it counted; one sorted to the product since isn't in it. */
+  listingIds: number[];
   fetchedAt: string;
 }
 
@@ -19,7 +21,7 @@ export function putAsking(
   db: Database,
   modelId: number,
   condition: string,
-  value: { summary: AskingSummary; category: string | null; from: AskingFrom },
+  value: Omit<CachedAsking, "fetchedAt">,
   at: string,
 ): void {
   const expires = new Date(Date.parse(at) + ASKING_TTL_MS).toISOString();
@@ -60,11 +62,7 @@ export function getAsking(
     .get(modelId, condition, now);
   if (!r) return null;
   // Cached summaries are dropped at startup, so every row is in this release's shape.
-  const v = JSON.parse(r.json) as {
-    summary: AskingSummary;
-    category: string | null;
-    from: AskingFrom;
-  };
+  const v = JSON.parse(r.json) as Omit<CachedAsking, "fetchedAt">;
   return { ...v, fetchedAt: r.fetchedAt };
 }
 

@@ -12,6 +12,7 @@ import {
 } from "../db/repo/claims.ts";
 import { getUser } from "../db/repo/users.ts";
 import { titleTokens } from "../domain/normalize.ts";
+import { repricing } from "./comps.ts";
 import { noteWantMatches } from "./wants.ts";
 
 /** A claim the caller can fix; the message says how. */
@@ -59,18 +60,20 @@ export function addClaim(db: Database, userId: number, c: ClaimInput, at: string
   if (!db.query("SELECT 1 FROM listings WHERE id = ?").get(c.listingId))
     throw new ClaimError(`No such listing ${c.listingId}.`);
   return db.transaction(() => {
-    const id = insertClaim(
-      db,
-      {
-        listingId: c.listingId,
-        attr,
-        value,
-        source: c.by,
-        userId,
-        evidence: c.evidence?.trim() || null,
-        confidence: c.confidence ?? (c.by === "user" ? 1 : 0.8),
-      },
-      at,
+    const id = repricing(db, c.listingId, () =>
+      insertClaim(
+        db,
+        {
+          listingId: c.listingId,
+          attr,
+          value,
+          source: c.by,
+          userId,
+          evidence: c.evidence?.trim() || null,
+          confidence: c.confidence ?? (c.by === "user" ? 1 : 0.8),
+        },
+        at,
+      ),
     );
     noteWantMatches(db, { listingIds: [c.listingId], runId: null, at });
     return id;
@@ -80,7 +83,7 @@ export function addClaim(db: Database, userId: number, c: ClaimInput, at: string
 export function withdrawClaim(db: Database, userId: number, claimId: number, at: string): void {
   const claim = getClaim(db, claimId);
   db.transaction(() => {
-    if (!claim || !markWithdrawn(db, userId, claimId, at)) {
+    if (!claim || !repricing(db, claim.listingId, () => markWithdrawn(db, userId, claimId, at))) {
       throw new ClaimError("That isn't one of your active claims.");
     }
     noteWantMatches(db, { listingIds: [claim.listingId], runId: null, at });
@@ -98,18 +101,20 @@ export function resolveAttribute(
     throw new ClaimError("Only the owner can resolve a dispute.");
   const { attr, value } = checkValue({ ...c, by: "user" }, db);
   return db.transaction(() => {
-    const id = insertClaim(
-      db,
-      {
-        listingId: c.listingId,
-        attr,
-        value,
-        source: "owner",
-        userId,
-        evidence: c.evidence?.trim() || null,
-        confidence: 1,
-      },
-      at,
+    const id = repricing(db, c.listingId, () =>
+      insertClaim(
+        db,
+        {
+          listingId: c.listingId,
+          attr,
+          value,
+          source: "owner",
+          userId,
+          evidence: c.evidence?.trim() || null,
+          confidence: 1,
+        },
+        at,
+      ),
     );
     noteWantMatches(db, { listingIds: [c.listingId], runId: null, at });
     return id;
@@ -139,7 +144,7 @@ export function getClaimRow(db: Database, id: number): ClaimRow | null {
 /** Undo a withdrawal: the claim stands again. */
 export function reinstateClaim(db: Database, userId: number, claimId: number, at: string): void {
   const claim = getClaim(db, claimId);
-  if (!claim || !reinstateRow(db, userId, claimId)) {
+  if (!claim || !repricing(db, claim.listingId, () => reinstateRow(db, userId, claimId))) {
     throw new ClaimError("That isn't one of your withdrawn claims.");
   }
   noteWantMatches(db, { listingIds: [claim.listingId], runId: null, at });
@@ -156,8 +161,10 @@ export function takeBackClaim(
   const claim = getClaim(db, claimId);
   if (!claim) throw new ClaimError("No such claim.");
   db.transaction(() => {
-    markWithdrawn(db, userId, claimId, at);
-    if (replaced !== null) reinstateRow(db, userId, replaced);
+    repricing(db, claim.listingId, () => {
+      markWithdrawn(db, userId, claimId, at);
+      if (replaced !== null) reinstateRow(db, userId, replaced);
+    });
     noteWantMatches(db, { listingIds: [claim.listingId], runId: null, at });
   })();
 }

@@ -49,9 +49,13 @@ const hasDigit = (t: string) => /\d/.test(t);
 /** "3.0" → "3", "24.30" → "24.3": one spelling per size. */
 const trimZeros = (n: string) => (n.includes(".") ? n.replace(/\.?0+$/, "") : n);
 
+const SPLIT_DECIMAL = new RegExp(`(?<![\\d.])(\\d{1,2})\\. 0(?=\\s?(?:${UNIT_WORDS})\\b)`, "gi");
+/** A decimal typed with a space after its point: "6. 0Ah" is "6.0Ah". Nothing measures "0Ah". */
+export const joinDecimals = (text: string) => text.replace(SPLIT_DECIMAL, "$1.0");
+
 /** Lowercase, accents off, punctuation to spaces (decimal points kept), units joined. */
 function baseTokens(text: string): string[] {
-  const s = text
+  const s = joinDecimals(text)
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
     .toLowerCase()
@@ -187,8 +191,15 @@ const QUANTITY =
   /^(\d{1,3}(PACKS?|PKS?|PCS?|PIECES?|COUNT|CT|SETS?|X)|X\d{1,3}|(PACK|SET|LOT)OF\d{1,3})$/;
 
 /**
+ * Two or more model names side by side, not a part number: "M18/M12", "S22 S23". As a code it
+ * would file every title naming both under one product.
+ */
+const MODEL_NAMES = /^[a-z]{1,2}\d{1,2}(?:[\s/&+]+[a-z]{1,2}\d{1,2})+$/i;
+
+/**
  * Manufacturer part numbers as opaque codes: uppercase, punctuation and color suffixes ("/B")
- * stripped, double values split. Placeholders, phrases and barcodes are dropped.
+ * stripped, double values split. Placeholders, phrases, words without a digit ("Black") and
+ * barcodes are dropped.
  */
 export function normalizeMpns(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -198,6 +209,8 @@ export function normalizeMpns(raw: string | null | undefined): string[] {
     if (!p || JUNK_MPN.test(p)) continue;
     // Two or more plain words is a phrase, not a code.
     if (/^[a-z]+(\s+[a-z]+)+$/i.test(p)) continue;
+    // A word alone is a colour or a description: every listing with "Black" there would be one product.
+    if (!/\d/.test(p) || MODEL_NAMES.test(p)) continue;
     const code = p
       .replace(/\/[a-z]{1,2}$/i, "")
       .toUpperCase()

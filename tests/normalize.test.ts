@@ -109,6 +109,10 @@ describe("MPNs", () => {
     expect(spellingOf("48112430", ["Milwaukee M12 battery"])).toBeNull();
   });
   test("punctuation and color suffixes are stripped", () => {
+    // A word alone, and model names side by side, aren't part numbers: they'd tie unrelated listings.
+    for (const x of ["Black", "Wireless Headphones, Black", "M18/M12", "M18 M12", "S22/S23/S24"])
+      expect(normalizeMpns(x)).toEqual([]);
+    expect(normalizeMpns("WH1000XM5/L")).toEqual(["WH1000XM5"]);
     expect(normalizeMpns("ILCE-7RM2/B")).toEqual(["ILCE7RM2"]);
     expect(normalizeMpns("010-02905-10")).toEqual(["0100290510"]);
     expect(normalizeMpns(" ilce 7m2 ")).toEqual(["ILCE7M2"]);

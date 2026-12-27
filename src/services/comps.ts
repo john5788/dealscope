@@ -245,6 +245,8 @@ export interface AskingInUse {
   summary: AskingSummary;
   category: string | null;
   from: AskingFrom;
+  /** Which of the live market's listings it counted. */
+  listingIds: readonly number[];
   /** When the eBay search behind it ran; null when it's the market's listings alone. */
   fetchedAt: string | null;
 }
@@ -268,8 +270,36 @@ function askingFor(
     summary,
     category: cached?.category ?? null,
     from: { market: summary.count, ebay: 0 },
+    listingIds: market
+      .filter((m) => m.price >= summary.kept.from && m.price <= summary.kept.to)
+      .map((m) => m.listingId),
     fetchedAt: null,
   };
+}
+
+/** What pricing reads of a listing's shared view: its product, and whether it says that one's price. */
+function pricedAs(db: Database, listingId: number): { modelId: number | null; view: string } {
+  const v = viewsFor(db, SHARED_VIEW, [listingId], loadCatalog(db)).get(listingId);
+  return {
+    modelId: v?.modelId ?? null,
+    view: JSON.stringify([v?.modelId ?? null, v?.disputed ?? [], v?.flags ?? []]),
+  };
+}
+
+/**
+ * Run a change to what a listing is said to be (a claim made, replaced or withdrawn), and drop the
+ * cached asking prices of the products it left and joined: they counted the listing where it was,
+ * or don't count it where it is. The next look at their comparables makes them again.
+ */
+export function repricing<T>(db: Database, listingId: number, change: () => T): T {
+  const before = pricedAs(db, listingId);
+  const out = change();
+  const after = pricedAs(db, listingId);
+  if (before.view === after.view) return out;
+  const condition = conditionGroup(getListings(db, [listingId]).get(listingId)?.condition);
+  for (const modelId of new Set([before.modelId, after.modelId]))
+    if (modelId !== null) clearAsking(db, { modelId, condition });
+  return out;
 }
 
 /**
@@ -392,7 +422,10 @@ export interface MarketRow {
   shipping: number | null;
   /** What it costs to get it, price and shipping: what the estimate counts. */
   cost: number;
-  /** Whether the estimate kept it: one far under or over the others' median is left out. */
+  /**
+   * Whether the estimate counts it: one far under or over the others' median is left out, and one
+   * found since the last eBay search isn't counted until the next.
+   */
   counted: boolean;
 }
 
@@ -453,7 +486,7 @@ export function comparables(
       price: m.itemPrice,
       shipping: m.shipping,
       cost: m.price,
-      counted: !!asking && m.price >= asking.summary.kept.from && m.price <= asking.summary.kept.to,
+      counted: asking?.listingIds.includes(m.listingId) ?? false,
     })),
     sales: {
       local: points.filter((p) => p.source === "local_sold").length,
@@ -575,7 +608,7 @@ export async function refreshAsking(
   return deps.db.transaction(() => {
     const all = [
       ...market.map((m) => ({ ...m, ebay: false })),
-      ...added.map((a) => ({ ...a, ebay: true })),
+      ...added.map((a) => ({ ...a, listingId: -1, ebay: true })),
     ];
     const summary = askingSummary(all);
     const counted = cleanAsking(all);
@@ -590,6 +623,7 @@ export async function refreshAsking(
           summary,
           category,
           from: { market: counted.length - ebayCounted, ebay: ebayCounted },
+          listingIds: counted.flatMap((c) => (c.ebay ? [] : [c.listingId])),
         },
         now,
       );

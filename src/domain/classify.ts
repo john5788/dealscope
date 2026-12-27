@@ -15,6 +15,7 @@ import {
   findPhrase,
   isUnitToken,
   isUsableAlias,
+  joinDecimals,
   LISTING_WORDS,
   normalizeMpns,
   titleTokens,
@@ -28,7 +29,7 @@ import { FOR_REACH, forWordAt } from "./text.ts";
  * whenever a change would sort a listing differently: at startup, listings classified under older
  * rules are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 12;
+export const CLASSIFY_RULES = 13;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -88,6 +89,16 @@ interface IndexedProduct {
   /** Its own edition, when its name has one of its line's right after the line and fewer than
    * half its siblings have that word ("pro", "solar"): a title must say it. */
   edition: string | null;
+  /**
+   * The sizes and capacities that stand for it when a title leaves its edition out: those its
+   * line comes in several of ("3.0" beside a sibling's "5.0", not the 12V they all are), and that
+   * no sibling without an edition has ("51mm" of a "Fenix 8 Pro 51mm" is the plain one's too).
+   */
+  telling: ReadonlySet<number>;
+  /** Its siblings' own editions ("xc"): a title with one anywhere isn't just leaving this one's out. */
+  otherOwn: ReadonlySet<string>;
+  /** Seller names of its own with a model word in them ("cp3.0"): a title with one means it. */
+  modelNames: string[][];
 }
 
 /** A part number's shape: its letters and digits as "A" and "9". */
@@ -250,6 +261,7 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     if (m.line && lt.length) lineTokens.set(m.line.key, lt);
     const own = new Set<string>();
     const phrases: string[][] = [];
+    let nameWords = false;
     for (const phrase of [m.displayName, ...m.aliases]) {
       const tokens = trimFiller(titleTokens(phrase));
       if (phrase !== m.displayName && !isUsableAlias(tokens)) continue;
@@ -262,6 +274,7 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
         words.push(canonical(t));
       }
       if (words.length) phrases.push(words);
+      if (words.length && phrase === m.displayName) nameWords = true;
     }
     const numbers = new Set([...own].flatMap(numbersOf));
     const plain = new Set([...own].filter((w) => /^\d+$/.test(w)).map(Number));
@@ -284,6 +297,11 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
       codeShapes: codeShapes.get(m.id) ?? new Map(),
       editions: new Set(),
       edition: null,
+      telling: new Set(),
+      otherOwn: new Set(),
+      modelNames: phrases
+        .slice(nameWords ? 1 : 0)
+        .filter((ph) => ph.some((w) => /[a-z]/.test(w) && /\d/.test(w) && !isUnitToken(w))),
     });
   }
   // Words every product in a line shares ("gps watch") don't tell them apart. What's left, across
@@ -311,6 +329,14 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     for (const p of siblings) {
       p.vocabulary = vocabulary;
       p.editions = editions;
+      if (!p.edition) continue;
+      p.telling = tellingOf(p, siblings);
+      // Not one that is part of a word of its own: "red" says nothing against "REDLITHIUM".
+      p.otherOwn = new Set(
+        siblings.flatMap((x) =>
+          x.edition && !p.words.some((w) => w.startsWith(x.edition as string)) ? [x.edition] : [],
+        ),
+      );
     }
   }
   const lines = [...lineTokens.entries()]
@@ -322,6 +348,28 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     if (first && /^[a-z]{3,}$/.test(first)) families.add(first);
   }
   return { catalog, byId, products, lines, families, brands };
+}
+
+/** The sizes and capacities a product's name states, each with its unit; decimals have "." for one. */
+function measuresOf(p: IndexedProduct): { number: number; unit: string }[] {
+  const sizes = p.sizes.map(unitOf).filter((u) => u !== null);
+  return [...sizes, ...[...p.decimals].map((number) => ({ number, unit: "." }))];
+}
+
+/** See IndexedProduct.telling. */
+function tellingOf(p: IndexedProduct, siblings: readonly IndexedProduct[]): Set<number> {
+  const others = siblings.filter((x) => x !== p).map((x) => ({ x, measures: measuresOf(x) }));
+  const plain = new Set(
+    others.filter((o) => !o.x.edition).flatMap((o) => o.measures.map((m) => m.number)),
+  );
+  return new Set(
+    measuresOf(p)
+      .filter((m) =>
+        others.some((o) => o.measures.some((n) => n.unit === m.unit && n.number !== m.number)),
+      )
+      .map((m) => m.number)
+      .filter((n) => !plain.has(n)),
+  );
 }
 
 /** A line's own words: its name without the brand ("m18", "fenix 8"). */
@@ -349,7 +397,7 @@ function titleNumbers(text: string, tokens: readonly string[]): TitleNumbers {
   // Tokens write "6.0Ah" as "6ah", so the decimals come from the text too.
   const decimals = new Set([
     ...decimalsOf(tokens),
-    ...[...text.matchAll(/\d+\.\d+/g)].map((m) => Number(m[0])),
+    ...[...joinDecimals(text).matchAll(/\d+\.\d+/g)].map((m) => Number(m[0])),
   ]);
   return {
     all: new Set(tokens.filter((t) => /^\d+(?:\.\d+)?$/.test(t)).map((t) => Number(t))),
@@ -411,9 +459,26 @@ function contradicts(title: readonly string[], word: string): boolean {
   });
 }
 
+/** A word without a decimal run onto it: "xc" in "xc6.0", as sellers also write "XC 6.0". */
+const withoutDecimal = (word: string) => word.replace(/^([a-z]+)\d+\.\d+$/, "$1");
+
+/**
+ * The title has a sibling's word for the same number and not the product's own: "CP3.0" for the
+ * "XC3.0". Only words the line's products are named by, so a seller's own shorthand says nothing.
+ */
+function otherSeries(title: readonly string[], p: IndexedProduct): boolean {
+  const numbered = /^[a-z]+(\d+\.\d+)$/;
+  const mine = p.words.filter((w) => numbered.test(w));
+  if (mine.length === 0 || mine.some((w) => title.includes(w))) return false;
+  return title.some((t) => {
+    const n = p.vocabulary.has(t) ? numbered.exec(t)?.[1] : undefined;
+    return n !== undefined && mine.some((w) => numbered.exec(w)?.[1] === n);
+  });
+}
+
 /** The title states a size or a capacity the product doesn't have: "47mm" for a 51mm, "5.0" for 6.0. */
 function contradicted(title: readonly string[], numbers: TitleNumbers, p: IndexedProduct): boolean {
-  if (p.sizes.some((w) => contradicts(title, w))) return true;
+  if (p.sizes.some((w) => contradicts(title, w)) || otherSeries(title, p)) return true;
   return p.decimals.size > 0 && [...numbers.decimals].some((d) => !p.decimals.has(d));
 }
 
@@ -487,14 +552,20 @@ function editionAfter(
 
 /**
  * The title says the product's own edition somewhere ("multi sport" for "multisport", or run
- * together with another of its words), or it has none.
+ * together with another of its words), or has a seller name of its own ("CP3.0" for a "REDLITHIUM
+ * 3.0", whether or not it says "REDLITHIUM"), or it has none.
  */
 function saysEdition(tokens: readonly string[], p: IndexedProduct): boolean {
   const e = p.edition;
   if (!e) return true;
+  if (p.modelNames.length) {
+    const title = new Set(spelledAs(tokens, p).map(canonical));
+    if (p.modelNames.some((name) => name.every((w) => title.has(w)))) return true;
+  }
   return tokens.some(
     (t, i) =>
       canonical(t) === e ||
+      withoutDecimal(t) === e ||
       canonical(t + (tokens[i + 1] ?? "")) === e ||
       // "REDLITHIUM" says the "Lithium" of a product named "… Lithium-Ion Battery Red".
       (joinedOf(canonical(t), p.words)?.includes(e) ?? false),
@@ -513,18 +584,47 @@ function otherEdition(
   p: IndexedProduct,
   brands: ReadonlySet<string>,
 ): boolean {
-  // The title never says its own edition, and the first word after the line that tells siblings
-  // apart is another: "Fenix 8 AMOLED 51mm", "Fenix 8 Sapphire 51mm" and "Fenix 8 GPS AMOLED
-  // Sapphire" aren't the "Fenix 8 Pro 51mm AMOLED Sapphire", whether or not a sibling's name starts
-  // "Fenix 8 Sapphire".
-  if (!saysEdition(tokens, p) && editionAfter(tokens, span, brands, (x) => p.vocabulary.has(x)))
-    return true;
-  const w = editionAfter(tokens, span, brands);
+  const next = editionAfter(tokens, span, brands);
+  // "XC3.0" says a sibling's "XC" as "XC 3.0" does.
+  const w = next && !p.editions.has(next) ? withoutDecimal(next) : next;
   if (!w || !p.editions.has(w) || p.words.includes(w)) return false;
   // Its own words run together: "REDLITHIUM" for a product named "… Lithium-Ion Battery Red".
   if (joinedOf(w, p.words)) return false;
   // "XC 6.0" for a product named "XC6.0".
   return !p.words.some((x) => x.startsWith(w) && /^\d/.test(x.slice(w.length)));
+}
+
+/**
+ * The title never says the product's own edition, and the first word after the line that tells
+ * siblings apart is another: "Fenix 8 AMOLED 51mm", "Fenix 8 Sapphire 51mm" and "Fenix 8 GPS
+ * AMOLED Sapphire" for the "Fenix 8 Pro 51mm AMOLED Sapphire", whether or not a sibling's name
+ * starts "Fenix 8 Sapphire".
+ */
+function leavesOutEdition(
+  tokens: readonly string[],
+  span: { end: number },
+  p: IndexedProduct,
+  brands: ReadonlySet<string>,
+): boolean {
+  return (
+    !saysEdition(tokens, p) &&
+    editionAfter(tokens, span, brands, (x) => p.vocabulary.has(x)) !== null
+  );
+}
+
+/**
+ * The title states a size or capacity that stands for the product without its edition (see
+ * IndexedProduct.telling), and names no sibling's edition: "M12 battery 3.0" may be the "M12
+ * REDLITHIUM 3.0", when no plain M12 is a 3.0. Leaving a word out isn't saying otherwise; "M12
+ * Lithium-Ion XC 3.0" is.
+ */
+function statesTelling(
+  tokens: readonly string[],
+  numbers: TitleNumbers,
+  p: IndexedProduct,
+): boolean {
+  if (![...p.telling].some((n) => statesMeasured(numbers, p, n))) return false;
+  return !tokens.some((t) => p.otherOwn.has(t) || p.otherOwn.has(withoutDecimal(t)));
 }
 
 /** The product's own words the title has. */
@@ -628,9 +728,12 @@ export function classify(
       has: readonly string[];
       against: number;
       at: number;
+      /** The title leaves its edition out: it could be this one, but it can't be only this one. */
+      unsaid: boolean;
     }[] = [];
     for (const p of index.products) {
       let at = -1;
+      let unsaid = false;
       if (p.lineTokens.length) {
         const span = findLine(tokens, p.lineTokens);
         if (!span) continue;
@@ -638,6 +741,8 @@ export function classify(
         const gen = generationAfter(tokens, span);
         if (p.generation && gen && gen !== p.generation) continue;
         if (otherEdition(tokens, span, p, index.brands)) continue;
+        unsaid = leavesOutEdition(tokens, span, p, index.brands);
+        if (unsaid && !statesTelling(tokens, numbers, p)) continue;
         at = span.start;
       }
       if (contradicted(tokens, numbers, p) || otherCode(stated, p)) continue;
@@ -653,8 +758,11 @@ export function classify(
           : 0;
       if (p.lineTokens.length === 0 && s < 1) continue;
       if (s === 0) continue;
-      scored.push({ p, score: s, has, against: against(tokens, p), at });
+      scored.push({ p, score: s, has, against: against(tokens, p), at, unsaid });
     }
+    // One whose own edition or seller name the title says settles it over those it doesn't.
+    if (scored.some((x) => x.p.edition && !x.unsaid && x.score >= MIN_SCORE))
+      scored = scored.filter((x) => !x.unsaid);
     // The products the title says least against, then the ones it says most for.
     const under = scored.filter((x) => x.score < MIN_SCORE);
     scored = scored.filter((x) => x.score >= MIN_SCORE);
@@ -687,6 +795,7 @@ export function classify(
         const gen = generationAfter(tokens, span);
         if (p.generation && gen && gen !== p.generation) continue;
         if (otherEdition(tokens, span, p, index.brands)) continue;
+        if (leavesOutEdition(tokens, span, p, index.brands)) continue;
         if (contradicted(tokens, numbers, p) || otherCode(stated, p)) continue;
         if (
           [...numbers.all].every(
@@ -695,13 +804,15 @@ export function classify(
               p.lineTokens.some((t) => t === String(n)),
           )
         )
-          scored.push({ p, score: MIN_SCORE, has: [], against: 0, at: span.start });
+          scored.push({ p, score: MIN_SCORE, has: [], against: 0, at: span.start, unsaid: false });
       }
     }
     const best = scored[0];
     if (best) {
       const close = scored.filter((x) => best.score - x.score < CLOSE).slice(0, MAX_CANDIDATES);
-      if (close.length === 1) {
+      if (close.length === 1 && best.unsaid) {
+        // "Fenix 8 51mm" when only a Pro comes in 51mm so far: maybe it, maybe one not learned yet.
+      } else if (close.length === 1) {
         modelId = best.p.model.id;
         confidence = 0.5 + 0.4 * best.score;
       } else {
@@ -709,7 +820,8 @@ export function classify(
         flags.add("ambiguous");
         confidence = 0.4;
       }
-      matched = best.p.model.line?.name ?? best.p.model.displayName;
+      if (modelId !== null || candidates.length)
+        matched = best.p.model.line?.name ?? best.p.model.displayName;
       if (best.at >= 0) product = { start: best.at };
     }
   }
@@ -770,19 +882,22 @@ export function titleRulesOut(
   const p = index.products.find((x) => x.model.id === productId);
   if (!p) return false;
   const tokens = titleTokens(listing.title);
+  const numbers = titleNumbers(listing.title, tokens);
   if (p.lineTokens.length) {
     const span = findLine(tokens, p.lineTokens);
     if (span) {
       const gen = generationAfter(tokens, span);
       if (p.generation && gen && gen !== p.generation) return true;
       if (otherEdition(tokens, span, p, index.brands)) return true;
+      if (leavesOutEdition(tokens, span, p, index.brands) && !statesTelling(tokens, numbers, p))
+        return true;
     }
   }
   const stated = [...normalizeMpns(listing.mpn), ...codesIn(listing.title)].filter(
     (c) => !c.startsWith("G"),
   );
-  const numbers = titleNumbers(listing.title, tokens);
   // A lot may name another item's part number (a charger's) beside the product's own capacity.
+  if (otherSeries(tokens, p)) return true;
   return statesNoneOf(tokens, numbers, p) || (otherCode(stated, p) && !statesOwnMeasure(tokens, p));
 }
 

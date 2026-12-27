@@ -421,6 +421,109 @@ describe("a line whose names give capacities with a unit (M12 … 3.0Ah CP3.0)",
   });
 });
 
+describe("a title that says no edition at all", () => {
+  // Two 3.0s, each named with a word sellers often leave out, and a kit that isn't named "battery".
+  const line = { key: "milwaukee|m12", name: "Milwaukee M12" };
+  const model = (id: number, displayName: string, aliases: string[] = []): CatalogModel => ({
+    id,
+    key: `k${id}`,
+    brand: "milwaukee",
+    line,
+    displayName,
+    status: "established",
+    aliases,
+  });
+  const CP3 = 3;
+  const XC3 = 4;
+  const index = indexCatalog({
+    version: 1,
+    models: [
+      model(1, "Milwaukee M12 Lithium-Ion Battery Red (48-11-2420)", ["cp2.0", "2ah"]),
+      model(2, "Milwaukee M12 High Output XC5.0 Lithium-Ion Battery Pack (48-11-2450)"),
+      model(CP3, "Milwaukee M12 REDLITHIUM 3.0 12V 3Ah Lithium-Ion Battery 48-11-2430", ["cp3.0"]),
+      model(XC3, "Milwaukee M12 XC 3.0 Battery Pack 12V 3.0Ah 36Wh 48-11-2402"),
+      model(5, "Milwaukee 48-59-2450B M12 XC5.0 High Output Charger Kit"),
+    ],
+    codes: new Map(),
+  });
+  const of = (title: string) =>
+    classify({ title, description: null, mpn: null, condition: null }, index);
+  const out = (title: string, id: number) => titleRulesOut({ title, mpn: null }, id, index);
+
+  test("could be any product of the size it states, in whatever order it's written", () => {
+    expect(of("Milwaukee M12 3.0 battery").candidates.toSorted()).toEqual([CP3, XC3]);
+    expect(of("Milwaukee M12 Battery 3.0").candidates.toSorted()).toEqual([CP3, XC3]);
+    expect(out("Milwaukee M12 Battery 3.0", CP3)).toBe(false);
+    expect(out("Milwaukee M12 12-Volt 3.0Ah Lithium-Ion Compact Battery", CP3)).toBe(false);
+  });
+
+  test("a seller name of the product's own says which it is", () => {
+    expect(of("Milwaukee M12 CP3.0 battery").modelId).toBe(CP3);
+  });
+
+  test("naming a sibling's edition anywhere, another size or no size still rules it out", () => {
+    expect(out("Milwaukee M12 Lithium-Ion XC 3.0 battery", CP3)).toBe(true);
+    expect(out("Milwaukee M12 XC3.0 battery", CP3)).toBe(true);
+    expect(of("Milwaukee M12 XC3.0 REDLITHIUM battery").modelId).toBe(XC3);
+    expect(out("Milwaukee M12 Battery 5.0", CP3)).toBe(true);
+    // The 12V every one of them is says nothing: a tool isn't the battery.
+    expect(out("Milwaukee M12 12V Lithium-Ion Cordless Ratchet", CP3)).toBe(true);
+  });
+
+  test("isn't the only edition learned in that size so far, nor one a plain sibling shares", () => {
+    const fenix = (id: number, displayName: string) => ({
+      ...model(id, displayName),
+      brand: "garmin",
+      line: { key: "garmin|fenix 8", name: "Garmin Fenix 8" },
+    });
+    const watches = [
+      fenix(1, "Garmin Fenix 8 47mm AMOLED Sapphire"),
+      fenix(2, "Garmin Fenix 8 43mm Steel"),
+      fenix(3, "Garmin Fenix 8 Pro 51mm AMOLED Sapphire"),
+    ];
+    const title = "Garmin Fenix 8 AMOLED 51mm";
+    const sort = (models: CatalogModel[]) =>
+      classify(
+        { title, description: null, mpn: null, condition: null },
+        indexCatalog({ version: 1, models, codes: new Map() }),
+      ).modelId;
+    expect(sort(watches)).toBeNull();
+    const plain = [...watches, fenix(4, "Garmin Fenix 8 51mm AMOLED Sapphire")];
+    expect(sort(plain)).toBe(4);
+    const idx = indexCatalog({ version: 1, models: plain, codes: new Map() });
+    expect(titleRulesOut({ title, mpn: null }, 3, idx)).toBe(true);
+  });
+
+  test("the same capacity in another series is a sibling, run together or apart", () => {
+    const packs = indexCatalog({
+      version: 1,
+      models: [
+        ...index.catalog.models,
+        model(6, "Milwaukee M12 REDLITHIUM XC3.0 12V 3.0Ah Li-Ion Battery 2-Pack 48-11-2412"),
+        model(7, "Milwaukee 48-11-2460 M12 XC 12V 6.0 Ah Extended Capacity Lithium-Ion Battery"),
+      ],
+      codes: new Map(),
+    });
+    const sort = (title: string) =>
+      classify({ title, description: null, mpn: null, condition: null }, packs).modelId;
+    // Not the XC3.0 2-pack, though it says REDLITHIUM, 3.0 and 2-pack.
+    expect(sort("Milwaukee M12 REDLITHIUM CP3.0 Battery 2-pack")).toBe(CP3);
+    expect(sort("Milwaukee M12 REDLITHIUM XC3.0 Battery 2-pack")).toBe(6);
+    expect(titleRulesOut({ title: "Milwaukee M12 CP3.0 battery", mpn: null }, 6, packs)).toBe(true);
+    // A lot with both may have either.
+    const both = "Milwaukee M12 CP3.0 and XC3.0 batteries";
+    expect(titleRulesOut({ title: both, mpn: null }, 6, packs)).toBe(false);
+    // "XC6.0" says the "XC" of a name that writes them apart.
+    expect(sort("Milwaukee M12 XC6.0 battery")).toBe(7);
+  });
+
+  test("a capacity typed with a space after its point is read", () => {
+    expect(of("M12 12V Lithium-Ion XC Extended Capacity Battery Pack 6. 0Ah").modelId).toBeNull();
+    expect(out("M12 High Output Battery Pack 6. 0Ah", 2)).toBe(true);
+    expect(out("M12 High Output Battery Pack 5. 0Ah", 2)).toBe(false);
+  });
+});
+
 describe("words written run together or apart", () => {
   // One product's name says "Red Lithium", its siblings' and the sellers' "REDLITHIUM".
   const line = { key: "milwaukee|m12", name: "Milwaukee M12" };

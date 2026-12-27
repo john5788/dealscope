@@ -212,6 +212,25 @@ describe("messy seller data", () => {
     expect(r.products[0]?.displayName).not.toContain("Red");
   });
 
+  test("a name gives the size its listings give, though eBay's product title leaves it out", () => {
+    const vague = { title: "Acme 51-20-0060 12V Battery", mpns: ["51-20-0060"], gtins: [] };
+    const xc = (title: string, extra: Partial<SampleItem> = {}) =>
+      item(title, { mpn: "51-20-0060", ...extra, aspects: { Model: "Z12" } });
+    const r = mineSample([
+      xc("Acme Z12 XC6.0 Battery 51-20-0060", { product: vague }),
+      xc("Acme Z12 12V XC6.0 6.0Ah Battery Pack 51-20-0060"),
+      xc("Acme Z12 XC 6.0 Extended Battery 51-20-0060"),
+    ]);
+    expect(r.products[0]?.displayName).toMatch(/6\.0/);
+    // One that does give it is still the name.
+    const full = { ...vague, title: "Acme Z12 XC6.0 Lithium Pack" };
+    const kept = mineSample([
+      xc("Acme Z12 XC6.0 Battery 51-20-0060", { product: full }),
+      xc("Acme Z12 12V XC6.0 6.0Ah Battery Pack 51-20-0060"),
+    ]);
+    expect(kept.products[0]?.displayName).toBe("Acme Z12 XC6.0 Lithium Pack");
+  });
+
   test("a word some of one's titles use and none of the other's keeps them apart", () => {
     // Sellers call the Solar a Sapphire too, but only it is ever called Solar.
     const solar = times(5, (k) =>

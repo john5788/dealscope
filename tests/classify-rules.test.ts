@@ -60,6 +60,7 @@ const titles = [
     "2X M18 USB Power Source for Milwaukee 18V Battery Charger",
     "Milwaukee M18 REDLITHIUM HIGHOUTPUT XC6.0 Battery",
     "Milwaukee M18 Red Lithium High Output 6.0 battery",
+    "Milwaukee M18 battery pack 5. 0Ah",
   ]),
 ].sort();
 
@@ -75,8 +76,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 12,
-      answers: "270f5d6cc87e71fb",
+      rules: 13,
+      answers: "d5e4c247cdce5360",
     });
   });
 });
