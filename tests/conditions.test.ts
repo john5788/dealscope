@@ -102,6 +102,8 @@ describe("condition signals", () => {
     expect(signals("Tape deck does not function")).toEqual(["for_parts"]);
     expect(signals("Camera, autofocus inoperable")).toEqual(["for_parts"]);
     expect(signals("Non-functional display prop", null, "new")).toEqual([]);
+    expect(signals("3D printed non-functional display replica", null, "unknown")).toEqual([]);
+    expect(signals("Fake radio non-functional cosplay prop", null, "unknown")).toEqual([]);
   });
 
   test("on a new item, a crack or a bend is damage only when said of it", () => {
@@ -110,6 +112,74 @@ describe("condition signals", () => {
     expect(signals("Lamp, small crack in the base", null, "new")).toEqual(["damaged"]);
     expect(signals("Shelf, slightly bent", null, "new")).toEqual(["damaged"]);
     expect(signals("Hood, bent corner")).toEqual(["damaged"]);
+  });
+
+  test("a no covers what follows it, not the next fault", () => {
+    for (const said of [
+      "VCR recorder no remote not working",
+      "Lunch box no thermos as is",
+      "Camcorder untested no charger AS-IS",
+      "Radio not tested as is",
+      "Tablet no charger or cable as is",
+      "Laptop no battery parts only",
+      "Coin bank no key broken",
+    ])
+      expect([said, signals(said)]).toEqual([said, ["for_parts"]]);
+    expect(signals("Lunch box no handle damaged")).toEqual(["damaged"]);
+    for (const said of [
+      "Door cards, no tabs broken",
+      "Watch, not for parts",
+      "Camera, not sold as is",
+      "Vase, not badly damaged",
+      "Hood, no-dents",
+    ])
+      expect([said, signals(said)]).toEqual([said, []]);
+    expect(signals("Phone", "The body shows no signs of cosmetic damage")).toEqual([]);
+  });
+
+  test("bent is damage unless it's the item's shape", () => {
+    for (const said of [
+      "6 inch bent jaw needle nose pliers",
+      "Snap ring pliers 35° bent",
+      "Oil can, bent tip",
+      "Bent wood dining chairs",
+      "Spring caliper bent-leg",
+    ])
+      expect([said, signals(said), signals(said, null, "new")]).toEqual([said, [], []]);
+    for (const said of [
+      "Alloy wheel *BENT*",
+      "Alloy wheel is bent",
+      "Putter (bent shaft)",
+      "Motherboard bent CPU pins",
+      "Eyeglasses, bent frame",
+      "Magnet slightly bent edge",
+    ])
+      expect([said, signals(said)]).toEqual([said, ["damaged"]]);
+  });
+
+  test("dents count alone, but a single dent can be a name", () => {
+    expect(signals("Brass horn, many dents, works")).toEqual(["damaged"]);
+    expect(signals("Fuel tank dents")).toEqual(["damaged"]);
+    expect(signals("Sleigh bell (dent)")).toEqual(["damaged"]);
+    expect(signals("Bucky Dent 1974 rookie card")).toEqual([]);
+    expect(signals("Suction cup for car dents")).toEqual([]);
+  });
+
+  test("broken on a new item is often a name", () => {
+    expect(signals("Broken Token card game box organizer", null, "new")).toEqual([]);
+    expect(signals("Broken screw extractor set", null, "new")).toEqual([]);
+    expect(signals("Coat, zipper is broken", null, "new")).toEqual(["for_parts"]);
+    expect(signals("Circuit breaker (broken handle)", null, "new")).toEqual(["for_parts"]);
+    expect(signals("Coat broken zipper")).toEqual(["for_parts"]);
+  });
+
+  test("a refurbished item's description is the seller's grading, not its faults", () => {
+    const guide = "Condition: Good. Minor dents and scratches. RANK D: heavily worn, cracked";
+    expect(signals("Watch", guide, "refurbished")).toEqual([]);
+    expect(signals("Watch, cracked glass", guide, "refurbished")).toEqual(["damaged"]);
+    expect(
+      signals("Watch", "Expect minor amounts of wear in the form of scratches, minor dents"),
+    ).toEqual([]);
   });
 
   test("a new item sold as is isn't for parts", () => {
@@ -132,9 +202,15 @@ describe("condition signals", () => {
       "Action figure package slight damage",
       "BOX DAMAGED Vinyl figure 1204",
       "Tower bridge set, sealed - box corner dented",
+      "Board game sealed box slight damaged",
+      "Board game box damaged with tape",
+      "Board game, box is broken",
+      "Board game, sealed, shrink wrap damaged",
       "Donkey figure 6 inch box damaged on one side",
     ])
       expect([said, signals(said), signals("Fenix 7", said)]).toEqual([said, [], []]);
+    expect(signals("Box damaged city trading game", null, "new")).toEqual([]);
+    expect(signals("Fun set box damaged city trading game", null, "new")).toEqual([]);
     for (const said of [
       "Steel tool box dented",
       "Drill with damaged gear box",
@@ -177,6 +253,11 @@ describe("condition signals", () => {
       "Protects your instrument from being damaged.",
       "Pre-owned parts may have broken tabs.",
       "There may be scuffs or other cosmetic damage to the units.",
+      "Q: My computer is not working, what do I do? A: Write to us.",
+      "We sell a large variety, from new and used to AS-IS or For Parts.",
+      "Additional charges apply for parts replacement.",
+      "We pack with care to keep your items from getting damaged.",
+      "An item found damaged upon receipt will be replaced.",
     ])
       expect([policy, signals("Fenix 7", policy)]).toEqual([policy, []]);
   });
