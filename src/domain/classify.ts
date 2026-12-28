@@ -22,7 +22,7 @@ import {
   trimFiller,
   unitOf,
 } from "./normalize.ts";
-import { FOR_REACH, forWordAt, unitCount } from "./text.ts";
+import { FOR_REACH, forWordAt, namedAfterFor, unitCount } from "./text.ts";
 
 /**
  * The version of the classification rules (this file and the text normalization it uses) and of the
@@ -30,7 +30,7 @@ import { FOR_REACH, forWordAt, unitCount } from "./text.ts";
  * differently or read its condition differently: at startup, listings classified under older rules
  * are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 19;
+export const CLASSIFY_RULES = 20;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -119,6 +119,9 @@ interface IndexedProduct {
   /** Its own part numbers, and the shapes of its line's, as digits only ("99999999"). */
   codes: ReadonlySet<string>;
   lineShapes: ReadonlySet<string>;
+  /** Its part numbers without the letters they end in, and those shapes. */
+  stems: ReadonlySet<string>;
+  stemShapes: ReadonlySet<string>;
 }
 
 /** Several things sold as one product: general English, as "pack" is, not product words. */
@@ -135,6 +138,9 @@ const digitShape = (code: string) => "9".repeat(code.replace(/\D/g, "").length);
 function codeShape(code: string): string {
   return code.replace(/[A-Z]/g, "A").replace(/\d/g, "9");
 }
+
+/** A part number without the letters it ends in: a variant's suffix, which sellers leave off. */
+const codeStem = (code: string) => code.replace(/(?<=\d)[A-Z]+$/, "");
 
 /** A generation number: "4" in "a7 IV", "2" in "Fenix 8 Pro 2"; not a size or a year. */
 const GENERATION = /^\d{1,2}$/;
@@ -314,6 +320,8 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     const nameTokens = titleTokens(m.displayName);
     const at = lt.length ? findLine(nameTokens, lt) : null;
     const generation = at ? generationAfter(nameTokens, at) : null;
+    const codes = [...(codeShapes.get(m.id)?.values() ?? [])].flat();
+    const stems = new Set(codes.map(codeStem));
     products.push({
       model: m,
       lineTokens: lt,
@@ -338,8 +346,10 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
       kit: null,
       pack: unitCount(m.displayName),
       decimalUnits: new Set(),
-      codes: new Set([...(codeShapes.get(m.id)?.values() ?? [])].flat()),
+      codes: new Set(codes),
       lineShapes: new Set(),
+      stems,
+      stemShapes: new Set([...stems].map(codeShape)),
     });
   }
   // Words every product in a line shares ("gps watch") don't tell them apart. What's left, across
@@ -491,7 +501,7 @@ function kitSigns(
  * or how many it is, for a 2-pack.
  */
 function notTheSet(title: string, tokens: readonly string[], p: IndexedProduct): boolean {
-  if (p.pack > 1 && unitCount(title) !== p.pack) return true;
+  if (p.pack > 1 && unitCount(title, p.model.brand) !== p.pack) return true;
   const kit = p.kit;
   if (!kit || saysKit(tokens)) return false;
   return !tokens.some((t) => kit.words.has(canonical(t)) || kit.units.has(t));
@@ -684,7 +694,10 @@ function otherCode(stated: readonly string[], p: IndexedProduct): boolean {
     const own = p.codeShapes.get(shape) ?? [];
     if (!codes.some((c) => own.includes(c))) return true;
   }
-  return false;
+  // One written like the product's but for a letter at the end is another product's when its digits
+  // differ too: "48-59-1812" isn't the 48-59-1852B, "48-59-1852" may be.
+  const like = stated.map(codeStem).filter((s) => p.stemShapes.has(codeShape(s)));
+  return like.length > 0 && !like.some((s) => p.stems.has(s));
 }
 
 /**
@@ -1154,28 +1167,16 @@ export function phrasedAsAccessory(
   tokens: readonly string[],
   brands: ReadonlySet<string>,
 ): boolean {
-  if (forWordAt(tokens, 0)) return true;
-  for (let i = 1; i < tokens.length; i++) {
-    if (!forWordAt(tokens, i)) continue;
-    if (tokens.slice(i + 1, i + 1 + FOR_REACH).some((t) => /\d/.test(t) || brands.has(t)))
-      return true;
-  }
-  return false;
+  return forWordAt(tokens, 0) || namedAfterFor(tokens, (t) => brands.has(t)) >= 0;
 }
 
 /**
- * Where the product's name is when the catalog didn't place it, after "for": the first word with
- * a digit ("… Protector For Garmin Fenix 8"), or a brand or line the catalog knows within the
- * next few words ("band for fenix, epix"). Without that phrasing there's nothing to judge: "Fenix
- * 8, perfect for hiking" names nothing after "for".
+ * Where the product's name is when the catalog didn't place it, right after "for": a model number
+ * ("… Protector For Garmin Fenix 8"), or a brand or line the catalog knows ("band for fenix,
+ * epix"). Without that phrasing there's nothing to judge: "Fenix 8, perfect for hiking" names
+ * nothing after "for".
  */
 function forProduct(tokens: readonly string[], index: CatalogIndex): { start: number } | null {
-  const forAt = tokens.findIndex((_, i) => i > 0 && forWordAt(tokens, i));
-  if (forAt < 0) return null;
-  const numbered = tokens.findIndex((t, j) => j > forAt && /\d/.test(t));
-  if (numbered >= 0) return { start: numbered };
-  const known = tokens.findIndex(
-    (t, j) => j > forAt && j <= forAt + FOR_REACH && (index.families.has(t) || index.brands.has(t)),
-  );
-  return known >= 0 ? { start: known } : null;
+  const at = namedAfterFor(tokens, (t) => index.families.has(t) || index.brands.has(t));
+  return at >= 0 ? { start: at } : null;
 }

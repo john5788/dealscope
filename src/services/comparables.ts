@@ -73,6 +73,9 @@ export async function comparablesFor(
       if (flags?.includes("not_a_product"))
         note =
           "This listing is said to be no catalog product (a claim), so there's nothing to compare it with.";
+      else if (flags?.includes("accessory"))
+        note =
+          "This listing reads as an accessory: the product it's for says nothing about its own price.";
       return p.comparables?.target ?? null;
     }
     if (t.wantId !== undefined) {

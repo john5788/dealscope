@@ -137,7 +137,7 @@ export function scoreListings(
     if (!v || !l) continue;
     // An accessory's product is the one it's for, whose price says nothing about its own.
     const wanted = searchedFor(id);
-    const itsOwn = !(wanted && v.flags.includes("accessory"));
+    const itsOwn = !v.flags.includes("accessory");
     const model =
       v.modelId === null || !itsOwn ? null : catalog.models.find((m) => m.id === v.modelId);
     const candidates = itsOwn ? v.candidates : [];

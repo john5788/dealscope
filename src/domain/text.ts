@@ -238,8 +238,13 @@ export function isModelTokenMismatch(query: string, title: string): boolean {
 
 /** Words that name what an item is for: "band for …", "compatible with …", "fits …". */
 export const FOR_WORDS: ReadonlySet<string> = new Set(["for", "compatible", "fits", "fit"]);
-/** "For parts", "for sale", "for trade": not "for a product". */
-const NOT_A_PRODUCT: ReadonlySet<string> = new Set(["parts", "part", "repair", "sale", "trade"]);
+/** "For parts", "for sale", "for men", "for him": not "for a product". */
+const NOT_A_PRODUCT: ReadonlySet<string> = new Set(
+  (
+    "parts part repair sale trade men mens man women womens woman ladies boys girls kids children " +
+    "adults teens him her everyone"
+  ).split(" "),
+);
 /**
  * Before "fit", how something fits, not what it's for: "slim fit jacket", "wide fit shoes", "quick
  * fit band". "Filter fit Dyson V11" still says what it's for.
@@ -254,13 +259,27 @@ const A_FIT: ReadonlySet<string> = new Set(
 /** How far after "for" the product's name may start: "band for the new Fenix". */
 export const FOR_REACH = 3;
 
+const isYear = (token: string | undefined) => /^(?:19|20)\d\d$/.test(token ?? "");
+
+/** Where what follows the "for" at tokens[i] ends: a few words on, past a model's years ("for 2009 2010 Ford F-150"). */
+function forReach(tokens: readonly string[], i: number, words = FOR_REACH): number {
+  let start = i + 1;
+  while (isYear(tokens[start])) start++;
+  return Math.min(tokens.length, start + words);
+}
+
 /** Whether tokens[i] is "for" (or "compatible", "fits") naming what an item is for. */
 export function forWordAt(tokens: readonly string[], i: number): boolean {
   const next = tokens[i + 1] as string;
   if (!FOR_WORDS.has(tokens[i] as string) || NOT_A_PRODUCT.has(next)) return false;
+  // "3 for $10" is a price.
+  if (/^\d{1,2}$/.test(tokens[i - 1] ?? "") && /^\d{1,3}$/.test(next ?? "")) return false;
   // "Loose fit - no rips": what follows a "no" isn't what it's for.
   return tokens[i] !== "fit" || !(A_FIT.has(tokens[i - 1] as string) || next === "no");
 }
+
+/** A title's words, with "Therma-FIT" and "Slim-Fit" as one: a "fit" so joined never means "made for". */
+const forTokens = (title: string) => tokens(title.replace(/(?<=[a-z])-fit\b/gi, "fit"));
 
 /**
  * The search's own word that the title says it's for, or null: "Garmin quickfit 26mm band for
@@ -275,20 +294,48 @@ export function forTheSearched(query: string, title: string): string | null {
   const q = new Set(
     tokens(query).filter((t) => /^[a-z]{3,}$/.test(t) || (/\d/.test(t) && t.length <= 6)),
   );
-  const t = tokens(title);
+  const t = forTokens(title);
   for (let i = 1; i < t.length; i++) {
     if (!forWordAt(t, i) || q.has(t[i] as string)) continue;
     const before = new Set(t.slice(0, i));
-    const hit = t.slice(i + 1, i + 1 + FOR_REACH).find((w) => q.has(w) && !before.has(w));
+    const hit = t.slice(i + 1, forReach(t, i)).find((w) => q.has(w) && !before.has(w));
     if (hit) return hit;
   }
   return null;
+}
+
+/**
+ * Where what a title is "for" is named, without a search: a word `known` to the catalog (a brand,
+ * a line) or a model number, within a few words after "for" ("Protector for Garmin Fenix 8"); -1
+ * when there's none. A bare "fit" is too weak a sign with only a number after it ("2015 Honda Fit
+ * EX 4D", "Dri-fit Academy Pro 24"). A year isn't a model ("An Eye for an Eye 1981"), but several
+ * right after "for" are a model's years ("spoiler for 2006-2011").
+ */
+export function namedAfterFor(
+  tokens: readonly string[],
+  known: (token: string) => boolean,
+): number {
+  for (let i = 1; i < tokens.length; i++) {
+    if (!forWordAt(tokens, i)) continue;
+    const numbers = tokens[i] !== "fit";
+    if (numbers && isYear(tokens[i + 1]) && isYear(tokens[i + 2])) return i + 1;
+    const near = forReach(tokens, i);
+    // A brand, a name of two words, then the number: "For DJI Osmo Pocket 4P".
+    for (let j = i + 1; j < forReach(tokens, i, FOR_REACH + 1); j++) {
+      const t = tokens[j] as string;
+      if ((j < near && known(t)) || (numbers && /\d/.test(t) && !isYear(t))) return j;
+    }
+  }
+  return -1;
 }
 
 /** "Cases" and "case" are the same thing. */
 const singular = (word: string) => word.replace(/(?<=..)s$/, "");
 /** Between the item's name and "for": "headlight kit for", "case 2 pack for". */
 const NOT_THE_ITEM = /\d|^(?:kits?|sets?|packs?|pcs?|pieces?|pairs?|lots?|new|replacements?)$/;
+/** What a listing opens with before it says what the item is: "Genuine OEM For …", "2 Pack For …". */
+const OPENING =
+  /\d|^(?:sets?|packs?|pcs?|pieces?|pairs?|lots?|of|brand|new|genuine|original|authentic|oem|replacements?|aftermarket|premium|quality|high|top)$/;
 /** Fewer titles than this say nothing about what was searched for. */
 const THING_MIN_TITLES = 5;
 /**
@@ -318,7 +365,7 @@ export function thingsSearchedFor(query: string, titles: Iterable<string>): Read
   for (const title of titles) {
     if (forTheSearched(query, title) === null) continue;
     count++;
-    const t = tokens(title);
+    const t = forTokens(title);
     let i = forAfterStart(t) - 1;
     while (i >= 0 && (FOR_WORDS.has(t[i] as string) || NOT_THE_ITEM.test(t[i] as string))) i--;
     const item = singular(t[i] ?? "");
@@ -330,13 +377,16 @@ export function thingsSearchedFor(query: string, titles: Iterable<string>): Read
 
 /**
  * True when a title offers one of those things: it's named before "for", or anywhere in a title
- * that starts with "For" ("For iPhone 15 Clear Case"). Not "Screws for iPhone 15 case".
+ * that names nothing before it ("For iPhone 15 Clear Case", "2 Pack For …"). Not "Screws for iPhone
+ * 15 case".
  */
 export function offersThing(title: string, things: ReadonlySet<string>): boolean {
   if (things.size === 0) return false;
-  const t = tokens(title);
-  const at = forWordAt(t, 0) ? -1 : forAfterStart(t);
-  return (at < 0 ? t : t.slice(0, at)).some((w) => things.has(singular(w)));
+  const t = forTokens(title);
+  const at = forWordAt(t, 0) ? 0 : forAfterStart(t);
+  const before = t.slice(0, Math.max(0, at));
+  const named = before.every((w) => OPENING.test(w)) ? t : before;
+  return named.some((w) => things.has(singular(w)));
 }
 
 const NUMBER_WORDS: Record<string, number> = {
@@ -385,9 +435,10 @@ export function conditionFromTitle(title: string, brands: readonly string[] = []
  * How many units a title says it is: "2 Pack", "2-Pack", "2PK", "4pcs", "Pack of 2", "Set of 3",
  * "Lot of 2", "2x", "x2", "Pair", "Twin Pack", "(2) New …", "2 New Genuine …", "Two New …", the smaller of "2/4 Pack". 1 when it
  * says no count. General English, not
- * product words: a 2-pack priced as one battery would double what one is worth.
+ * product words: a 2-pack priced as one battery would double what one is worth. With the product's
+ * brand, a small number right before it is a count too: "2 - Milwaukee M12 …".
  */
-export function unitCount(title: string): number {
+export function unitCount(title: string, brand = ""): number {
   const t = title.toLowerCase().replace(/[^a-z0-9]+/g, " ");
   const word =
     /^(two|three|four|five|six|ten|twelve) (?:new|brand|genuine|oem|sealed|original|authentic) /.exec(
@@ -409,6 +460,7 @@ export function unitCount(title: string): number {
     // "2 New Genuine …": a count leading the title, before words about the listing.
     /^(\d{1,2}) (?:new|brand|genuine|oem|sealed|original|authentic) /.exec(t)?.[1] ??
     (word ? String(NUMBER_WORDS[word]) : undefined) ??
+    (brand && t.trimStart().startsWith(`${brand} `, 2) ? /^ ?([2-9]) /.exec(t)?.[1] : undefined) ??
     /(?:^| )(?:pack|set|lot) of (\d{1,2})(?: |$)/.exec(t)?.[1] ??
     /(?:^| )(\d) ?x(?: |$)/.exec(t)?.[1] ??
     /(?:^| )x ?(\d)(?: |$)/.exec(t)?.[1] ??

@@ -21,6 +21,7 @@ import {
   calibrationFor,
   comparables,
   listingPricing,
+  pricingTargets,
   recalibrate,
   refreshAsking,
 } from "../src/services/comps.ts";
@@ -133,9 +134,16 @@ describe("a search for an accessory", () => {
     expect(asked.get(charger as number)?.value ?? 100).toBeLessThan(
       asked.get(band as number)?.value ?? 0,
     );
+    // Not the one searched for: still not priced as the watch, nor a scam for costing less.
+    expect(asked.get(charger as number)?.typical ?? null).toBeNull();
+    expect(asked.get(charger as number)?.warnings).toEqual([]);
+    const page = listingPricing(db, me, charger as number, NOW);
+    expect(page).toMatchObject({ comparables: null, offer: null, outlier: false });
+    expect(pricingTargets(db, me, [charger as number])).toEqual([]);
     // Searching for the watch, a band is still an accessory.
     const own = scoreListings(db, me, ids, { query: "garmin fenix 8", now: NOW });
     expect(own.get(band as number)?.reasons.join("; ")).toContain("an accessory");
+    expect(own.get(band as number)?.warnings).toEqual([]);
     expect(own.get(watch as number)?.typical?.price).toBeGreaterThan(500);
     expect(own.get(watch as number)?.value ?? 0).toBeGreaterThan(
       own.get(band as number)?.value ?? 100,

@@ -195,6 +195,7 @@ test("a listing with a 2-pack's part number is the 2-pack, whether or not its ti
   expect(cost("Acme Lumo Filter 2210-14", 78)).toBe(78);
   expect(cost("Acme Lumo Filter 2-Pack 2210-14", 80)).toBe(80);
   expect(cost("Acme Lumo Filter 2210-14 4 Pack", 160)).toBe(80);
+  expect(cost("4 - Acme Lumo Filter 2210-14", 160)).toBe(80);
 
   // Its score is against the 2-pack's price, not at double its own.
   const cl = fakeSource("craigslist");

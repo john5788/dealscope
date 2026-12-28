@@ -96,6 +96,14 @@ describe("batteries (the acceptance cases)", () => {
     expect(c.line).toBe("milwaukee|m18");
   });
 
+  test("a part number that differs in more than the letter at its end is another product", () => {
+    expect(KIT).toBe("48591862S");
+    // Every other word fits the kit, but it's the charger's own part number.
+    expect(product(run("Milwaukee M18 starter kit 48-59-1812"))).toBeNull();
+    // Sellers leave the letter off.
+    expect(product(run("Milwaukee M18 starter kit 48-59-1862"))).toBe(idOf(KIT));
+  });
+
   test("the listing's MPN or description can say which", () => {
     expect(product(run("Milwaukee M18 6.0 battery", { mpn: "48-11-1860" }))).toBe(idOf(XC));
     expect(
@@ -884,6 +892,23 @@ describe("accessories, by how they're phrased", () => {
         flags: expect.arrayContaining(["accessory"]),
       });
     }
+  });
+  test("a number later in the title isn't what it's for", () => {
+    for (const t of [
+      "2015 Honda Fit EX Hatchback 4D",
+      "Honda Fit 2007",
+      "Nike Mens Dri-Fit Tee 727-980",
+      "Plaid Suit Jacket for Men 1 Piece Notched Lapel",
+      "Blu-ray movies, 3 for $10",
+      "An Eye for an Eye 1981 Blu-ray",
+      "Building Set for Adults 10334",
+    ]) {
+      expect({ t, flags: run(t).flags }).not.toMatchObject({
+        flags: expect.arrayContaining(["accessory"]),
+      });
+    }
+    expect(run("Roof spoiler wing for 2006-2011 sedan").flags).toContain("accessory");
+    expect(run("Headlights For 2009 2010 2011 2012 Ford F150").flags).toContain("accessory");
   });
   test("numbers that line up aren't read as a list of models it fits", () => {
     // Real products, with their model and part numbers side by side.

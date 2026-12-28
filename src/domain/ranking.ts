@@ -198,6 +198,12 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     base += n;
     parts.push({ label, points: n, kind: "base" });
   };
+  // An accessory by its phrasing (classification), or "for" what was searched even when the
+  // catalog doesn't know the product yet ("band for fenix" in a search for "garmin fenix 8"). Not
+  // when that accessory is what was searched for.
+  const flagged = input.flags.includes("accessory");
+  const forSearched = input.query && !flagged ? forTheSearched(input.query, input.title) : null;
+  const accessory = !input.searchedFor && (flagged || forSearched !== null);
   const matchWith = input.query
     ? [input.query]
     : input.relevanceQueries?.length
@@ -241,7 +247,11 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     priceWarnings.push("no price");
   } else if (sure === 0) {
     pricePoints = w.priceNeutral;
-    priceReasons.push("not judged: the product isn't known");
+    priceReasons.push(
+      accessory
+        ? "not judged: the product it's for says nothing about its price"
+        : "not judged: the product isn't known",
+    );
   } else {
     const shipped = input.price + (input.shipping ?? 0);
     const per = input.units ? input.units.product / input.units.listing : 1;
@@ -284,6 +294,8 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       );
     } else if (
       !input.comparable &&
+      // An accessory costs less than what the others are: that's no sign of a scam.
+      !accessory &&
       against &&
       !input.auction &&
       total < w.peerOutlierShare * against.price
@@ -366,14 +378,7 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       kind: "base",
     });
   };
-  // An accessory by its phrasing (classification), or "for" what was searched even when the
-  // catalog doesn't know the product yet ("band for fenix" in a search for "garmin fenix 8"). Not
-  // when that accessory is what was searched for.
-  const forSearched =
-    input.query && !input.flags.includes("accessory")
-      ? forTheSearched(input.query, input.title)
-      : null;
-  if (!input.searchedFor && (input.flags.includes("accessory") || forSearched)) {
+  if (accessory) {
     const why = forSearched ? `an accessory: it's for “${forSearched}”` : "an accessory";
     capBy(w.accessoryPenalty, w.accessoryCap, why);
     reasons.push(why);

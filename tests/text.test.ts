@@ -250,6 +250,8 @@ describe("forTheSearched", () => {
       ["mens jacket", "Mens Slim Fit Jacket Black"],
       ["dress shirt", "Regular Fit Dress Shirt 16"],
       ["sofa cover", "Stretch-Fit Sofa Cover"],
+      ["nike jacket men", "Nike Mens Therma-FIT Puffer Jacket"],
+      ["running shirt", "Nike Dri-FIT Running Shirt"],
       ["jacket no rips", "Zip Jacket Loose Fit - No Rips"],
       ["honda fit 2015", "Honda Fit 2015 EX"],
     ] as const)
@@ -257,6 +259,16 @@ describe("forTheSearched", () => {
     expect(forTheSearched("dyson v11", "Filter fit Dyson V11")).toBe("dyson");
     expect(forTheSearched("dyson v11", "Filter to fit Dyson V11")).toBe("dyson");
     expect(forTheSearched("honda fit 2015", "Floor mats for Honda Fit 2015")).toBe("honda");
+  });
+  test("not when it's for people, or a price", () => {
+    expect(forTheSearched("nike jacket men", "Nike Windrunner Jacket for Men")).toBeNull();
+    expect(forTheSearched("lego kids 10", "LEGO Set for Kids 10+")).toBeNull();
+    expect(forTheSearched("blu-ray 10", "Blu-ray movies, 3 for $10")).toBeNull();
+  });
+  test("past the years of a model", () => {
+    expect(
+      forTheSearched("ford f150", "Headlights For 2009 2010 2011 2012 2013 Ford F-150 Pickup"),
+    ).toBe("ford");
   });
   test('not when the title names the searched word before "for" too', () => {
     // Read as the classifier does: the item is the thing itself, said again for what it fits.
@@ -296,6 +308,16 @@ describe("thingsSearchedFor: a search for an accessory", () => {
       expect(offersThing("For iPhone 15 Clear Case", things)).toBe(true);
       expect(offersThing("Screws for iPhone 15 case", things)).toBe(false);
     }
+  });
+  test('an opening that names nothing before "for" is no item', () => {
+    const things = new Set(["charger"]);
+    for (const title of [
+      "Genuine OEM For Apple MacBook Air 45W Power Adapter Charger",
+      "2 Pack For MacBook Air Charger",
+      "New for MacBook Air 13 Charger",
+    ])
+      expect([title, offersThing(title, things)]).toEqual([title, true]);
+    expect(offersThing("Cable for MacBook Air Charger", things)).toBe(false);
   });
   test("nothing, when the product itself was searched", () => {
     expect(thingsSearchedFor("iphone 15", cases).size).toBe(0);
@@ -359,6 +381,15 @@ describe("unitCount: how many units a title says it is", () => {
       ["Milwaukee M12 REDLITHIUM XC3.0 Two Pack", 2],
     ] as const)
       expect([title, unitCount(title)]).toEqual([title, n]);
+  });
+
+  test("a small number right before the product's brand is one", () => {
+    expect(unitCount("2 - Acme Zap 3.0Ah Battery", "acme")).toBe(2);
+    expect(unitCount("3 Acme Zap batteries", "acme")).toBe(3);
+    expect(unitCount("2 - Drawer cabinet", "acme")).toBe(1);
+    expect(unitCount("1 - Acme Zap battery", "acme")).toBe(1);
+    expect(unitCount("2024 Acme Zap", "acme")).toBe(1);
+    expect(unitCount("2 - Acme Zap 3.0Ah Battery")).toBe(1);
   });
 
   test("no count is one; a battery pack or a capacity isn't a count", () => {

@@ -54,15 +54,37 @@ const SAID_BEFORE_ADJECTIVE =
   /(?<!\w)(?:is|are|was|were|got|has|have|one|badly|slight(?:ly)?|little|a bit) $/;
 /** Set apart from the title's other words: "*BENT SHAFT*", "(dent)", "| Dent". */
 const SET_APART = /(?:[*([|!~]|\uFE0F|(?!°)\p{So})\s*$/u;
+/** The same for a word that is often a name: "NWT! Broken Promises" and "| Cracked Pepper" aren't. */
+const SET_APART_NAME = /(?:[*(~[]\s*|!|(?:\uFE0F|(?!°)\p{So})\s*)$/u;
 /** Hardly ever bent by design, unlike a tip, a handle or a shaft. A new pin can be. */
 const BENT_PART = /^ (?:corners?|frame|rims?|tabs|(?:\w+ )?pins?)\b/;
 const BENT_CORNER = /^ corners?\b/;
 const BENT_HOW = /^ (?:slightly|a (?:bit|little))\b/;
+/**
+ * On a new item, "broken" or "cracked" is a fault when what follows is a part things have, and then
+ * the phrase ends: "jeans size 24 broken zipper", "headlight, cracked lens". A name or a finish
+ * goes on, or isn't a part: "Broken Lens T-shirt", "Broken Wings", "cracked pepper". Left out are
+ * parts that are as often a name, a finish, a body part or the packaging (glass, frame, blade, leg,
+ * heel, case, seal, corner).
+ */
+const ITS_PART =
+  /^ (?:(?:front|rear|back|side|left|right|top|bottom|upper|lower|inner|outer|main|plastic|metal|door) )?(?:zip(?:per)?s?|clasps?|buckles?|straps?|buttons?|snaps?|hooks?|handles?|knobs?|levers?|latch(?:es)?|hinges?|lids?|tabs?|clips?|pins?|prongs?|lens(?:es)?|screens?|displays?|lcd|housings?|tips?|stems?|bases?|soles?|seams?|stitching|springs?|switch(?:es)?|plugs?|ports?|connectors?|cords?|cables?|wires?|brackets?|mounts?|drawers?|shel(?:f|ves)|bulbs?|motors?|speakers?|parts?)(?=\s*(?:$|[^\w\s]|(?:but|and|only|see|read|please|new|nwt|nib|size|sz|as is|w|with|does|still)\b))/;
+/** "The Shattered Screen", "Through a Cracked Lens" are names; "with a broken zipper" isn't. */
+const A_TITLE = /(?<!(?:\b(?:with|has|have|got)|(?<!\w)w\/?) )\b(?:the|an?|and) $/;
+/** The title is about fixing one, unless the seller says it needs it: "broken latch repair kit". */
+const ABOUT_FIXING =
+  /(?<!\b(?:needs?|needing|easy|simple|easily|to|be) (?:\w+ )?)\b(?:fix(?:e[rs]|es)?|repair\w*|replac\w*|remov(?:er|al|ing|es?)|extract\w*|puller|solution|compatible|fits)\b/;
 
 function saidOfIt(before: string, word: string, after: string, isNew: boolean): boolean {
   const said = ADJECTIVE.test(word) ? SAID_BEFORE_ADJECTIVE : SAID_BEFORE;
-  if (said.test(before) || SET_APART.test(before)) return true;
-  if (/^(?:broken|cracked|shattered)$/.test(word)) return ENDS.test(after);
+  if (said.test(before)) return true;
+  if (/^(?:broken|cracked|shattered)$/.test(word)) {
+    if (ENDS.test(after) || SET_APART_NAME.test(before)) return true;
+    return (
+      ITS_PART.test(after) && !A_TITLE.test(before) && !ABOUT_FIXING.test(`${before}|${after}`)
+    );
+  }
+  if (SET_APART.test(before)) return true;
   if (word !== "bent") return false;
   if (isNew) return BENT_CORNER.test(after);
   return (
@@ -73,11 +95,11 @@ function saidOfIt(before: string, word: string, after: string, isNew: boolean): 
 /** What a repair product says it's for: "dry, damaged hair", "stripped or broken bolts". */
 const HARMED =
   "(?:damaged|broken|cracked|dented|bent|torn|worn|chipped|scratched|split|missing|stripped|rounded|rusted|rusty|seized|stuck|frozen|dry|rough|sore|old)";
-const HARMED_LIST = String.raw`(?:(?:any|all|your|very|\w+ly) )?(?:${HARMED}(?:,? (?:and|or|&) |[,/&] ?| ))*$`;
+const HARMED_LIST = String.raw`(?:(?:any|all|your|very|\w+ly) )?(?:(?:types|kinds) of )?(?:${HARMED}(?:,? (?:and|or|&|\+) |[,/&+] ?| ))*$`;
 const FIXING = "(?:repair|fix|mend|restor|remov|extract|replac|heal|treat)";
 /** "For damaged hair", "removes broken bolts". Not "needs repairing, broken zipper", nor "see photos for broken part". */
 const FOR_HARMED = new RegExp(
-  String.raw`(?:(?<!\b(?:pictures?|photos?|pics?|images?|description|see|read|look) )\bfor|(?<!\b(?:needs?|needed|requires?) )\b${FIXING}(?:e?s|ing)) ${HARMED_LIST}`,
+  String.raw`(?:(?<!\b(?:pictures?|photos?|pics?|images?|description|see|read|look) )\bfor(?: \w+ [&+])?|(?<!\b(?:needs?|needed|requires?) )\b${FIXING}(?:e?s|ing)) ${HARMED_LIST}`,
 );
 /** On a new item, "fix cracked glass" and "repair kit" too: a used one may be asking for it. */
 const FOR_HARMED_IF_NEW = new RegExp(
@@ -158,9 +180,12 @@ const NO_NOUN = new RegExp(
 );
 /**
  * Right before "damaged" or "broken": "not badly damaged", "no tabs broken". But "no handle,
- * damaged" is often written "no handle damaged", so after "no" only a plural is covered.
+ * damaged" is often written "no handle damaged", so after "no" only a plural is covered ("no OS"
+ * isn't one). "Not working" ends there: "not working cracked screen" has a cracked screen.
  */
-const NO_ADJECTIVE = new RegExp(String.raw`(?:${NOT}(?:\w+\s+)?|${NO}(?:\w+s\s+)?)$`);
+const NO_ADJECTIVE = new RegExp(
+  String.raw`(?:${NOT}(?:(?!(?:work|function|charg|turn|power|open|clos|includ|test)\w*\b)\w+\s+)?|${NO}(?:\w{2,}s\s+)?)$`,
+);
 /** Before a whole statement: "not for parts". Not "no charger as is", nor "not tested as is". */
 const NO_STATEMENT = new RegExp(String.raw`${NO}$|${NOT}(?:being|sold|listed|just|only)\s+$`);
 /** Before a word that ends a list one "no" covers: "no dents or cracks", "never altered or damaged". */

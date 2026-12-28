@@ -475,7 +475,7 @@ interface Cluster {
 
 /** How many of the product at least half these titles say it is; 1 when they don't agree. */
 function packOf(titles: readonly string[]): number {
-  const counts = titles.map(unitCount);
+  const counts = titles.map((t) => unitCount(t));
   const top = mostCommon(counts) ?? 1;
   return counts.filter((n) => n === top).length * 2 >= counts.length ? top : 1;
 }

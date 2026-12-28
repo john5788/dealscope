@@ -568,7 +568,7 @@ export interface AskingDeps {
  * titles does.
  */
 export function productUnits(model: CatalogModel): number {
-  return Math.max(unitCount(model.displayName), ...model.aliases.map(unitCount));
+  return Math.max(unitCount(model.displayName), ...model.aliases.map((a) => unitCount(a)));
 }
 
 /**
@@ -576,7 +576,7 @@ export function productUnits(model: CatalogModel): number {
  * a 2-pack it's two: it was filed there by the 2-pack's own part number or by someone's claim.
  */
 export function listingUnits(title: string, model: CatalogModel): number {
-  const said = unitCount(title);
+  const said = unitCount(title, model.brand);
   return said > 1 ? said : productUnits(model);
 }
 
@@ -777,7 +777,11 @@ export function listingPricing(
   const listing = getListings(db, [listingId]).get(listingId);
   if (!view || !listing) return null;
   const price = currentPrice(db, listingId);
-  const model = view.modelId === null ? null : catalog.models.find((m) => m.id === view.modelId);
+  // An accessory's product is the one it's for, whose price says nothing about its own.
+  const model =
+    view.modelId === null || view.flags.includes("accessory")
+      ? null
+      : catalog.models.find((m) => m.id === view.modelId);
   if (!model) {
     return {
       comparables: null,
@@ -854,8 +858,8 @@ export function wantPricing(
 
 /**
  * The products and conditions these listings are priced against, most listings first, after any
- * given first (a want's own products). Listings whose product isn't clear have none; gone ones
- * aren't priced.
+ * given first (a want's own products). Listings whose product isn't clear have none, nor do
+ * accessories; gone ones aren't priced.
  */
 export function pricingTargets(
   db: Database,
@@ -875,7 +879,8 @@ export function pricingTargets(
   const views = viewsFor(db, userId, ids, loadCatalog(db));
   const listings = getListings(db, ids);
   for (const id of ids) {
-    const modelId = views.get(id)?.modelId;
+    const v = views.get(id);
+    const modelId = v?.flags.includes("accessory") ? null : v?.modelId;
     if (modelId !== null && modelId !== undefined)
       add({ modelId, condition: conditionGroup(listings.get(id)?.condition) }, 1);
   }

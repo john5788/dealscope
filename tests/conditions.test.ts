@@ -347,6 +347,52 @@ describe("condition signals", () => {
     expect(signals("Dash vent, bent tabs")).toEqual(["damaged"]);
   });
 
+  test("a broken or cracked part of a new item is a fault, a name isn't", () => {
+    for (const [said, signal] of [
+      ["Wide leg jeans size 24 broken zipper", "for_parts"],
+      ["NWT leather crossbody bag, made in Italy Broken Clasp", "for_parts"],
+      ["Broken Button, linen shorts size 34", "for_parts"],
+      ["Snapback cap w/ broken strap", "for_parts"],
+      ["Coat with a broken zipper", "for_parts"],
+      ["Backpack broken front buckle NWT", "for_parts"],
+      ["Jeans broken zipper, easy fix", "for_parts"],
+      ["Left headlight assembly Cracked Lens", "damaged"],
+      ["Travel mug CRACKED LID", "damaged"],
+      ["Tea set (broken spout)", "for_parts"],
+      ["Doll !!broken arm!!", "for_parts"],
+    ] as const)
+      expect([said, signals(said, null, "new")]).toEqual([said, [signal]]);
+    for (const said of [
+      "NWT! Broken Promises graphic tee",
+      "Water crackers | Cracked Pepper Flavor | 4 oz",
+      "Broken Lens graphic t-shirt",
+      "Through a Cracked Lens",
+      "The Shattered Screen (paperback)",
+      "Hot tub cover broken latch repair kit",
+      "Heater knob, replaces broken knob",
+      "Replacement clip broken buckle",
+      "Broken Wings",
+      "Broken Button Up Shirt",
+    ])
+      expect([said, signals(said, null, "new")]).toEqual([said, []]);
+  });
+
+  test("harm in a list of what the item is for isn't its own", () => {
+    for (const said of [
+      "Shampoo for Colored & Damaged Hair",
+      "Shampoo For Dry + Damaged Hair",
+      "Treatment for all types of damaged hair",
+    ])
+      expect([said, signals(said, null, "new")]).toEqual([said, []]);
+  });
+
+  test('"no OS" and "not working" don\'t cover the damage after them', () => {
+    expect(signals("Laptop No OS Cracked Screen")).toEqual(["damaged"]);
+    expect(signals("Laptop, not working cracked screen")).toEqual(["for_parts", "damaged"]);
+    expect(signals("Laptop, not badly damaged")).toEqual([]);
+    expect(signals("Door cards, no tabs broken")).toEqual([]);
+  });
+
   test("a box is a box however it's worded", () => {
     for (const said of [
       "Board game, slight damage to exterior box",
