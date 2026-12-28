@@ -205,18 +205,25 @@ const USED_IDS = [
   1500, 1750, 2000, 2010, 2020, 2030, 2500, 2750, 2990, 3000, 3010, 4000, 5000, 6000, 7000,
 ];
 
+/**
+ * Certified, excellent, very good and good refurbished, and seller refurbished. The other ids below
+ * 3000 are used: 2750 is "Like New", or "Graded" for a card or coin, and 2990 "Pre-owned -
+ * Excellent".
+ */
+const REFURBISHED_IDS: ReadonlySet<number> = new Set([2000, 2010, 2020, 2030, 2500]);
+
 export function conditionFrom(conditionId: unknown, text: unknown): ListingCondition {
   const id = Number(conditionId);
   if (id === 1000) return "new";
   if (id === 1500 || id === 1750) return "open_box";
-  if (id >= 2000 && id < 3000) return "refurbished";
-  if (id >= 3000 && id < 7000) return "used";
+  if (REFURBISHED_IDS.has(id)) return "refurbished";
+  if (id >= 2000 && id < 7000) return "used";
   if (id === 7000) return "for_parts";
   const t = String(text ?? "").toLowerCase();
   if (t.includes("certified") || t.includes("refurb")) return "refurbished";
   if (t.includes("open")) return "open_box";
   if (t.includes("parts")) return "for_parts";
-  if (t.includes("used") || t.includes("pre-owned")) return "used";
+  if (t.includes("used") || t.includes("pre-owned") || t.includes("like new")) return "used";
   if (t.includes("new")) return "new";
   return "unknown";
 }

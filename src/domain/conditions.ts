@@ -46,23 +46,59 @@ const DAMAGED = new RegExp(
  * "Bucky Dent"): they count only when said of the item, by `saidOfIt`.
  */
 const OFTEN_A_NAME = /^(?:bent|dent)$/;
-const OFTEN_A_NAME_IF_NEW = /^(?:cracks?|bent|broken|dents?(?: \w+)?)$/;
-/** "Is bent", "has a crack", "slightly bent". */
+const OFTEN_A_NAME_IF_NEW = /^(?:cracks?|cracked|shattered|bent|broken|dents?(?: \w+)?)$/;
+/** "Has a crack", "small dent". */
 const SAID_BEFORE = new RegExp(String.raw`(?<!\w)(?:${SOME}|is|are|was|got|badly) $`);
+/** "Is bent", "slightly bent". Not "heavy bent butt rod", nor "boy with broken sled". */
+const SAID_BEFORE_ADJECTIVE =
+  /(?<!\w)(?:is|are|was|were|got|has|have|one|badly|slight(?:ly)?|little|a bit) $/;
 /** Set apart from the title's other words: "*BENT SHAFT*", "(dent)", "| Dent". */
 const SET_APART = /(?:[*([|!~]|\uFE0F|(?!°)\p{So})\s*$/u;
-/** Never bent by design, unlike a tip, a handle or a shaft. A new pin can be. */
-const BENT_PART = /^ (?:corners?|frame|rims?|(?:\w+ )?pins?)\b/;
+/** Hardly ever bent by design, unlike a tip, a handle or a shaft. A new pin can be. */
+const BENT_PART = /^ (?:corners?|frame|rims?|tabs|(?:\w+ )?pins?)\b/;
 const BENT_CORNER = /^ corners?\b/;
 const BENT_HOW = /^ (?:slightly|a (?:bit|little))\b/;
 
 function saidOfIt(before: string, word: string, after: string, isNew: boolean): boolean {
-  if (SAID_BEFORE.test(before) || SET_APART.test(before)) return true;
-  if (word === "broken") return ENDS.test(after);
+  const said = ADJECTIVE.test(word) ? SAID_BEFORE_ADJECTIVE : SAID_BEFORE;
+  if (said.test(before) || SET_APART.test(before)) return true;
+  if (/^(?:broken|cracked|shattered)$/.test(word)) return ENDS.test(after);
   if (word !== "bent") return false;
   if (isNew) return BENT_CORNER.test(after);
   return (
     BENT_PART.test(after) || BENT_HOW.test(after) || (ENDS.test(after) && !/^[-/&]/.test(after))
+  );
+}
+
+/** What a repair product says it's for: "dry, damaged hair", "stripped or broken bolts". */
+const HARMED =
+  "(?:damaged|broken|cracked|dented|bent|torn|worn|chipped|scratched|split|missing|stripped|rounded|rusted|rusty|seized|stuck|frozen|dry|rough|sore|old)";
+const HARMED_LIST = String.raw`(?:(?:any|all|your|very|\w+ly) )?(?:${HARMED}(?:,? (?:and|or|&) |[,/&] ?| ))*$`;
+const FIXING = "(?:repair|fix|mend|restor|remov|extract|replac|heal|treat)";
+/** "For damaged hair", "removes broken bolts". Not "needs repairing, broken zipper", nor "see photos for broken part". */
+const FOR_HARMED = new RegExp(
+  String.raw`(?:(?<!\b(?:pictures?|photos?|pics?|images?|description|see|read|look) )\bfor|(?<!\b(?:needs?|needed|requires?) )\b${FIXING}(?:e?s|ing)) ${HARMED_LIST}`,
+);
+/** On a new item, "fix cracked glass" and "repair kit" too: a used one may be asking for it. */
+const FOR_HARMED_IF_NEW = new RegExp(
+  String.raw`(?<!\b(?:needs?|needed|requires?) )\b${FIXING}e? ${HARMED_LIST}`,
+);
+const WORDS_TO = String.raw`^[ ,/&](?:(?!(?:for|needs?|to|see|read)\b)[\w&/'-]+,? ){0,4}?`;
+/** "Damaged bolt extractor", "broken tap remover". */
+const HARMED_REMOVER = new RegExp(
+  String.raw`${WORDS_TO}(?:extract(?:ors?|ion|ing)|remov(?:ers?|al|ing))\b`,
+);
+/** "Damaged thread repair kit", "cracked heel repair balm". */
+const HARMED_REPAIR = new RegExp(
+  String.raw`${WORDS_TO}(?:repair(?:ing|er)?|restor(?:er|ing|ation))\b`,
+);
+
+/** True when the harm is what the item is made for, not what happened to it. */
+function madeForIt(before: string, after: string, isNew: boolean): boolean {
+  return (
+    FOR_HARMED.test(before) ||
+    HARMED_REMOVER.test(after) ||
+    (isNew && (FOR_HARMED_IF_NEW.test(before) || HARMED_REPAIR.test(after)))
   );
 }
 
@@ -81,7 +117,7 @@ const PHRASES: { signal: ConditionSignal; pattern: RegExp }[] = [
   {
     signal: "for_parts",
     pattern:
-      /\b(for parts(?! (replacement|and labou?r|& labou?r)\b)|parts only|parts or repair|for repair(?! (work|jobs?|shops?|kits?)\b)|not working|doesn'?t work|does not work|won'?t (turn|power) on|broken(?![- ]in\b(?! (two|half|pieces|places)\b))|no power(?! (\w+ )?(cords?|cables?|supply|supplies|adapters?|adaptors?|bricks?|leads?|plugs?|packs?|banks?|tools?)\b)|((is|are|was|it'?s|its|completely|totally|battery|batteries) dead\b(?![- ](on|stock|blow|center|centre)\b)|dead (battery|batteries|unit|motor|screen|board)))\b/g,
+      /\b(for parts(?! (replacement|and labou?r|& labou?r)\b)|(?<!\b(?:select|selected|certain|some|specific|eligible) )parts only|parts or repair|for repair(?! (work|jobs?|shops?|kits?)\b)|not working|doesn'?t work|does not work|won'?t (turn|power) on|broken(?![- ]in\b(?! (two|half|pieces|places)\b))|no power(?! (\w+ )?(cords?|cables?|supply|supplies|adapters?|adaptors?|bricks?|leads?|plugs?|packs?|banks?|tools?)\b)|((is|are|was|it'?s|its|completely|totally|battery|batteries) dead\b(?![- ](on|stock|blow|center|centre)\b)|dead (battery|batteries|unit|motor|screen|board)))\b/g,
   },
   {
     signal: "for_parts",
@@ -215,7 +251,7 @@ function inPolicy(before: string, after: string): boolean {
  */
 const NOT_ITS_BOX = String.raw`(?<!\b(?:tool|tools|gear|lunch|music|jewel\w*|fuse|breaker|junction|mail|letter|puzzle|cash|money|bread|recipe|trinket|keepsake|cigar|snuff|pill|tackle|ammo|hat|toy|glove|battery|speaker|storage|wood|wooden|metal|steel|tin|brass|silver|glass|in|in the|in its|in original|open|no|without)[ -])`;
 /** What an item comes in. */
-const BOX = String.raw`(?:(?:outer|outside|original|retail|shipping|factory|product|cardboard|manufacturer'?s?) )*(?:${NOT_ITS_BOX}box(?:es)?(?! (?:springs?|fans?|trucks?|trailers?|cutters?|blades?|frames?|cameras?|seats?)\b)|packag(?:e|es|ing)|cartons?|shrink[- ]?wrap(?:ping)?|wrapper)`;
+const BOX = String.raw`(?:(?:outer|outside|exterior|external|original|retail|shipping|factory|sealed|opened|product|cardboard|manufacturer'?s?) )*(?:${NOT_ITS_BOX}box(?:es)?(?! (?:springs?|fans?|trucks?|trailers?|cutters?|blades?|frames?|cameras?|seats?)\b)|packag(?:e|es|ing)|pkg|cartons?|shrink(?:[- ]?wrap(?:ping)?)?(?! (?:tub|film))|wrapper)`;
 /** "Damaged box", "dented outer packaging", "small dent on the corner of the box". */
 const THEN_BOX = new RegExp(
   String.raw`^ (?:(?:on|to|of|at) )?(?:the |its )?(?:(?:corners?|edges?|sides?|top|front|back|bottom) (?:(?:of|on) )?(?:the )?)?${BOX}\b`,
@@ -224,10 +260,15 @@ const THEN_BOX = new RegExp(
 const BOX_IS = new RegExp(
   String.raw`(?:^|\W)${BOX} (?:corners? )?(?:(?:is|was|are|were|may be|has|have|has been|got) (?:(?:a|bit|little|some|small|minor|slight|torn|crushed|worn|ripped|and|or|\w+ly) )*)$`,
 );
-/** "Box damaged", "box corner dented", but not a used "phone with original box damaged screen". */
+/** "Box damaged", "box corner dented". */
 const BOX_THEN = new RegExp(
   String.raw`(?:^|\W)${BOX} (?:corners? )?(?:(?:a|bit|little|slight|\w+ly) )*$`,
 );
+/**
+ * On a used item, the box is one more thing it comes with: "with original box damaged screen". And
+ * "box broken chain" is about the chain, while "box damaged 2021" is about the box.
+ */
+const WITH_BOX = new RegExp(String.raw`(?:\bwith|(?<!\w)w/?) (?:(?:the|its) )?${BOX} $`);
 /** A listing that opens with it: "BOX DAMAGED Tower bridge set". */
 const BOX_FIRST = new RegExp(String.raw`^\W*${BOX} $`);
 const ENDS = /^\s*(?:$|[^\w\s]|(?:but|and|only|see|in|on|at|from|during|new|never|item|with|by)\b)/;
@@ -243,7 +284,8 @@ function onlyTheBox(before: string, word: string, rest: string, isNew: boolean):
     THEN_BOX.test(after) ||
     BOX_IS.test(before) ||
     BOX_FIRST.test(before) ||
-    (BOX_THEN.test(before) && (isNew || ENDS.test(after)))
+    (BOX_THEN.test(before) &&
+      (isNew || ENDS.test(after) || !(word === "broken" || WITH_BOX.test(before))))
   );
 }
 
@@ -268,6 +310,7 @@ function phraseSignals(
       const after = text.slice(at + word.length, at + word.length + 80);
       if (pattern === NON_FUNCTIONAL && A_REPLICA.test(before + after)) continue;
       if (negated(before, word, after, signal)) continue;
+      if (ADJECTIVE.test(word) && madeForIt(before, after, from.isNew)) continue;
       if (mayBeAName.test(word) && !saidOfIt(before, word, after, from.isNew)) continue;
       if (
         (signal === "damaged" ? BOXES_GET.test(word) : word === "broken") &&

@@ -304,6 +304,71 @@ describe("condition signals", () => {
     );
   });
 
+  test("harm the item is made for isn't its own", () => {
+    for (const said of [
+      "12 piece damaged screw extractor set",
+      "Broken bolt remover, 5 bits",
+      "Extractor set for damaged lug nuts",
+      "Stud remover for broken,rounded,rusted studs",
+      "Shampoo for dry, damaged hair",
+      "Splint for broken toe",
+      "Hair mask, repairs dry damaged hair",
+      "Drill bit for removing broken studs",
+    ])
+      for (const condition of ["new", "open_box", "used"])
+        expect([said, condition, signals(said, null, condition)]).toEqual([said, condition, []]);
+    expect(signals("Damaged thread repair kit", null, "new")).toEqual([]);
+    expect(signals("Glue to fix cracked glass", null, "new")).toEqual([]);
+    // A used item may be the one that needs the repair.
+    for (const [said, signal] of [
+      ["Coin purse, broken zipper repair", "for_parts"],
+      ["Handbag damaged, needs repair", "damaged"],
+      ["Handbag, needs repairing broken strap", "for_parts"],
+      ["Circuit breaker (see pictures for broken part)", "for_parts"],
+      ["Truck chassis for parts, damaged", "damaged"],
+      ["Case for phone, cracked corner", "damaged"],
+    ] as const)
+      expect([said, signals(said)]).toEqual([said, expect.arrayContaining([signal])]);
+  });
+
+  test("cracked, broken and bent on a new item are often a finish or a name", () => {
+    for (const said of [
+      "Trading card, red cracked ice",
+      "Cracked pepper crackers",
+      "Figurine, boy with broken sled",
+      "Once Upon a Broken Heart, paperback",
+      "Heavy bent butt trolling rod",
+    ])
+      expect([said, signals(said, null, "new")]).toEqual([said, []]);
+    expect(signals("Album on CD, case cracked", null, "new")).toEqual(["damaged"]);
+    expect(signals("Toy car *cracked blister*", null, "new")).toEqual(["damaged"]);
+    expect(signals("Lamp with one broken bulb", null, "new")).toEqual(["for_parts"]);
+    expect(signals("Light bent hanger for lumber")).toEqual([]);
+    expect(signals("Dash vent, bent tabs")).toEqual(["damaged"]);
+  });
+
+  test("a box is a box however it's worded", () => {
+    for (const said of [
+      "Board game, slight damage to exterior box",
+      "Board game, damage to external box",
+      "Board game in shrink box damaged ABC",
+      "Board game, box slightly damaged everything unpunched",
+      "Building set, damaged sealed box",
+      "Album, sealed, damaged shrink",
+      "Building set new sealed box damaged 2021",
+    ])
+      for (const condition of ["new", "used"])
+        expect([said, condition, signals(said, null, condition)]).toEqual([said, condition, []]);
+    expect(signals("Pendant, original box broken chain")).toEqual(["for_parts"]);
+  });
+
+  test('"parts only" about where a store ships isn\'t about the item', () => {
+    expect(
+      signals("Wheel", "Shipping to Alaska and PO Boxes is available for select parts only."),
+    ).toEqual([]);
+    expect(signals("Wheel", "Doesn't turn. Parts only.")).toEqual(["for_parts"]);
+  });
+
   test("nothing to say", () => {
     expect(signals("Garmin Fenix 8 51mm AMOLED sapphire")).toEqual([]);
   });

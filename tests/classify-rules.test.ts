@@ -78,7 +78,7 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 18,
+      rules: 19,
       answers: "1a50cbc535efc496",
     });
   });

@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { SearchLocation } from "../src/domain/location.ts";
 import {
+  conditionFrom,
   type EbaySettings,
   ebay,
   limitMarketplaces,
@@ -313,6 +314,32 @@ describe("parsing", () => {
   test("no results", async () => {
     const { http } = api(fixture("ebay", "search-empty.json"));
     expect(await ebay.search(query(), ctx(http))).toEqual({ listings: [] });
+  });
+});
+
+describe("conditionFrom", () => {
+  test("eBay's condition ids, by eBay's own names for them", () => {
+    for (const [id, name, condition] of [
+      [1000, "New with tags", "new"],
+      [1500, "New other (see details)", "open_box"],
+      [1750, "New with imperfections", "open_box"],
+      [2000, "Certified - Refurbished", "refurbished"],
+      [2010, "Excellent - Refurbished", "refurbished"],
+      [2020, "Very Good - Refurbished", "refurbished"],
+      [2030, "Good - Refurbished", "refurbished"],
+      [2500, "Seller refurbished", "refurbished"],
+      [2750, "Like New", "used"],
+      [2750, "Graded", "used"],
+      [2990, "Pre-owned - Excellent", "used"],
+      [3000, "Pre-owned - Good", "used"],
+      [3010, "Pre-owned - Fair", "used"],
+      [6000, "Acceptable", "used"],
+      [7000, "For parts or not working", "for_parts"],
+    ] as const)
+      expect([id, name, conditionFrom(String(id), name)]).toEqual([id, name, condition]);
+    expect(conditionFrom(undefined, "Like New")).toBe("used");
+    expect(conditionFrom(undefined, "New")).toBe("new");
+    expect(conditionFrom(undefined, undefined)).toBe("unknown");
   });
 });
 

@@ -243,6 +243,19 @@ describe("forTheSearched", () => {
     expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 for parts, fenix 8 47mm")).toBeNull();
     expect(forTheSearched("garmin fenix 8", "Garmin Fenix 8 51mm Sapphire")).toBeNull();
   });
+  test('not when "fit" says how it fits, or is part of the name', () => {
+    for (const [query, title] of [
+      ["mens jacket", "Mens Slim Fit Jacket Black"],
+      ["dress shirt", "Regular Fit Dress Shirt 16"],
+      ["sofa cover", "Stretch-Fit Sofa Cover"],
+      ["jacket no rips", "Zip Jacket Loose Fit - No Rips"],
+      ["honda fit 2015", "Honda Fit 2015 EX"],
+    ] as const)
+      expect([title, forTheSearched(query, title)]).toEqual([title, null]);
+    expect(forTheSearched("dyson v11", "Filter fit Dyson V11")).toBe("dyson");
+    expect(forTheSearched("dyson v11", "Filter to fit Dyson V11")).toBe("dyson");
+    expect(forTheSearched("honda fit 2015", "Floor mats for Honda Fit 2015")).toBe("honda");
+  });
   test('not when the title names the searched word before "for" too', () => {
     // Read as the classifier does: the item is the thing itself, said again for what it fits.
     expect(

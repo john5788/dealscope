@@ -240,12 +240,26 @@ export function isModelTokenMismatch(query: string, title: string): boolean {
 export const FOR_WORDS: ReadonlySet<string> = new Set(["for", "compatible", "fits", "fit"]);
 /** "For parts", "for sale", "for trade": not "for a product". */
 const NOT_A_PRODUCT: ReadonlySet<string> = new Set(["parts", "part", "repair", "sale", "trade"]);
+/**
+ * Before "fit", how something fits, not what it's for: "slim fit jacket", "wide fit shoes", "quick
+ * fit band". "Filter fit Dyson V11" still says what it's for.
+ */
+const A_FIT: ReadonlySet<string> = new Set(
+  (
+    "slim regular reg wide narrow classic relaxed modern loose tight snug straight original " +
+    "tailored athletic muscle sharp traditional contemporary standard custom comfort comfortable easy ez " +
+    "quick sure true perfect good great best stretch flex skinny baggy cropped oversized universal"
+  ).split(" "),
+);
 /** How far after "for" the product's name may start: "band for the new Fenix". */
 export const FOR_REACH = 3;
 
 /** Whether tokens[i] is "for" (or "compatible", "fits") naming what an item is for. */
 export function forWordAt(tokens: readonly string[], i: number): boolean {
-  return FOR_WORDS.has(tokens[i] as string) && !NOT_A_PRODUCT.has(tokens[i + 1] as string);
+  const next = tokens[i + 1] as string;
+  if (!FOR_WORDS.has(tokens[i] as string) || NOT_A_PRODUCT.has(next)) return false;
+  // "Loose fit - no rips": what follows a "no" isn't what it's for.
+  return tokens[i] !== "fit" || !(A_FIT.has(tokens[i - 1] as string) || next === "no");
 }
 
 /**
@@ -255,7 +269,7 @@ export function forWordAt(tokens: readonly string[], i: number): boolean {
  * number) within a few words after it. "Fenix 8, perfect for hiking" isn't: "hiking" wasn't
  * searched. Nor is a title that names that word before "for" too ("Milwaukee M12 3.0Ah Battery
  * Pack for M12 tools"): the item is the thing itself, said again for what it fits, as the
- * classifier reads it.
+ * classifier reads it. A "for" word that was itself searched is part of the name ("honda fit").
  */
 export function forTheSearched(query: string, title: string): string | null {
   const q = new Set(
@@ -263,7 +277,7 @@ export function forTheSearched(query: string, title: string): string | null {
   );
   const t = tokens(title);
   for (let i = 1; i < t.length; i++) {
-    if (!forWordAt(t, i)) continue;
+    if (!forWordAt(t, i) || q.has(t[i] as string)) continue;
     const before = new Set(t.slice(0, i));
     const hit = t.slice(i + 1, i + 1 + FOR_REACH).find((w) => q.has(w) && !before.has(w));
     if (hit) return hit;
