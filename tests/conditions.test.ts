@@ -32,6 +32,9 @@ describe("condition signals", () => {
     expect(signals("Phone, no scratches, cracks, or dents")).toEqual([]);
     expect(signals("Alternator", "The part has not been altered, opened or damaged.")).toEqual([]);
     // But a list of what's missing doesn't cover what's wrong.
+    expect(signals("Ring", "Excellent, with no dents, broken elements, or discoloration")).toEqual(
+      [],
+    );
     expect(signals("Tablet, no box, cracked screen")).toEqual(["damaged"]);
     expect(signals("Laptop, no charger and broken hinge")).toEqual(["for_parts"]);
   });
@@ -52,11 +55,103 @@ describe("condition signals", () => {
     expect(signals("Watch broken in two places")).toEqual(["for_parts"]);
   });
 
+  test("crack-free isn't cracked, and a dent puller isn't dented", () => {
+    for (const said of [
+      "Tractor cylinder head, crack free, cleaned",
+      "Radio case chip & crack-free",
+      "Paint with a dent-resistant finish",
+      "Hood with damage protection",
+      "Small dent remover for car doors",
+      "Crack the Sky - World in Motion LP",
+      "Long reach bent nose pliers",
+      "Bent needle nose pliers",
+    ])
+      expect([said, signals(said), signals("Fenix 7", said)]).toEqual([said, [], []]);
+    expect(signals("Clutch cover SMALL CRACK Free Shipping")).toEqual(["damaged"]);
+    expect(signals("Headlight lens crack")).toEqual(["damaged"]);
+  });
+
+  test("damage said with a noun counts like damage said with an adjective", () => {
+    for (const said of [
+      "Stereo receiver, dent on top",
+      "Fuel tank, has dent",
+      "Lunch pail with small dents",
+      "Office chair, scratch & dent",
+      "Server, minor damage",
+      "Doorbell with some cosmetic damage",
+    ])
+      expect([said, signals(said), signals("Fenix 7", said)]).toEqual([
+        said,
+        ["damaged"],
+        ["damaged"],
+      ]);
+    expect(signals("Tile saw", "New in box with slightly cosmetic damage", "new")).toEqual([
+      "damaged",
+    ]);
+    for (const said of ["Fuel tank, no dents", "No major dents or damage", "No cosmetic damage"])
+      expect([said, signals(said)]).toEqual([said, []]);
+    // The box's, not the item's.
+    for (const said of ["Doll, small dent in box", "Figure, slight damage to the box"])
+      expect([said, signals(said)]).toEqual([said, []]);
+  });
+
+  test("a part that's non-functional is a fault, but on a new item it's a replica", () => {
+    expect(signals("Watch", "Heart rate sensor non-functional. All else works.")).toEqual([
+      "for_parts",
+    ]);
+    expect(signals("Tape deck does not function")).toEqual(["for_parts"]);
+    expect(signals("Camera, autofocus inoperable")).toEqual(["for_parts"]);
+    expect(signals("Non-functional display prop", null, "new")).toEqual([]);
+  });
+
+  test("on a new item, a crack or a bend is damage only when said of it", () => {
+    expect(signals("Concrete crack filler", null, "new")).toEqual([]);
+    expect(signals("Hog ring pliers, bent tip", null, "new")).toEqual([]);
+    expect(signals("Lamp, small crack in the base", null, "new")).toEqual(["damaged"]);
+    expect(signals("Shelf, slightly bent", null, "new")).toEqual(["damaged"]);
+    expect(signals("Hood, bent corner")).toEqual(["damaged"]);
+  });
+
   test("a new item sold as is isn't for parts", () => {
     expect(signals("Camera body, sold as is", null, "new")).toEqual([]);
     expect(signals("Camera body", "New in box. Sold as is.", "new")).toEqual([]);
     expect(signals("Camera body", "New, but it doesn't work.", "new")).toEqual(["for_parts"]);
     expect(signals("Camera body", "Sold as is.", "used")).toEqual(["for_parts"]);
+  });
+
+  test("a damaged box isn't a damaged item", () => {
+    for (const said of [
+      "Tile saw complete kit - Damaged Box",
+      "Building set, new, box damaged",
+      "Building set new sealed (dented outer box)",
+      "Doll, new. The box is severely damaged.",
+      "Speaker, open box; packaging has some water damage",
+      "Mixer, box may be slightly dented",
+      "Fashion doll 1994 box has some damage",
+      "Racing car set limited edition box has dent",
+      "Action figure package slight damage",
+      "BOX DAMAGED Vinyl figure 1204",
+      "Tower bridge set, sealed - box corner dented",
+      "Donkey figure 6 inch box damaged on one side",
+    ])
+      expect([said, signals(said), signals("Fenix 7", said)]).toEqual([said, [], []]);
+    for (const said of [
+      "Steel tool box dented",
+      "Drill with damaged gear box",
+      "Queen damaged box spring",
+      "Phone, original box, cracked screen",
+      "Phone with original box cracked screen",
+      "Phone with box and cracked screen",
+      "Damaged box and cracked lens",
+      "Lunch box, cracked",
+      "Vintage lunch box has dent",
+      "Wooden box damaged",
+      "Phone with original box damaged screen",
+      "Figure new in box has some damage",
+      "Router open box minor damage",
+      "Phone 64GB unlocked cracked original box",
+    ])
+      expect([said, signals(said)]).toEqual([said, expect.arrayContaining(["damaged"])]);
   });
 
   test("a store's policies in a description aren't about the item", () => {
@@ -72,6 +167,16 @@ describe("condition signals", () => {
       "Ideal for replacing old, damaged, or worn wheels.",
       "Fits your cracked screen.",
       "It is mostly used for repair work.",
+      "Warranty covering: Damaged in Shipping (i.e. exterior packaging is damaged) Defective or broken (i.e. it doesn't function properly)",
+      "For Parts & Repair Items: we also offer a selection of electronics sold for parts or repair.",
+      "Items listed as For Parts / Not Working are clearly labeled and sold as-is for repair or component use.",
+      "These items are clearly marked and sold as-is for repair or parts use only.",
+      "Please do NOT discard the damaged item or the original box.",
+      "For defective or damaged item, please contact us.",
+      "See Status to determine whether new, used, or for parts/not working.",
+      "Protects your instrument from being damaged.",
+      "Pre-owned parts may have broken tabs.",
+      "There may be scuffs or other cosmetic damage to the units.",
     ])
       expect([policy, signals("Fenix 7", policy)]).toEqual([policy, []]);
   });
