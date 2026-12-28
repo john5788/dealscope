@@ -226,6 +226,16 @@ describe("isModelTokenMismatch", () => {
   test("a digit with no name before it isn't checked", () => {
     expect(isModelTokenMismatch("8 garmin", "Garmin Fenix 7")).toBe(false);
   });
+  test("a size or a count after the brand isn't another model in a search by part number", () => {
+    const q = "milwaukee 48-11-1850 battery";
+    for (const title of [
+      "Milwaukee 18v Battery 5ah",
+      "Milwaukee 2 Pack 5ah battery",
+      "Milwaukee Battery 5ah",
+    ])
+      expect(modelCheck(q, title)).toMatchObject({ mismatch: null, unstated: { model: true } });
+    expect(modelMismatch("osmo pocket 4p", "DJI Osmo Pocket 4 camera")).toEqual({ kind: "number" });
+  });
   test("tokens split by punctuation still match", () => {
     expect(isModelTokenMismatch("wh-1000xm5", "Sony WH 1000XM5")).toBe(false);
   });
@@ -281,6 +291,32 @@ describe("forTheSearched", () => {
     expect(forTheSearched("milwaukee m12 3.0", "Battery adapter for Milwaukee M12")).toBe(
       "milwaukee",
     );
+  });
+});
+
+describe('forTheSearched after a bare "fit" or "compatible"', () => {
+  test("a word of the item's own name isn't what it's for", () => {
+    for (const title of [
+      "Nike Therma Fit Jacket",
+      "Nike Storm Fit Running Jacket - Mens Small",
+      "Nike Therma Fit Hooded Full Zip Jacket",
+    ])
+      expect(forTheSearched("nike jacket men", title)).toBeNull();
+    expect(
+      forTheSearched("dyson v11 filter", "Dyson V11 V15 Compatible Washable Filter 3 Pack"),
+    ).toBeNull();
+  });
+  test("a model number is, and so is any searched word when none comes before", () => {
+    expect(forTheSearched("garmin fenix 8", "Garmin band fit Fenix 8")).toBe("8");
+    expect(forTheSearched("dyson v11", "Dyson filter compatible V11")).toBe("v11");
+    expect(forTheSearched("dyson v11", "Filter fit Dyson V11")).toBe("dyson");
+    expect(forTheSearched("garmin fenix", "Garmin band compatible with Fenix")).toBe("fenix");
+  });
+  test('"fit" says what a part is for even when it was searched, with nothing searched before', () => {
+    const q = "2015 honda fit";
+    expect(forTheSearched(q, "Pair Fit 2015 2016 2017 Honda Fit Jazz Fog Lights")).toBe("honda");
+    for (const title of ["2015 Honda Fit EX 4D", "Honda Fit 2015 LX", "2015 Fit EX Honda"])
+      expect(forTheSearched(q, title)).toBeNull();
   });
 });
 

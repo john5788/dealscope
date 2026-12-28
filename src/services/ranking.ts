@@ -20,9 +20,8 @@ import {
   type Comparables,
   comparables,
   conditionGroup,
-  listingUnits,
   perProductCost,
-  productUnits,
+  unitsApart,
 } from "./comps.ts";
 import { viewsFor } from "./listing-facts.ts";
 
@@ -137,7 +136,7 @@ export function scoreListings(
     if (!v || !l) continue;
     // An accessory's product is the one it's for, whose price says nothing about its own.
     const wanted = searchedFor(id);
-    const itsOwn = !v.flags.includes("accessory");
+    const itsOwn = !v.flags.includes("accessory") && !accessory(id);
     const model =
       v.modelId === null || !itsOwn ? null : catalog.models.find((m) => m.id === v.modelId);
     const candidates = itsOwn ? v.candidates : [];
@@ -189,9 +188,12 @@ export function scoreListings(
           )
         : null;
     // A 2-pack of a single is priced per unit against the single's comparables.
-    const units = model
-      ? { listing: listingUnits(l.title, model), product: productUnits(model) }
-      : null;
+    const units = model ? unitsApart(l.title, model) : null;
+    // What people report about a price ("under $300 is a scam") is about one product.
+    const priceOfOne =
+      price !== null && model
+        ? perProductCost({ title: l.title, price, shipping: null }, model)
+        : price;
     out.set(
       id,
       rank(
@@ -203,7 +205,7 @@ export function scoreListings(
           condition: l.condition,
           firstPrice: prices.get(id)?.first ?? null,
           identity,
-          ...(units && units.listing !== units.product ? { units } : {}),
+          ...(units ? { units } : {}),
           ...(ctx.relevanceQueries ? { relevanceQueries: ctx.relevanceQueries } : {}),
           comparable,
           peerPrices: peerPrices.filter((p) => p !== price),
@@ -245,9 +247,9 @@ export function scoreListings(
           wrongHereBy: ctx.wrongHere?.get(id),
           auction: auction.has(id) ? { hoursLeft: auction.get(id) ?? null } : null,
           rules,
-          scam: scamWarnings({ title: l.title, price, source: l.source }, notes),
+          scam: scamWarnings({ title: l.title, price: priceOfOne, source: l.source }, notes),
           retail: comps?.bounds.retail ?? null,
-          pricedToGo: pricedToGo(price, obs, ctx.now),
+          pricedToGo: pricedToGo(priceOfOne, obs, ctx.now),
         },
         ctx.weights ?? RANKING_WEIGHTS,
       ),

@@ -933,3 +933,126 @@ describe("accessories, by how they're phrased", () => {
     expect(run("Garmin Fenix 8 silicone band").flags).not.toContain("accessory");
   });
 });
+
+describe("the only product known in its line", () => {
+  const made = (brand: string, items: [line: string, name: string, code: string][]) => {
+    const models: CatalogModel[] = items.map(([line, displayName, code], i) => ({
+      id: i + 1,
+      key: `code:${code}`,
+      brand,
+      line: { key: `${brand}|${line.toLowerCase()}`, name: `${brand} ${line}` },
+      displayName,
+      status: "provisional",
+      aliases: [],
+    }));
+    const at = indexCatalog({
+      version: 1,
+      models,
+      codes: new Map(items.map(([, , code], i) => [code, i + 1])),
+    });
+    return (title: string) =>
+      classify({ title, description: null, mpn: null, condition: "used" }, at);
+  };
+  const cells: [string, string, string][] = [
+    ["Z12", "Acme Z12 XC4.0 Lithium-Ion Battery Pack", "40112440"],
+    ["Z12", "Acme Z12 CP2.0 Lithium-Ion Battery Pack", "40112420"],
+  ];
+
+  test("a kit is one only when the title says so and gives its capacity", () => {
+    const sort = made("acme", [
+      ...cells,
+      ["Z18", "Acme 40-59-1852B Z18 18 V Li-Ion XC5.0 Starter Kit Black", "40591852B"],
+    ]);
+    for (const title of [
+      "Acme Z18 FUEL 18V Lithium-Ion Brushless Cordless 6-1/2 in. Circular Saw (Tool-Only)",
+      "Acme Z18 18-Volt 2 Gal. Lithium-Ion Cordless Wet/Dry Vacuum (Vacuum-Only)",
+      "Acme Z18 FUEL 18V Brushless Hammer Drill and Impact Driver Combo Kit (2-Tool)",
+      "Acme Z18 XC 5.0 Battery",
+      "Z18 18-Volt 5.0 Ah Lithium-Ion XC Extended Capacity Battery Pack",
+    ]) {
+      const c = sort(title);
+      expect({ title, id: c.modelId, candidates: c.candidates }).toEqual({
+        title,
+        id: null,
+        candidates: [],
+      });
+      expect(c.line).toBe("acme|z18");
+    }
+    for (const title of [
+      "Acme Z18 REDLITHIUM XC5.0 Starter Kit",
+      "Acme Z18 XC5.0 2 Batteries & Charger Kit",
+      "Acme Z18 X2 2 Pack Battery Charger 40-59-1852B",
+    ])
+      expect({ title, id: sort(title).modelId }).toEqual({ title, id: 3 });
+  });
+
+  test("nor are items on their own one of several kits", () => {
+    const sort = made("acme", [
+      ["Z18", "Acme Z18 XC5.0 Starter Kit 18V Lithium-Ion", "40591852B"],
+      ["Z18", "Acme Z18 XC6.0 Starter Kit 18V Lithium-Ion", "40591862B"],
+    ]);
+    const saw = sort("Acme Z18 FUEL 18V Lithium-Ion Circular Saw (Tool-Only)");
+    expect([saw.modelId, saw.candidates]).toEqual([null, []]);
+    expect(sort("Acme Z18 XC6.0 battery").modelId).toBeNull();
+    expect(sort("Acme Z18 XC6.0 Starter Kit").modelId).toBe(2);
+  });
+
+  test("a capacity the brand's other lines come in several of must be in the title", () => {
+    const sort = made("acme", [
+      ...cells,
+      ["Z18", "Acme Z18 18V XC5.0 Lithium-Ion Battery Pack", "40111850"],
+    ]);
+    expect(sort("Acme Z18 FUEL 18V Lithium-Ion Circular Saw").modelId).toBeNull();
+    expect(sort("Acme Z18 18V Lithium-Ion Battery Pack").modelId).toBeNull();
+    expect(sort("Acme Z18 XC5.0 battery").modelId).toBe(3);
+  });
+
+  test("a figure sellers leave out isn't asked for", () => {
+    const sort = made("canon", [
+      ["EOS R6", "Canon EOS R6 Mark II 24.2MP Mirrorless Camera Body", "5666C002"],
+      ["EOS R6", "Canon EOS R6 Mark II 24.2MP Mirrorless Camera with 24-105mm Lens", "5666C011"],
+      ["EOS R10", "Canon EOS R10 24.2MP 4K Mirrorless Camera Body", "5331C002"],
+    ]);
+    for (const title of [
+      "Canon EOS R10 Mirrorless Camera - Black",
+      "Canon EOS R10 Mirrorless Digital Camera with RF-S 18-150mm IS STM Lens",
+    ])
+      expect({ title, id: sort(title).modelId }).toEqual({ title, id: 3 });
+  });
+});
+
+describe("what a title is for, when it isn't an accessory", () => {
+  const flagged = (title: string) => run(title).flags.includes("accessory");
+  const bare = indexCatalog({ version: 1, models: [], codes: new Map() });
+  const unknown = (title: string) =>
+    classify({ title, description: null, mpn: null, condition: null }, bare).flags.includes(
+      "accessory",
+    );
+
+  test('a brand named only after "for" is another maker\'s, whatever part number it gives', () => {
+    const c = run("M18 9.0Ah Battery 2 Pack for Milwaukee 18V Cordless Tools 48-11-1865");
+    expect(c.modelId).toBe(idOf(HO));
+    expect(c.flags).toContain("accessory");
+    expect(flagged("M18 battery compatible with Milwaukee tools 48-11-1865")).toBe(true);
+    expect(flagged("Milwaukee M18 6.0 Battery for Milwaukee tools 48-11-1865")).toBe(false);
+    expect(flagged("M18 Milwaukee battery for sale 48-11-1865")).toBe(false);
+  });
+
+  test("an age, a count, fans and an anniversary aren't models", () => {
+    for (const title of [
+      "LEGO Ideas Family Tree 21346 for 18+ aged",
+      "Puzzle Game for 3 Year Old Boys",
+      "LEGO Icons Model Car Set for F1 Fans 10353",
+      "LEGO Villain Icons for Disney 100th 43227 Set",
+      "Reusable Filter for Coffee 3 Pack",
+    ])
+      expect({ title, accessory: unknown(title) }).toEqual({ title, accessory: false });
+    for (const title of [
+      "Clear Case for iPhone 15 Pack of 2",
+      "Screen Protector for iPhone 15 3 Pack",
+      "Case for Apple 10th Gen Tablet",
+      "Light Kit for F1 Car 10353",
+    ])
+      expect({ title, accessory: unknown(title) }).toEqual({ title, accessory: true });
+  });
+});

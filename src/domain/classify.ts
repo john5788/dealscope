@@ -30,7 +30,7 @@ import { FOR_REACH, forWordAt, namedAfterFor, unitCount } from "./text.ts";
  * differently or read its condition differently: at startup, listings classified under older rules
  * are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 20;
+export const CLASSIFY_RULES = 21;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -104,12 +104,14 @@ interface IndexedProduct {
   usual: ReadonlySet<string>;
   /**
    * The sizes and capacities its line comes in several of ("3.0" beside a sibling's "5.0"), in
-   * its own generation: a title that gives none of them can't say it's this one.
+   * its own generation: a title that gives none of them can't say it's this one. For the only
+   * product of its line, see loneMeasures.
    */
   varies: ReadonlySet<number>;
   /**
    * For a kit whose line has the items on their own too: what a title says it's the kit by,
-   * besides "kit" (see kitSigns). Null for anything else.
+   * besides "kit" (see kitSigns). When its line has no item on its own, only "kit" says it: what
+   * its name has besides may be the items'. Null for anything else.
    */
   kit: { words: ReadonlySet<string>; units: ReadonlySet<string> } | null;
   /** How many it is: 2 when its name says "2-Pack", else 1. */
@@ -381,7 +383,8 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     const peersOf = (p: IndexedProduct) =>
       singles.length > 1 && singles.includes(p) ? singles : siblings;
     for (const p of siblings)
-      if (singles.length && !singles.includes(p)) p.kit = kitSigns(p, singles);
+      if (!singles.includes(p))
+        p.kit = singles.length ? kitSigns(p, singles) : { words: new Set(), units: new Set() };
     for (const p of siblings) p.words = p.words.filter((w) => (df.get(w) ?? 0) < siblings.length);
     const vocabulary = new Set(siblings.flatMap((p) => p.words));
     const editions = new Set<string>();
@@ -425,6 +428,12 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
       );
     }
   }
+  for (const siblings of byLine.values()) {
+    const [only] = siblings;
+    if (!only || siblings.length > 1) continue;
+    if (saysKit(only.words)) only.kit = { words: new Set(), units: new Set() };
+    only.varies = loneMeasures(only, products);
+  }
   const lines = [...lineTokens.entries()]
     .map(([key, tokens]) => ({ key, tokens }))
     .sort((a, b) => b.tokens.join("").length - a.tokens.join("").length);
@@ -450,6 +459,28 @@ function variesOf(p: IndexedProduct, siblings: readonly IndexedProduct[]): Set<n
   return new Set(
     measuresOf(p)
       .filter((m) => others.some((n) => n.unit === m.unit && n.number !== m.number))
+      .map((m) => m.number),
+  );
+}
+
+/**
+ * The sizes and capacities a title must give one of to be the only product known in its line.
+ * Nothing tells its words from those of everything in the line ("18V Lithium-Ion" is any M18
+ * tool's), so they're the kinds that vary in the brand's other lines (the M12s come in 2.0 to 6.0,
+ * so an M18 may), and for a kit all it states but the line's own number (the "18V" of an M18). Not
+ * otherwise: "Canon EOS R10 Mirrorless Camera" is one, whether or not it says "24.2MP".
+ */
+function loneMeasures(p: IndexedProduct, products: readonly IndexedProduct[]): Set<number> {
+  const line = new Set(p.lineTokens.map((t) => Number(/\d+(?:\.\d+)?/.exec(t)?.[0])));
+  const vary = new Set(
+    products
+      .filter((x) => x.model.brand === p.model.brand)
+      .flatMap((x) => measuresOf(x).filter((m) => x.varies.has(m.number)))
+      .map((m) => m.unit),
+  );
+  return new Set(
+    measuresOf(p)
+      .filter((m) => !line.has(m.number) && (p.kit !== null || vary.has(m.unit)))
       .map((m) => m.number),
   );
 }
@@ -1021,14 +1052,16 @@ export function classify(
             against: 0,
             at: span.start,
             unsaid: notTheSet(listing.title, tokens, p) || withAnotherItem(listing.title, p),
-            loose: false,
+            loose: notTheSet(listing.title, tokens, p),
           });
       }
     }
     const best = scored[0];
     if (best) {
       const close = scored.filter((x) => best.score - x.score < CLOSE).slice(0, MAX_CANDIDATES);
-      if (close.length === 1 && (best.unsaid || !givesVarying(numbers, best.p))) {
+      if (close.every((x) => x.loose)) {
+        // Kits and packs alone, and the title says neither: the item on its own, not learned yet.
+      } else if (close.length === 1 && (best.unsaid || !givesVarying(numbers, best.p))) {
         // "Fenix 8 51mm" when only a Pro comes in 51mm so far: maybe it, maybe one not learned yet.
         // "M12 Lithium-Ion Battery" when they come in 2.0 to 6.0: any of them, or a tool.
       } else if (close.length === 1) {
@@ -1070,6 +1103,9 @@ export function classify(
   if (model && !product) product = productStart(tokens, model);
 
   if (isAccessory(tokens, product ?? forProduct(tokens, index))) flags.add("accessory");
+  // Its brand is named only as what it's for: "M12 3.0Ah Battery for Milwaukee 48-11-2411" is
+  // another maker's, whatever part numbers it stands in for.
+  if (line && forTheBrand(tokens, line.split("|")[0] ?? "")) flags.add("accessory");
   // Only the line is known, and the title says what it's for: "2X M12 USB Power Source for
   // Milwaukee 12V Battery" is an accessory, as catalog learning reads it. A product of the line
   // ("M12 3.0Ah Battery Pack for M12 tools") has its words before "for", so it never gets here.
@@ -1144,6 +1180,13 @@ function isAccessory(tokens: readonly string[], product: { start: number } | nul
   if (forWordAt(tokens, 0)) return true;
   if (!product) return false;
   for (let i = 1; i < product.start; i++) if (forWordAt(tokens, i)) return true;
+  return false;
+}
+
+/** The title names the brand first right after a "for". */
+function forTheBrand(tokens: readonly string[], brand: string): boolean {
+  const at = findPhrase(tokens, brand.split(" ").filter(Boolean))?.start ?? -1;
+  for (let i = Math.max(1, at - FOR_REACH); i < at; i++) if (forWordAt(tokens, i)) return true;
   return false;
 }
 

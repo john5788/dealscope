@@ -107,6 +107,29 @@ const askingDeps = () => {
   return { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) };
 };
 
+describe("an accessory only for what was searched", () => {
+  test("isn't priced as the product its title names, in that search", async () => {
+    addMarketObservations(
+      db,
+      me,
+      [500, 510, 520, 530, 540].map((price) => ({ kind: "sold" as const, modelId: f51, price })),
+      T0,
+    );
+    const [dock, watch] = (await observe(me, [
+      fenix(40, "Garmin Fenix 8 51mm AMOLED Dock for battery"),
+      fenix(480),
+    ])) as [number, number];
+    const scores = scoreListings(db, me, [dock, watch], {
+      query: "garmin fenix 8 battery",
+      now: NOW,
+    });
+    expect(scores.get(dock)?.reasons.join("; ")).toContain("an accessory");
+    expect(scores.get(dock)?.reasons.join("; ")).not.toContain("$520");
+    expect(scores.get(dock)?.warnings).toEqual([]);
+    expect(scores.get(watch)?.reasons.join("; ")).toContain("$520");
+  });
+});
+
 describe("a search for an accessory", () => {
   test("isn't penalised for it, nor priced as the product it's for", async () => {
     const watches = Array.from({ length: 10 }, (_, i) => fenix(600 + i * 10));
@@ -535,6 +558,64 @@ describe("a listing's pricing", () => {
     expect(listingPricing(db, me, id as number, NOW)?.offer?.reason).toContain(
       "these usually go about 12% under asking",
     );
+  });
+
+  test("a multi-pack's offer is for all of it, and shipping comes off what it's worth", async () => {
+    sold([500, 510, 520, 530, 540]);
+    const [pair, shipped] = await observe(me, [
+      fenix(1100, "2 Pack Garmin Fenix 8 51mm AMOLED"),
+      { ...fenix(560), shipping: 40 },
+    ]);
+    expect(listingPricing(db, me, pair as number, NOW)?.offer).toEqual({
+      offer: 990,
+      reason:
+        "listed at $1100 for 2; with no offer data yet, assuming a typical 10% under asking, and sell around $520 each: offer about $990",
+    });
+    expect(listingPricing(db, me, shipped as number, NOW)?.offer).toMatchObject({
+      offer: 480,
+      reason: expect.stringContaining("listed at $560 plus $40 shipping;"),
+    });
+  });
+
+  test("a reported fast-selling or scam price is about one, so a multi-pack is held to it per one", async () => {
+    sold([500, 510, 520, 530, 540]);
+    addMarketObservations(
+      db,
+      me,
+      [{ kind: "velocity", modelId: f51, priceHigh: 500, evidence: "under $500 they go in a day" }],
+      T0,
+    );
+    addModelNote(
+      db,
+      me,
+      {
+        modelId: f51,
+        kind: "scam_pattern",
+        body: "51mms under $300",
+        structured: { price_below: 300 },
+      },
+      T0,
+    );
+    const [fast, cheap, dear] = (await observe(me, [
+      fenix(980, "2 Pack Garmin Fenix 8 51mm AMOLED"),
+      fenix(560, "2 Pack Garmin Fenix 8 51mm AMOLED"),
+      fenix(1100, "2 Pack Garmin Fenix 8 51mm AMOLED"),
+    ])) as [number, number, number];
+    const scam = "matches a reported scam pattern: 51mms under $300";
+    const at = (id: number) => listingPricing(db, me, id, NOW);
+    expect(at(fast)).toMatchObject({
+      pricedToGo: expect.stringContaining("priced to go"),
+      scam: [],
+    });
+    expect(at(cheap)?.scam).toEqual([scam]);
+    expect(at(dear)).toMatchObject({ pricedToGo: null, scam: [] });
+    const scores = scoreListings(db, me, [fast, cheap, dear], {
+      query: "garmin fenix 8",
+      now: NOW,
+    });
+    expect(scores.get(fast)?.reasons.join()).toContain("priced to go");
+    expect(scores.get(cheap)?.warnings.join()).toContain(scam);
+    expect(scores.get(dear)?.reasons.join()).not.toContain("priced to go");
   });
 
   test("a possible scam is flagged on eight asking prices as on ten", async () => {

@@ -434,25 +434,39 @@ function roundOffer(n: number, asking: number): number {
 }
 const pct = (g: number) => `${Math.round(g * 100)}%`;
 
-/** An opening offer (design §8.3): the usual discount off asking, no higher than the comparable. */
+/**
+ * An opening offer (design §8.3): the usual discount off asking, no higher than the comparable. The
+ * comparable is one product's price with shipping, so it's taken as many times as the listing has
+ * the product (`units`, when that's not once), less the shipping, which is paid on top of an offer.
+ * None when the shipping alone costs that much.
+ */
 export function suggestOffer(input: {
   listPrice: number;
   comparable: number | null;
   gap: OfferGap;
-}): { offer: number; reason: string } {
+  shipping?: number | null;
+  units?: { listing: number; product: number } | null;
+}): { offer: number; reason: string } | null {
+  const shipping = input.shipping ?? 0;
+  const { units } = input;
+  const worth =
+    input.comparable === null
+      ? Number.POSITIVE_INFINITY
+      : input.comparable * (units ? units.listing / units.product : 1) - shipping;
+  if (worth <= 0) return null;
   const offAsking = input.listPrice * (1 - input.gap.gap);
-  const offer = roundOffer(
-    Math.min(offAsking, input.comparable ?? Number.POSITIVE_INFINITY),
-    input.listPrice,
-  );
+  const offer = roundOffer(Math.min(offAsking, worth), input.listPrice);
   const how = input.gap.typical
     ? `these usually go about ${pct(input.gap.gap)} under asking`
     : `with no offer data yet, assuming a typical ${pct(input.gap.gap)} under asking`;
+  const each = !units ? "" : units.product === 1 ? " each" : ` for ${units.product}`;
   const sold =
-    input.comparable === null ? "" : `, and sell around $${Math.round(input.comparable)}`;
+    input.comparable === null ? "" : `, and sell around $${Math.round(input.comparable)}${each}`;
+  const count = units ? ` for ${units.listing}` : "";
+  const ship = shipping > 0 ? ` plus $${Math.round(shipping)} shipping` : "";
   return {
     offer,
-    reason: `listed at $${Math.round(input.listPrice)}; ${how}${sold}: offer about $${Number.isInteger(offer) ? offer : offer.toFixed(2)}`,
+    reason: `listed at $${Math.round(input.listPrice)}${count}${ship}; ${how}${sold}: offer about $${Number.isInteger(offer) ? offer : offer.toFixed(2)}`,
   };
 }
 

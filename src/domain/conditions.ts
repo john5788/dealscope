@@ -27,7 +27,7 @@ const AS_IS = /\bas[- ]is\b(?! (typical|common|usual|normal|customary|often|expe
 const SOME =
   "(?:an?|one|two|few|some|several|multiple|small|tiny|little|minor|slight(?:ly)?|light|large|big|major|heavy|severe|significant|extensive|visible|cosmetic|physical|many|couple|has|have|with|w/)";
 /** After a noun, not the harm itself: "crack-free", "dent puller". But "small crack, free shipping". */
-const NOT_HARM = String.raw`(?![- ](?:free(?! ship)|proof|resist\w*|protect\w*|repair|remov\w*|pull\w*|fill\w*|seal\w*)\b)`;
+const NOT_HARM = String.raw`(?![- ](?:free(?! ship)|proof|resist\w*|protect\w*|repair|remov\w*|pull\w*|fill\w*|seal\w*|fix(?:e[rs]|ing)?)\b)`;
 /** Damage, as an adjective or as a noun said of the item. */
 const DAMAGED = new RegExp(
   [
@@ -67,8 +67,15 @@ const BENT_HOW = /^ (?:slightly|a (?:bit|little))\b/;
  * parts that are as often a name, a finish, a body part or the packaging (glass, frame, blade, leg,
  * heel, case, seal, corner).
  */
-const ITS_PART =
-  /^ (?:(?:front|rear|back|side|left|right|top|bottom|upper|lower|inner|outer|main|plastic|metal|door) )?(?:zip(?:per)?s?|clasps?|buckles?|straps?|buttons?|snaps?|hooks?|handles?|knobs?|levers?|latch(?:es)?|hinges?|lids?|tabs?|clips?|pins?|prongs?|lens(?:es)?|screens?|displays?|lcd|housings?|tips?|stems?|bases?|soles?|seams?|stitching|springs?|switch(?:es)?|plugs?|ports?|connectors?|cords?|cables?|wires?|brackets?|mounts?|drawers?|shel(?:f|ves)|bulbs?|motors?|speakers?|parts?)(?=\s*(?:$|[^\w\s]|(?:but|and|only|see|read|please|new|nwt|nib|size|sz|as is|w|with|does|still)\b))/;
+const PART = `(?:(?:front|rear|back|side|left|right|top|bottom|upper|lower|inner|outer|main|plastic|metal|door) )?(?:zip(?:per)?s?|clasps?|buckles?|straps?|buttons?|snaps?|hooks?|handles?|knobs?|levers?|latch(?:es)?|hinges?|lids?|tabs?|clips?|pins?|prongs?|lens(?:es)?|screens?|displays?|lcd|housings?|tips?|stems?|bases?|soles?|seams?|stitching|springs?|switch(?:es)?|plugs?|ports?|connectors?|cords?|cables?|wires?|brackets?|mounts?|drawers?|shel(?:f|ves)|bulbs?|motors?|speakers?|sides?|edges?|parts?)`;
+const PART_ENDS = String.raw`(?=\s*(?:$|[^\w\s]|(?:but|and|only|see|read|please|new|nwt|nib|size|sz|as is|w|with|does|still|msrp|retail|rrp)\b))`;
+const ITS_PART = new RegExp(`^ ${PART}${PART_ENDS}`);
+/** "Zipper handle broken size 36". */
+const PART_IS = new RegExp(String.raw`(?<![\w-])${PART} $`);
+const THEN_ENDS = new RegExp(`^${PART_ENDS}`);
+/** Shouted in a title that isn't all capitals, it's a warning: "Purse 13x8 BROKEN ZIPPER Embroidered". */
+const SHOUTED = /\b(?:BROKEN|CRACKED|SHATTERED)(?= ([A-Z]+(?: [A-Z]+)?)\b)/g;
+const A_PART = new RegExp(String.raw`^ ${PART}\b`);
 /** "The Shattered Screen", "Through a Cracked Lens" are names; "with a broken zipper" isn't. */
 const A_TITLE = /(?<!(?:\b(?:with|has|have|got)|(?<!\w)w\/?) )\b(?:the|an?|and) $/;
 /** The title is about fixing one, unless the seller says it needs it: "broken latch repair kit". */
@@ -80,6 +87,7 @@ function saidOfIt(before: string, word: string, after: string, isNew: boolean): 
   if (said.test(before)) return true;
   if (/^(?:broken|cracked|shattered)$/.test(word)) {
     if (ENDS.test(after) || SET_APART_NAME.test(before)) return true;
+    if (PART_IS.test(before) && THEN_ENDS.test(after)) return true;
     return (
       ITS_PART.test(after) && !A_TITLE.test(before) && !ABOUT_FIXING.test(`${before}|${after}`)
     );
@@ -123,6 +131,12 @@ function madeForIt(before: string, after: string, isNew: boolean): boolean {
     (isNew && (FOR_HARMED_IF_NEW.test(before) || HARMED_REPAIR.test(after)))
   );
 }
+
+/** What a new item that mends things is sold as: "Lens Repair Tape - for Car, Van, Cracked". */
+const REPAIR_SUPPLY =
+  /\brepair (?:tape|kit|patch(?:es)?|film|glue|gel|resin|putty|paste|tool|cream|balm|mask|sheet)s?\b/;
+/** In a title, what might be: "Do Not Accept If Seal Is Broken" tape. */
+const IF_IT = /\bif (?:\w+ ){0,4}$/;
 
 /** Doesn't work. On a new item it means a replica or a display piece, as beside `A_REPLICA`. */
 const NON_FUNCTIONAL =
@@ -174,9 +188,12 @@ const IN_POLICIES: ReadonlySet<ConditionSignal> = new Set([
 
 const NOT = String.raw`\b(?:not|never|isn'?t|wasn'?t)[\s-]+`;
 const NO = String.raw`(?:${NOT}|\b(?:no|without|zero)[\s-]+)`;
-/** Right before a noun: "no cracks", "no major cracks", "no signs of cosmetic damage". */
+/**
+ * Right before a noun: "no cracks", "no major cracks", "no signs of cosmetic damage". "No SIM" is
+ * said whole: "works no SIM cracks on edges" has cracks.
+ */
 const NO_NOUN = new RegExp(
-  String.raw`${NO}(?:(?:\w+\s+)?(?:signs?|evidence|traces?) of\s+)?(?:\w+\s+)?$`,
+  String.raw`${NO}(?:(?:\w+\s+)?(?:signs?|evidence|traces?) of\s+)?(?:(?!(?:sim|os|ssd|hdd|ram|wifi|returns?)\b)\w+\s+)?$`,
 );
 /**
  * Right before "damaged" or "broken": "not badly damaged", "no tabs broken". But "no handle,
@@ -336,6 +353,8 @@ function phraseSignals(
       if (pattern === NON_FUNCTIONAL && A_REPLICA.test(before + after)) continue;
       if (negated(before, word, after, signal)) continue;
       if (ADJECTIVE.test(word) && madeForIt(before, after, from.isNew)) continue;
+      if (!from.description && IF_IT.test(before)) continue;
+      if (!from.description && mendsOnly(text, word, from.isNew)) continue;
       if (mayBeAName.test(word) && !saidOfIt(before, word, after, from.isNew)) continue;
       if (
         (signal === "damaged" ? BOXES_GET.test(word) : word === "broken") &&
@@ -348,6 +367,18 @@ function phraseSignals(
     }
   }
   return found;
+}
+
+/** The harm a new repair supply's title names is what it mends. */
+const mendsOnly = (title: string, word: string, isNew: boolean) =>
+  isNew && OFTEN_A_NAME_IF_NEW.test(word) && REPAIR_SUPPLY.test(title);
+
+/** A title with its shouted faults set apart as sellers do with "*": case is lost after this. */
+function shoutedApart(title: string): string {
+  if (title === title.toUpperCase() || ABOUT_FIXING.test(title.toLowerCase())) return title;
+  return title.replace(SHOUTED, (word, next: string) =>
+    A_PART.test(` ${next.toLowerCase()}`) ? `* ${word}` : word,
+  );
 }
 
 function count(numberText: string, k: string | undefined): number {
@@ -380,7 +411,8 @@ function fromText(
   confidence: number,
   from: { description: boolean; isNew: boolean; refurbished: boolean },
 ): ExtractedSignal[] {
-  const t = text.toLowerCase().replaceAll("’", "'");
+  const read = from.isNew && !from.description ? shoutedApart(text) : text;
+  const t = read.toLowerCase().replaceAll("’", "'");
   // A refurbished item was checked, and its description says how the seller grades and sells: what
   // reads as damage there is hardly ever this item's.
   const unread = from.description && from.refurbished;

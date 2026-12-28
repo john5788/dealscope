@@ -258,3 +258,24 @@ test("asking prices search the part number too, count a listing once, and leave 
   ).toEqual([expect.stringContaining("lumo"), expect.stringMatching(/^2210.14$/)]);
   expect(cached?.summary).toMatchObject({ count: 5, low: 100, high: 140 });
 });
+
+test("a count beside a capacity is of what's in a kit, not of kits", () => {
+  const { db } = testDb();
+  const add = (name: string, partNumber: string) =>
+    addProductByHand(db, { brand: "Acme", name, partNumber }, T0).modelId;
+  const starter = add("Z18 18V XC5.0 Starter Kit Dual", "4059-1852");
+  const mend = add("Puncture Repair Kit", "2210-14");
+  const cost = (id: number, title: string, price: number) => {
+    const model = loadCatalog(db).models.find((m) => m.id === id);
+    if (!model) throw new Error("no product");
+    return perProductCost({ title, price, shipping: null }, model);
+  };
+  for (const title of [
+    "Acme 4059-1852 Z18 XC5.0 Starter Kit 2x 5.0Ah Batteries + Charger NEW",
+    "Acme Z18 X2 2 Pack XC5.0 Ah Starter Kit 5.0 OEM Battery Charger 4059-1852",
+    "Z18 High Output 5.0 Ah Battery Pack (2-Pack) Starter Kit",
+  ])
+    expect({ title, cost: cost(starter, title, 135) }).toEqual({ title, cost: 135 });
+  expect(cost(starter, "Lot of 2 Acme Z18 XC5.0 Starter Kits", 270)).toBe(135);
+  expect(cost(mend, "Acme Puncture Repair Kit 2 Pack", 20)).toBe(10);
+});

@@ -408,6 +408,45 @@ describe("condition signals", () => {
     expect(signals("Pendant, original box broken chain")).toEqual(["for_parts"]);
   });
 
+  test("a new item's fault said in more of the ways sellers do", () => {
+    for (const title of [
+      "Los Angeles Purse Bag 13x8 BROKEN ZIPPER Embroidered Logo New Tags",
+      "Leather bag NWT READ - Broken Strap MSRP $775",
+      "Zara black shorts ripped zipper handle broken size 36/6",
+      "Lager Tap Handle Black W/Broken side",
+    ])
+      expect({ title, faults: signals(title, null, "new") }).toEqual({
+        title,
+        faults: ["for_parts"],
+      });
+    for (const title of [
+      "Nike Hoodie BROKEN PROMISES Embroidered Logo",
+      "Zipper Repair Kit BROKEN ZIPPER Fix for Jackets",
+      "BROKEN STRAP PRINT DRESS WOMENS RED BLACK",
+      "Broken Planet Zip Hoodie size L",
+    ])
+      expect({ title, faults: signals(title, null, "new") }).toEqual({ title, faults: [] });
+  });
+
+  test("what might be broken, and what a repair supply mends, isn't the item's harm", () => {
+    for (const title of [
+      "Do Not Accept If Seal Is Broken Tape 2 in",
+      "Red Lens Repair Tape 1.875x5 Tail Light Crack Fix Universal",
+      "3 Lens Repair Tape - Red, Amber, Clear for Car, Van, Trailer, Cracked",
+    ])
+      expect({ title, faults: signals(title, null, "new") }).toEqual({ title, faults: [] });
+    // A used one may be asking for the repair.
+    expect(signals("Phone screen cracked, repair kit included", null, "used")).toContain("damaged");
+  });
+
+  test('"no SIM" is said whole, so the cracks after it are there', () => {
+    expect(signals("Tablet White & Silver. Works No SIM Cracks On Edges", null, "used")).toEqual([
+      "damaged",
+    ]);
+    for (const title of ["Tablet no screen cracks", "Tablet, no SIM, no cracks", "No major cracks"])
+      expect(signals(title, null, "used")).toEqual([]);
+  });
+
   test('"parts only" about where a store ships isn\'t about the item', () => {
     expect(
       signals("Wheel", "Shipping to Alaska and PO Boxes is available for select parts only."),

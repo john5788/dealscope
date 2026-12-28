@@ -199,7 +199,12 @@ export function modelCheck(query: string, title: string): ModelCheck {
       // A model that starts with a number ("4p") is told apart by the number after its name
       // ("Pocket 4"); a code that starts with letters ("m18") by a code of its shape ("m12"), not
       // by whatever number follows the word before it ("Milwaukee 48-11-1865", "Milwaukee 8.0").
-      const next = named && /^\d/.test(tok) ? afterName(name, tok).others : [];
+      // Nor a size after the name ("Milwaukee 18V Battery"), nor by a piece of a part number.
+      const piece = new RegExp(`\\b${tok}[-/]\\d`, "i").test(query);
+      const next =
+        named && /^\d/.test(tok) && !piece
+          ? afterName(name, tok).others.filter((x) => !unitOf(x))
+          : [];
       const shape = shapeOf(tok);
       // A sibling: the same code with letters after it, and maybe its own number ("x100f" for
       // "x100", "a7r" or "a7r3" for "a7").
@@ -256,6 +261,12 @@ const A_FIT: ReadonlySet<string> = new Set(
     "quick sure true perfect good great best stretch flex skinny baggy cropped oversized universal"
   ).split(" "),
 );
+/** Whose something is, a few words after "for": "for F1 fans", "for Disney lovers". */
+const FANS = /^(?:fans?|lovers?|collectors?|enthusiasts?|beginners?)$/;
+/** After a number, an age: "for 18+ aged", "for 3 year old", "for 14+ adults". */
+const AN_AGE = /^(?:aged?|years?|yrs?|yo|months?|adults?|kids|up|older)$/;
+/** After a number, how many: "3 Pack". Not "iPhone 15 Pack of 2". */
+const A_COUNT = /^(?:packs?|pk|pcs?|pieces?|count|ct)$/;
 /** How far after "for" the product's name may start: "band for the new Fenix". */
 export const FOR_REACH = 3;
 
@@ -274,6 +285,8 @@ export function forWordAt(tokens: readonly string[], i: number): boolean {
   if (!FOR_WORDS.has(tokens[i] as string) || NOT_A_PRODUCT.has(next)) return false;
   // "3 for $10" is a price.
   if (/^\d{1,2}$/.test(tokens[i - 1] ?? "") && /^\d{1,3}$/.test(next ?? "")) return false;
+  if (/^\d{1,2}$/.test(next ?? "") && AN_AGE.test(tokens[i + 2] ?? "")) return false;
+  if (tokens.slice(i + 1, i + 1 + FOR_REACH).some((t) => FANS.test(t))) return false;
   // "Loose fit - no rips": what follows a "no" isn't what it's for.
   return tokens[i] !== "fit" || !(A_FIT.has(tokens[i - 1] as string) || next === "no");
 }
@@ -288,7 +301,10 @@ const forTokens = (title: string) => tokens(title.replace(/(?<=[a-z])-fit\b/gi, 
  * number) within a few words after it. "Fenix 8, perfect for hiking" isn't: "hiking" wasn't
  * searched. Nor is a title that names that word before "for" too ("Milwaukee M12 3.0Ah Battery
  * Pack for M12 tools"): the item is the thing itself, said again for what it fits, as the
- * classifier reads it. A "for" word that was itself searched is part of the name ("honda fit").
+ * classifier reads it. A "for" word that was itself searched is part of the name ("honda fit"),
+ * but "Lamps Fit 2015 Honda Fit", with nothing searched before it, says what they're for. After a
+ * bare "fit" or "compatible" in a title that already has a searched word, only a model number is
+ * what it's for: "Nike Therma Fit Jacket" is a jacket, "Dyson V11 Compatible Filter" a filter.
  */
 export function forTheSearched(query: string, title: string): string | null {
   const q = new Set(
@@ -296,9 +312,17 @@ export function forTheSearched(query: string, title: string): string | null {
   );
   const t = forTokens(title);
   for (let i = 1; i < t.length; i++) {
-    if (!forWordAt(t, i) || q.has(t[i] as string)) continue;
+    if (!forWordAt(t, i)) continue;
+    const word = t[i] as string;
     const before = new Set(t.slice(0, i));
-    const hit = t.slice(i + 1, forReach(t, i)).find((w) => q.has(w) && !before.has(w));
+    const named = [...before].some((w) => q.has(w));
+    if (q.has(word) && (word !== "fit" || named)) continue;
+    const bare =
+      word === "fit" || (word === "compatible" && !/^(?:with|for|to)$/.test(t[i + 1] ?? ""));
+    const hits = t
+      .slice(i + 1, forReach(t, i))
+      .filter((w) => q.has(w) && !before.has(w) && !(bare && named && !/\d/.test(w)));
+    const hit = hits.find((w) => !isYear(w)) ?? hits[0];
     if (hit) return hit;
   }
   return null;
@@ -309,7 +333,8 @@ export function forTheSearched(query: string, title: string): string | null {
  * a line) or a model number, within a few words after "for" ("Protector for Garmin Fenix 8"); -1
  * when there's none. A bare "fit" is too weak a sign with only a number after it ("2015 Honda Fit
  * EX 4D", "Dri-fit Academy Pro 24"). A year isn't a model ("An Eye for an Eye 1981"), but several
- * right after "for" are a model's years ("spoiler for 2006-2011").
+ * right after "for" are a model's years ("spoiler for 2006-2011"). Nor is a count ("3 Pack"), nor
+ * an anniversary, or anything after it ("for Disney 100th 43227"); a "10th Gen" is.
  */
 export function namedAfterFor(
   tokens: readonly string[],
@@ -323,7 +348,11 @@ export function namedAfterFor(
     // A brand, a name of two words, then the number: "For DJI Osmo Pocket 4P".
     for (let j = i + 1; j < forReach(tokens, i, FOR_REACH + 1); j++) {
       const t = tokens[j] as string;
-      if ((j < near && known(t)) || (numbers && /\d/.test(t) && !isYear(t))) return j;
+      const next = tokens[j + 1] ?? "";
+      if (j < near && known(t)) return j;
+      if (!numbers || !/\d/.test(t) || isYear(t)) continue;
+      if (/^\d+(?:st|nd|rd|th)$/.test(t) && !/^gen/.test(next)) break;
+      if (!(/^\d+$/.test(t) && A_COUNT.test(next) && tokens[j + 2] !== "of")) return j;
     }
   }
   return -1;

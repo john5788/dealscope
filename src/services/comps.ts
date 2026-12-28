@@ -33,6 +33,7 @@ import {
   classify,
   indexCatalog,
   otherDashedCodes,
+  saysKit,
 } from "../domain/classify.ts";
 import { extractConditionSignals } from "../domain/conditions.ts";
 import {
@@ -69,6 +70,7 @@ import {
   timingAdvice,
 } from "../domain/market.ts";
 import { sellerName } from "../domain/matching.ts";
+import { isUnitToken, titleTokens } from "../domain/normalize.ts";
 import { unitCount } from "../domain/text.ts";
 import type { AskingComp, EbaySource } from "../sources/ebay.ts";
 import type { SourceContext } from "../sources/types.ts";
@@ -568,7 +570,20 @@ export interface AskingDeps {
  * titles does.
  */
 export function productUnits(model: CatalogModel): number {
+  if (isKit(model)) return kitCount(model.displayName);
   return Math.max(unitCount(model.displayName), ...model.aliases.map((a) => unitCount(a)));
+}
+
+const isKit = (model: CatalogModel) => saysKit(titleTokens(model.displayName));
+
+/**
+ * How many kits a title is. A count beside a size or a capacity is of what's in one ("Starter Kit
+ * 2x 5.0Ah Batteries"), unless it says "kits"; without one it's of the kit ("Repair Kit 2 Pack").
+ */
+function kitCount(title: string, brand = ""): number {
+  const tokens = titleTokens(title);
+  const measured = tokens.some((t) => isUnitToken(t) || /\d\.\d/.test(t));
+  return measured && !/\b(?:kits|bundles|combos)\b/i.test(title) ? 1 : unitCount(title, brand);
 }
 
 /**
@@ -576,7 +591,7 @@ export function productUnits(model: CatalogModel): number {
  * a 2-pack it's two: it was filed there by the 2-pack's own part number or by someone's claim.
  */
 export function listingUnits(title: string, model: CatalogModel): number {
-  const said = unitCount(title, model.brand);
+  const said = isKit(model) ? kitCount(title, model.brand) : unitCount(title, model.brand);
   return said > 1 ? said : productUnits(model);
 }
 
@@ -589,6 +604,15 @@ export function perProductCost(
   model: CatalogModel,
 ): number {
   return ((l.price + (l.shipping ?? 0)) * productUnits(model)) / listingUnits(l.title, model);
+}
+
+/** How many the listing and the product are, when they differ ("2 Pack" of a single), else null. */
+export function unitsApart(
+  title: string,
+  model: CatalogModel,
+): { listing: number; product: number } | null {
+  const units = { listing: listingUnits(title, model), product: productUnits(model) };
+  return units.listing === units.product ? null : units;
 }
 
 /** The product's own part numbers and barcodes, normalized. */
@@ -807,13 +831,22 @@ export function listingPricing(
     });
   const obs = visibleObservations(db, userId, { modelIds: [model.id] });
   const comparable = comps?.range?.typical ?? comps?.estimate?.value ?? null;
+  // What people report ("under $300 is a scam", "these go fast under $450") is about one product.
+  const priceOfOne =
+    price === null ? null : perProductCost({ title: listing.title, price, shipping: null }, model);
   return {
     comparables: comps,
     price,
     offer:
       price === null || !comps
         ? null
-        : suggestOffer({ listPrice: price, comparable, gap: comps.gap }),
+        : suggestOffer({
+            listPrice: price,
+            comparable,
+            gap: comps.gap,
+            shipping: listing.shipping,
+            units: unitsApart(listing.title, model),
+          }),
     // Far under the range, unless another seller asks about the same: then it's the market's price.
     outlier:
       price !== null && comps?.range
@@ -823,8 +856,8 @@ export function listingPricing(
         : false,
     questions: sellerQuestions(notes),
     timing: timingAdvice(obs, now),
-    pricedToGo: pricedToGo(price, obs, now),
-    scam: scamWarnings({ title: listing.title, price, source: listing.source }, notes),
+    pricedToGo: pricedToGo(priceOfOne, obs, now),
+    scam: scamWarnings({ title: listing.title, price: priceOfOne, source: listing.source }, notes),
   };
 }
 

@@ -274,14 +274,14 @@ describe("suggested offers", () => {
     expect(gap).toMatchObject({ gap: 0.12, points: 4 });
     const o = suggestOffer({ listPrice: 560, comparable: 520, gap });
     expect(o).toMatchObject({ offer: 495 });
-    expect(o.reason).toBe(
+    expect(o?.reason).toBe(
       "listed at $560; these usually go about 12% under asking, and sell around $520: offer about $495",
     );
   });
   test("without enough offer data, a default gap, labeled as such", () => {
     const gap = offerGap([0.2]);
     expect(gap).toMatchObject({ gap: 0.1, points: 1, typical: false });
-    expect(suggestOffer({ listPrice: 500, comparable: null, gap }).reason).toContain(
+    expect(suggestOffer({ listPrice: 500, comparable: null, gap })?.reason).toContain(
       "a typical 10%",
     );
   });
@@ -290,13 +290,44 @@ describe("suggested offers", () => {
     expect(suggestOffer({ listPrice: 25, comparable: null, gap })).toMatchObject({ offer: 23 });
     expect(suggestOffer({ listPrice: 99, comparable: null, gap })).toMatchObject({ offer: 89 });
     const one = suggestOffer({ listPrice: 1, comparable: null, gap });
-    expect(one.offer).toBe(0.9);
-    expect(one.reason).toContain("offer about $0.90");
+    expect(one?.offer).toBe(0.9);
+    expect(one?.reason).toContain("offer about $0.90");
   });
   test("already under the comparable: offer off the asking price", () => {
     expect(
-      suggestOffer({ listPrice: 400, comparable: 520, gap: offerGap([0.1, 0.1, 0.1]) }).offer,
+      suggestOffer({ listPrice: 400, comparable: 520, gap: offerGap([0.1, 0.1, 0.1]) })?.offer,
     ).toBe(360);
+  });
+  test("a multi-pack: no higher than the comparable for that many", () => {
+    const gap = offerGap([]);
+    const two = { listing: 2, product: 1 };
+    expect(suggestOffer({ listPrice: 125, comparable: 65, gap, units: two })).toEqual({
+      offer: 115,
+      reason:
+        "listed at $125 for 2; with no offer data yet, assuming a typical 10% under asking, and sell around $65 each: offer about $115",
+    });
+    expect(suggestOffer({ listPrice: 190, comparable: 65, gap, units: two })?.offer).toBe(130);
+    // Four of a product that's itself a 2-pack.
+    const four = suggestOffer({
+      listPrice: 300,
+      comparable: 100,
+      gap,
+      units: { listing: 4, product: 2 },
+    });
+    expect(four?.offer).toBe(200);
+    expect(four?.reason).toContain("listed at $300 for 4;");
+    expect(four?.reason).toContain("sell around $100 for 2:");
+  });
+  test("shipping is paid on top, so the two together are no higher than the comparable", () => {
+    const gap = offerGap([]);
+    const o = suggestOffer({ listPrice: 36, comparable: 30, gap, shipping: 8.52 });
+    expect(o?.offer).toBe(21);
+    expect(o?.reason).toContain("listed at $36 plus $9 shipping;");
+    // Off the asking price when that's already lower, and free shipping changes nothing.
+    expect(suggestOffer({ listPrice: 20, comparable: 60, gap, shipping: 9 })?.offer).toBe(18);
+    expect(suggestOffer({ listPrice: 36, comparable: 30, gap, shipping: 0 })?.offer).toBe(30);
+    // Shipping that costs as much as the product leaves nothing to offer.
+    expect(suggestOffer({ listPrice: 12, comparable: 15, gap, shipping: 15 })).toBeNull();
   });
 });
 
