@@ -58,6 +58,8 @@ export interface SourceQuery<S> {
   priceMax?: number | undefined;
   condition: ConditionFilter;
   location: SearchLocation | null;
+  /** The catalog's brands, to read a title's "New Garmin …" where the site gives no condition. */
+  brands?: readonly string[] | undefined;
   settings: S;
   cursor?: string | undefined;
   limit: number;

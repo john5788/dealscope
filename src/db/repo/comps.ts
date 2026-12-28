@@ -12,8 +12,10 @@ export interface CachedAsking {
   category: string | null;
   /** How many of its prices were live listings Dealscope found, and how many an eBay search's. */
   from: AskingFrom;
-  /** Which of our own listings it counted; one sorted to the product since isn't in it. */
+  /** Which of our own listings it counted. */
   listingIds: number[];
+  /** The live market it was made beside (marketKey): once that differs, it's out of date. */
+  market: string;
   fetchedAt: string;
 }
 

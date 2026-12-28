@@ -11,7 +11,7 @@
 // Steps 5, 6, 8 and 9 happen in one transaction, so a run's sightings only ever appear together
 // with its final status.
 import type { Database } from "bun:sqlite";
-import { loadCatalog } from "../db/repo/catalog.ts";
+import { brandNames, loadCatalog } from "../db/repo/catalog.ts";
 import { type ChangeInput, insertChange } from "../db/repo/changes.ts";
 import { getClassifications } from "../db/repo/classifications.ts";
 import {
@@ -209,6 +209,7 @@ async function runSource(
   deps: RunDeps,
   query: ParsedQuery,
   settings: () => EffectiveSourceSettings<unknown>,
+  brands: readonly string[],
   hold: SourceHold | null,
   budget: string | null,
 ): Promise<SourceOutcome> {
@@ -280,6 +281,7 @@ async function runSource(
           priceMax: eff.priceMax,
           condition: eff.condition,
           location: eff.location,
+          brands,
           settings: eff.options,
           cursor,
           limit: PAGE_SIZE,
@@ -479,6 +481,7 @@ async function run(
     }
     const user = getUserSettings(db, req.userId);
     const layers = getUserSourceLayers(db, req.userId);
+    const brands = brandNames(db);
     // Every run leaves out failing and blocked sources until their pause ends (design §6.1).
     const holdFor = (name: SourceName) => sourceHold(getSourceHealth(db, name), clock());
 
@@ -490,6 +493,7 @@ async function run(
           deps,
           query,
           () => effectiveFor(s, deps, user, layers.get(s.name), params),
+          brands,
           holdFor(s.name),
           deps.budget?.(s.name) ?? null,
         ),

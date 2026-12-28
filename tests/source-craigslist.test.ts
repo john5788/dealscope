@@ -181,6 +181,15 @@ describe("parsing results", () => {
     });
   });
 
+  test("a title's New before a brand the catalog knows is new", async () => {
+    const body = fixture("craigslist", "search.html").replaceAll("Garmin Edge", "New Garmin Edge");
+    const { http } = fakeHttp(() => ({ body }));
+    const { listings } = await craigslist.search(query({ brands: ["Garmin"] }), ctx(http));
+    expect(listings.filter((l) => l.condition === "new").map((l) => l.title)).toEqual([
+      "New Garmin Edge 530",
+    ]);
+  });
+
   test("photos come from the JSON-LD, matched by title in page order", async () => {
     const images = (await run()).map((l) => l.imageUrl);
     expect(images).toEqual([

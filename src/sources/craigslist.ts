@@ -175,7 +175,12 @@ function ldPlaces(html: string): Map<string, (string | null)[]> {
   return places;
 }
 
-export function parseSearch(html: string, region: string, limit: number): RawListing[] {
+export function parseSearch(
+  html: string,
+  region: string,
+  limit: number,
+  brands?: readonly string[],
+): RawListing[] {
   const $ = load(html);
   const images = ldImages(html);
   const places = ldPlaces(html);
@@ -205,7 +210,7 @@ export function parseSearch(html: string, region: string, limit: number): RawLis
       imageUrl: images.get(title)?.shift() ?? null,
       location: places.get(title)?.shift() || location || region,
       // The search result doesn't say: the title may.
-      condition: conditionFromTitle(title),
+      condition: conditionFromTitle(title, brands),
       seller: null,
       delivery: ["local"],
       raw: { region, priceText },
@@ -393,7 +398,7 @@ export const craigslist: Source<CraigslistSettings> = {
     const res = await ctx.http.request({ url: searchUrl(region, q), headers: HEADERS });
     if (res.status !== 200)
       throw new SourceError(`craigslist: HTTP ${res.status} for region ${region}`);
-    const listings = parseSearch(res.text, region, q.limit);
+    const listings = parseSearch(res.text, region, q.limit, q.brands);
     return { listings, nextCursor: index + 1 < regions.length ? String(index + 1) : undefined };
   },
 

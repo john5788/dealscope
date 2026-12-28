@@ -78,7 +78,10 @@ export function ebayCatalogRoute(samples: Record<string, Sample>) {
   };
 }
 
-/** A fake-http route answering eBay searches with these asking listings (for comps). */
+/**
+ * A fake-http route answering eBay searches with these asking listings (for comps). Shipping worked
+ * out by distance has a cost only in an answer to a request with a ZIP, as on eBay.
+ */
 export function ebayAskingRoute(
   items: readonly {
     title: string;
@@ -86,6 +89,7 @@ export function ebayAskingRoute(
     ageDays?: number;
     condition?: string;
     id?: string;
+    shipping?: number;
   }[],
   now: string,
 ) {
@@ -94,6 +98,11 @@ export function ebayAskingRoute(
       return { body: fixture("ebay", "token.json") };
     if (!req.url.startsWith("https://api.ebay.com/buy/browse/v1/item_summary/search"))
       return undefined;
+    const zip = (req.headers?.["X-EBAY-C-ENDUSERCTX"] ?? "").includes("zip%3D");
+    const calculated = (cost: number) => ({
+      shippingCostType: "CALCULATED",
+      ...(zip ? { shippingCost: { value: cost.toFixed(2), currency: "USD" } } : {}),
+    });
     return {
       body: JSON.stringify({
         total: items.length,
@@ -109,6 +118,7 @@ export function ebayAskingRoute(
             Date.parse(now) - (it.ageDays ?? 3) * 86_400_000,
           ).toISOString(),
           itemWebUrl: `https://www.ebay.com/itm/9${i}`,
+          ...(it.shipping === undefined ? {} : { shippingOptions: [calculated(it.shipping)] }),
         })),
       }),
     };

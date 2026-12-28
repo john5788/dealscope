@@ -166,4 +166,11 @@ test("a listing OfferUp gives no condition for takes it from its title", () => {
   expect(at(said, "Brand New Garmin epix Pro (Gen 2)")).toBe("new");
   // It says "Used (normal wear)" for the Edge: the site's word wins over the title's.
   expect(at(said, "Brand New Garmin Edge 1050")).toBe("used");
+  // "New" before a brand the catalog knows is plain too.
+  const title = "New Garmin epix Pro";
+  const branded = plain.replaceAll('"Garmin epix Pro (Gen 2) 47mm Sapphire"', `"${title}"`);
+  expect(
+    parseSearch(branded, { limit: 50, brands: ["Garmin"] }).find((l) => l.title === title)
+      ?.condition,
+  ).toBe("new");
 });

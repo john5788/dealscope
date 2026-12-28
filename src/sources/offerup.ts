@@ -92,9 +92,13 @@ function collectListings(node: unknown, out: Json[]): void {
   }
 }
 
-function conditionOf(text: unknown, title: string): ListingCondition {
+function conditionOf(
+  text: unknown,
+  title: string,
+  brands: readonly string[] | undefined,
+): ListingCondition {
   const t = typeof text === "string" ? text.toLowerCase() : "";
-  if (!t) return conditionFromTitle(title);
+  if (!t) return conditionFromTitle(title, brands);
   if (t.startsWith("new")) return "new";
   if (t.includes("open box")) return "open_box";
   if (t.includes("recondition") || t.includes("refurb")) return "refurbished";
@@ -104,7 +108,7 @@ function conditionOf(text: unknown, title: string): ListingCondition {
 
 export function parseSearch(
   html: string,
-  q: Pick<SourceQuery<unknown>, "limit" | "priceMin" | "priceMax">,
+  q: Pick<SourceQuery<unknown>, "limit" | "priceMin" | "priceMax" | "brands">,
 ): RawListing[] {
   const script = load(html)("script#__NEXT_DATA__").first().text();
   if (!script) throw new SourceError("offerup: no __NEXT_DATA__ on the search page");
@@ -147,7 +151,7 @@ export function parseSearch(
           ? item.locationName.trim()
           : null,
       // OfferUp doesn't always say: then the title may.
-      condition: conditionOf(item.conditionText, title),
+      condition: conditionOf(item.conditionText, title, q.brands),
       seller: null,
       delivery,
       raw: item,

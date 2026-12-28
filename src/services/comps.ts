@@ -216,6 +216,16 @@ export function marketListings(
 }
 
 /**
+ * Which live listings a product has, and at what prices. An eBay summary made beside others is out
+ * of date: since then a listing was found, changed its price, or went.
+ */
+const marketKey = (market: readonly MarketPoint[]): string =>
+  market
+    .map((m) => `${m.listingId}:${m.price}`)
+    .toSorted()
+    .join(" ");
+
+/**
  * What the product's sellers ask, for telling a low market price from a possible scam
  * (pricedLikeOthers): the live market's listings, and eBay's for as long as the others'. No price
  * is made from these. A second seller asking about the same is no less a second seller six hours
@@ -284,7 +294,9 @@ export interface AskingInUse {
 
 /**
  * The live market's listings when there are MARKET_ENOUGH; else the summary made when an eBay
- * search last added its asking prices to them (at most 6 hours old); else the market's alone.
+ * search last added its asking prices to them (at most 6 hours old); else the market's alone. A
+ * summary the market has changed since is made again when it's shown (needsEbayAsking); until then,
+ * or while eBay can't be asked, it still beats a few listings alone.
  */
 function askingFor(
   db: Database,
@@ -294,7 +306,10 @@ function askingFor(
   market: readonly MarketPoint[],
 ): AskingInUse | null {
   const cached = getAsking(db, modelId, cond, now);
-  if (cached && market.length < MARKET_ENOUGH) return cached;
+  if (cached && market.length < MARKET_ENOUGH) {
+    const { summary, category, from, listingIds, fetchedAt } = cached;
+    return { summary, category, from, listingIds, fetchedAt };
+  }
   const summary = askingSummary(market.map((m) => ({ price: m.price, ageDays: m.ageDays })));
   if (!summary) return null;
   return {
@@ -335,18 +350,26 @@ export function repricing<T>(db: Database, listingId: number, change: () => T): 
 
 /**
  * Whether a product's estimate needs an eBay search now: its live market has fewer than
- * MARKET_ENOUGH listings and no search added to them in the last 6 hours (or a refresh was asked).
+ * MARKET_ENOUGH listings, and no search in the last 6 hours added to them as they are now (or a
+ * refresh was asked). Gives the market it's needed for (marketKey), or null when it isn't.
+ *
+ * The search is made again rather than the new listings added to the summary: they're often the very
+ * eBay listings it counted, and it keeps no ids to tell (design §7.7).
  */
 export function needsEbayAsking(
   db: Database,
   target: CompsTarget,
   now: string,
   opts: { evenIfCached?: boolean } = {},
-): boolean {
+): string | null {
   const model = liveModel(db, target.modelId);
-  if (!model) return false;
-  if (!opts.evenIfCached && getAsking(db, model.id, target.condition, now)) return false;
-  return marketListings(db, model, target.condition, now).length < MARKET_ENOUGH;
+  if (!model) return null;
+  const market = marketListings(db, model, target.condition, now);
+  if (market.length >= MARKET_ENOUGH) return null;
+  const key = marketKey(market);
+  if (!opts.evenIfCached && getAsking(db, model.id, target.condition, now)?.market === key)
+    return null;
+  return key;
 }
 
 /** Reported sales and accepted offers, visible to this user and not stale (design §7.9). */
@@ -455,7 +478,7 @@ export interface MarketRow {
   cost: number;
   /**
    * Whether the estimate counts it: one far under or over the others' median is left out, and one
-   * found since the last eBay search isn't counted until the next.
+   * found since the last eBay search isn't counted when eBay couldn't be asked again.
    */
   counted: boolean;
 }
@@ -535,6 +558,8 @@ export interface AskingDeps {
   db: Database;
   ebay: { source: EbaySource; ctx: SourceContext } | null;
   now?: () => Date;
+  /** The ZIP eBay works out shipping to, as in searches: without one, much of it is missing. */
+  zip?: string | null;
 }
 
 /**
@@ -594,7 +619,7 @@ export async function refreshAsking(
   const seen = new Set<string>();
   for (const text of texts) {
     const found = await deps.ebay.source.comps(
-      { text, condition: target.condition, limit: 200 },
+      { text, condition: target.condition, limit: 200, zip: deps.zip ?? null },
       deps.ebay.ctx,
     );
     for (const c of found) {
@@ -670,6 +695,7 @@ export async function refreshAsking(
             ...(ebayCountsAs === null ? {} : { ebayCountsAs }),
           },
           listingIds: counted.flatMap((c) => (c.fills ? [] : [c.listingId])),
+          market: marketKey(market),
         },
         now,
       );

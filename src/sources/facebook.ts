@@ -230,7 +230,7 @@ function deliveryOf(item: Json): ("local" | "shipping")[] | undefined {
 
 export function parseResults(
   data: Json,
-  q: Pick<SourceQuery<unknown>, "limit" | "priceMin" | "priceMax">,
+  q: Pick<SourceQuery<unknown>, "limit" | "priceMin" | "priceMax" | "brands">,
 ): { listings: RawListing[]; after?: string } {
   const feed = obj(obj(obj(data.data)?.marketplace_search)?.feed_units);
   const edges = Array.isArray(feed?.edges) ? feed.edges : [];
@@ -262,7 +262,7 @@ export function parseResults(
       imageUrl: str(obj(photo?.image)?.uri) ?? str(photo?.uri) ?? null,
       location: locationOf(item),
       // The search result doesn't say: the title may.
-      condition: conditionFromTitle(title),
+      condition: conditionFromTitle(title, q.brands),
       seller: str(obj(item.marketplace_listing_seller)?.name) ?? null,
       raw: item,
     };

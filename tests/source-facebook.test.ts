@@ -2,7 +2,12 @@
 // Facebook Marketplace (reference notes §2, live probe 2026-12-12). Synthetic fixtures; no network.
 import { describe, expect, test } from "bun:test";
 import type { SearchLocation } from "../src/domain/location.ts";
-import { type FacebookSettings, facebook } from "../src/sources/facebook.ts";
+import {
+  type FacebookSettings,
+  facebook,
+  parseGraphqlBody,
+  parseResults,
+} from "../src/sources/facebook.ts";
 import type { HttpRequest } from "../src/sources/http.ts";
 import {
   SourceBlocked,
@@ -207,6 +212,17 @@ describe("parsing", () => {
       delivery: ["local"],
       siteStatus: "live",
     });
+  });
+
+  test("a title's New before a brand the catalog knows is new", () => {
+    const body = fixture("facebook", "search-page1.json").replaceAll(
+      "Garmin Edge",
+      "New Garmin Edge",
+    );
+    const { listings } = parseResults(parseGraphqlBody(body), { limit: 50, brands: ["Garmin"] });
+    expect(listings.filter((l) => l.condition === "new").map((l) => l.title)).toEqual([
+      "New Garmin Edge 840 bike computer",
+    ]);
   });
 
   test("price fallbacks, delivery and site status", async () => {

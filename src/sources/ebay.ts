@@ -437,9 +437,18 @@ export interface CatalogItem {
 const COMPS_SETTINGS: EbaySettings = ebaySettings.parse({ buyingOptions: ["FIXED_PRICE"] });
 
 export interface EbaySource extends Source<EbaySettings> {
-  /** Live asking prices (buy-it-now), for the asking-price comparable (design §8). Not sold prices. */
+  /**
+   * Live asking prices (buy-it-now), for the asking-price comparable (design §8). Not sold prices.
+   * Without a ZIP, eBay gives no shipping cost for the many listings that work it out by distance.
+   */
   comps(
-    q: { text: string; condition: ConditionFilter; limit: number; categoryIds?: string[] },
+    q: {
+      text: string;
+      condition: ConditionFilter;
+      limit: number;
+      categoryIds?: string[];
+      zip?: string | null;
+    },
     ctx: SourceContext,
   ): Promise<AskingComp[]>;
   /** Item summaries plus item specifics for the first `details` items, for catalog mining (design §7.2). */
@@ -548,7 +557,7 @@ export const ebay: EbaySource = {
         text: q.text,
         condition: q.condition,
         settings: { ...COMPS_SETTINGS, categoryIds: q.categoryIds ?? [] },
-        zip: null,
+        zip: q.zip ?? null,
         radiusMiles: null,
         limit: q.limit,
         offset: 0,

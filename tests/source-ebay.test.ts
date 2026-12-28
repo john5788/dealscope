@@ -423,6 +423,17 @@ describe("details, availability, comps and catalog samples", () => {
     expect(searchUrl(requests).searchParams.get("filter")).toContain("buyingOptions:{FIXED_PRICE}");
   });
 
+  test("comps: a ZIP goes along, so eBay works out the shipping", async () => {
+    const { http, requests } = api();
+    await ebay.comps({ text: "fenix", condition: "used", limit: 5, zip: "78701" }, ctx(http));
+    await ebay.comps({ text: "fenix", condition: "used", limit: 5, zip: null }, ctx(http));
+    expect(
+      requests
+        .filter((r) => r.url.includes("item_summary"))
+        .map((r) => r.headers?.["X-EBAY-C-ENDUSERCTX"]),
+    ).toEqual(["contextualLocation=country%3DUS%2Czip%3D78701", undefined]);
+  });
+
   test("catalog sample: summaries plus item specifics, barcode and product data for the first N", async () => {
     const { http, requests } = api(undefined, itemRoute(fixture("ebay", "item.json")));
     const sample = await ebay.catalogSample(

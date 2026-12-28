@@ -284,13 +284,17 @@ const NUMBER_WORDS: Record<string, number> = {
 /**
  * The condition a title states, for a site that doesn't say (Facebook's and Craigslist's search
  * results): only new is new (the owner's rule). New takes a plain sign: "Brand New", "Sealed",
- * "NIB", "New in box", "(New)", or "NEW" shouted in a title that isn't all capitals. A brand word
- * like "New Balance" isn't one. "Like new", "Open box", "New other" and "New without box" are used.
+ * "NIB", "New in box", "(New)", or "NEW" shouted in a title that isn't all capitals. "New" that
+ * starts a title is one only before a brand the catalog knows ("New Garmin Fenix 8"): in "New
+ * Balance 990" it's part of the name. "Like new", "Open box", "New other" and "New without box" are
+ * used.
  */
-export function conditionFromTitle(title: string): "new" | "used" {
-  const t = title.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+export function conditionFromTitle(title: string, brands: readonly string[] = []): "new" | "used" {
+  const plain = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+  // "Brand new, never used" isn't used.
+  const t = plain(title).replace(/(?:^| )(?:never|not)(?: been)? used(?= |$)/g, "");
   if (
-    /(?:^| )(?:like|as|almost|nearly|near) new(?: |$)|(?:^| )open box(?: |$)|(?:^| )new (?:other|without|open)(?: |$)|(?:^| )(?:nwob|used|refurbished|refurb|parts)(?: |$)/.test(
+    /(?:^| )(?:like|as|almost|nearly|near|practically|basically|virtually)(?: brand)? new(?: |$)|(?:^| )open box(?: |$)|(?:^| )new (?:other|without|open)(?: |$)|(?:^| )(?:nwob|used|refurbished|refurb|parts)(?: |$)/.test(
       t,
     )
   )
@@ -302,6 +306,9 @@ export function conditionFromTitle(title: string): "new" | "used" {
   )
     return "new";
   if (/\(\s*new\s*\)/i.test(title)) return "new";
+  // After a count too: "2 New Garmin …".
+  const rest = /^ ?(?:\d+ )?new (.*)$/.exec(t)?.[1];
+  if (rest && brands.some((b) => `${rest} `.startsWith(`${plain(b).trim()} `))) return "new";
   const shouting = title !== title.toUpperCase() && /(?:^|[^A-Za-z])NEW(?:[^A-Za-z]|$)/.test(title);
   return shouting ? "new" : "used";
 }

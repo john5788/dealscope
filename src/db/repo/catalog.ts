@@ -245,6 +245,17 @@ export function listModels(
     .map(toRow);
 }
 
+/** The brands of the catalog's products. */
+export function brandNames(db: Database): string[] {
+  return db
+    .query<{ brand: string }, []>(
+      `SELECT DISTINCT brand FROM catalog_models
+       WHERE status <> 'rejected' AND merged_into IS NULL ORDER BY brand`,
+    )
+    .all()
+    .map((r) => r.brand);
+}
+
 /** The live catalog (not rejected, not merged away), ready for classification. */
 export function loadCatalog(db: Database): Catalog {
   const rows = db

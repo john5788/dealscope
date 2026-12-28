@@ -7,6 +7,7 @@ import { mineSample } from "../src/catalog/mining.ts";
 import { bumpCatalogVersion, getModel, getModelByKey } from "../src/db/repo/catalog.ts";
 import { getAsking, purgeExpiredAsking } from "../src/db/repo/comps.ts";
 import { insertSearch } from "../src/db/repo/searches.ts";
+import { setHome, setUserSourceLayer } from "../src/db/repo/settings.ts";
 import { recordAvailabilityCheck } from "../src/services/availability.ts";
 import { applyMining } from "../src/services/catalog.ts";
 import { addClaim, withdrawClaim } from "../src/services/claims.ts";
@@ -702,16 +703,142 @@ describe("the live market sets the estimate (design §8.2)", () => {
     expect(searches()).toBe(before);
   });
 
-  test("a listing found since the eBay search isn't shown as counted until the next", async () => {
-    const [first] = await observe(me, [fenix(505)]);
+  test("a search that changes the live market changes the estimate when it's next shown", async () => {
+    const [first = 0] = await observe(me, [fenix(505)]);
+    const { env, searches } = counting();
+    const look = async () => {
+      await refreshAskingForListings(env, me, [first]);
+      const rows = comparables(db, me, target, NOW)?.market ?? [];
+      return rows.map((r) => [r.listingId, r.cost, r.counted]);
+    };
+    expect(await look()).toEqual([[first, 505, true]]);
+    const once = searches();
+    // The same listing seen again, at the same price: nothing to ask eBay about.
+    const again = db
+      .query<{ id: string }, [number]>("SELECT source_listing_id AS id FROM listings WHERE id = ?")
+      .get(first)?.id as string;
+    await observe(me, [item(again, 505, "Garmin Fenix 8 51mm AMOLED")]);
+    await look();
+    expect(searches()).toBe(once);
+    // A new one is counted at once, not when the eBay prices expire.
+    const [later = 0] = await observe(me, [fenix(515)]);
+    expect(await look()).toEqual([
+      [first, 505, true],
+      [later, 515, true],
+    ]);
+    // So is a price drop, and a listing that's gone.
+    await observe(me, [item(again, 495, "Garmin Fenix 8 51mm AMOLED")]);
+    expect(await look()).toEqual([
+      [first, 495, true],
+      [later, 515, true],
+    ]);
+    expect(getAsking(db, f51, "used", NOW)?.summary.low).toBe(495);
+    gone(later);
+    expect(await look()).toEqual([[first, 495, true]]);
+    expect(getAsking(db, f51, "used", NOW)?.from.market).toBe(1);
+  });
+
+  test("while eBay can't be asked again, the last search's prices stand", async () => {
+    await observe(me, [fenix(505)]);
     const { env } = counting();
     await comparablesFor(env, me, { modelId: f51, condition: "used" });
     const [later] = await observe(me, [fenix(515)]);
-    const rows = comparables(db, me, target, NOW)?.market ?? [];
-    expect(rows.map((r) => [r.listingId, r.counted]).toSorted()).toEqual([
-      [first as number, true],
-      [later as number, false],
+    const c = comparables(db, me, target, NOW);
+    expect(c?.asking?.from).toEqual({ market: 1, ebay: 10 });
+    expect(Object.keys(c?.asking ?? {}).toSorted()).toEqual([
+      "ageHours",
+      "category",
+      "fetchedAt",
+      "from",
+      "listingIds",
+      "summary",
     ]);
+    expect(c?.market.find((m) => m.listingId === later)?.counted).toBe(false);
+  });
+
+  test("eBay is asked again once the listings it had nothing to add to have left the market", async () => {
+    // The search's only listings are ones a run just found: nothing to add to them.
+    const found = [600, 610, 620, 630, 640];
+    const { http, requests } = fakeHttp(
+      ebayAskingRoute(
+        found.map((price, i) => ({ title: "Garmin Fenix 8 51mm AMOLED", price, id: `v1|${i}|0` })),
+        NOW,
+      ),
+    );
+    let at = NOW;
+    const env = {
+      db,
+      ebay: () => ({ source: ebay, ctx: ctx(http) }),
+      now: () => new Date(at),
+    } as unknown as Env;
+    const ids = await observe(
+      me,
+      found.map((price, i) => item(`v1|${i}|0`, price, "Garmin Fenix 8 51mm AMOLED")),
+      "ebay",
+    );
+    db.run("UPDATE listings SET last_seen_at = ?", ["2026-12-15T05:00:00.000Z"]);
+    await refreshAskingForListings(env, me, ids);
+    expect(comparables(db, me, target, at)?.asking?.from).toEqual({ market: 5, ebay: 0 });
+    const once = requests.length;
+    await refreshAskingForListings(env, me, ids);
+    expect(requests.length).toBe(once);
+    // Two hours on, their sightings are too old to count (design §7.7), and eBay still has them.
+    at = "2026-12-15T12:00:00.000Z";
+    await refreshAskingForListings(env, me, ids);
+    expect(comparables(db, me, target, at)?.asking?.from).toEqual({ market: 0, ebay: 5 });
+  });
+
+  test("eBay's prices include shipping to the viewer, as the listings they judge do", async () => {
+    const { http, requests } = fakeHttp(
+      ebayAskingRoute(
+        [600, 610, 620, 630, 640].map((price) => ({
+          title: "Garmin Fenix 8 51mm AMOLED",
+          price,
+          shipping: 15,
+        })),
+        NOW,
+      ),
+    );
+    const env = {
+      db,
+      ebay: () => ({ source: ebay, ctx: ctx(http) }),
+      now: () => new Date(NOW),
+    } as unknown as Env;
+    const low = async (userId: number) => {
+      const t = { modelId: f51, condition: "used" as const };
+      return (await comparablesFor(env, userId, t, { refresh: true })).comparables?.asking?.summary
+        .low;
+    };
+    const austin = {
+      label: "Austin, TX",
+      city: "Austin",
+      state: "TX",
+      zip: "78701",
+      lat: 30,
+      lon: -97,
+    };
+    setHome(db, me, austin, 25, NOW);
+    expect(await low(me)).toBe(615);
+    // Without a ZIP eBay doesn't say, and none is sent when you've turned that off.
+    expect(await low(friend)).toBe(600);
+    setUserSourceLayer(db, me, "ebay", { options: { shipToMyZip: false } }, NOW);
+    const before = requests.length;
+    expect(await low(me)).toBe(600);
+    expect(JSON.stringify(requests.slice(before))).not.toContain("78701");
+  });
+
+  test("a run tells the sites' parsers which brands the catalog knows", async () => {
+    const cl = fakeSource("craigslist");
+    const s = insertSearch(db, {
+      userId: me,
+      kind: "saved",
+      name: "brands",
+      query: "garmin",
+      createdBy: "user",
+      createdAt: T0,
+    });
+    await executeRun(fakeDeps(db, [cl]), { userId: me, searchId: s, trigger: "ui" });
+    expect(cl.queries[0]?.brands).toEqual(["garmin"]);
   });
 
   test("a listing's shipping counts in its market price, as a score judges it", async () => {

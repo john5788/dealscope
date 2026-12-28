@@ -321,8 +321,32 @@ describe("conditionFromTitle: what a title says when the site doesn't", () => {
       "Garmin Fenix 8 - new in box",
       "Sony a7 IV body (new)",
       "Fenix 8 NIB",
+      "Brand new, never used Fenix 8",
     ])
       expect([title, conditionFromTitle(title)]).toEqual([title, "new"]);
+  });
+
+  test("a title that starts with New and a brand the catalog knows is new", () => {
+    const brands = ["Garmin", "New Balance", "Black+Decker"];
+    for (const title of [
+      "New Garmin Fenix 8 51mm",
+      "new garmin fenix 8",
+      "2 New Garmin chargers",
+      "NEW GARMIN FENIX 8",
+      "New Black & Decker drill",
+      "New New Balance 990v5",
+    ])
+      expect([title, conditionFromTitle(title, brands)]).toEqual([title, "new"]);
+    for (const title of [
+      "New Balance 990v5 size 10",
+      "Like new Garmin Fenix 8",
+      "Practically new Garmin Fenix 8",
+      "New Garmin Fenix 8, used twice",
+      "Band for new Garmin Fenix 8",
+      "New Garminator toy",
+      "New Sony a7 IV",
+    ])
+      expect([title, conditionFromTitle(title, brands)]).toEqual([title, "used"]);
   });
 
   test("anything else is used, and a brand word isn't a sign", () => {
@@ -330,6 +354,8 @@ describe("conditionFromTitle: what a title says when the site doesn't", () => {
       "New Balance 990v5 size 10",
       "NEW BALANCE 990",
       "Like new M12 battery",
+      "Like brand new Fenix 8",
+      "Fenix 8, never used",
       "New open box Fenix 8",
       "NEW OTHER Fenix 8",
       "M12 CP3.0 battery",
