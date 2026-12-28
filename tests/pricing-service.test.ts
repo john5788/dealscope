@@ -106,6 +106,43 @@ const askingDeps = () => {
   return { db, ebay: { source: ebay, ctx: ctx(http) }, now: () => new Date(NOW) };
 };
 
+describe("a search for an accessory", () => {
+  test("isn't penalised for it, nor priced as the product it's for", async () => {
+    const watches = Array.from({ length: 10 }, (_, i) => fenix(600 + i * 10));
+    const bands = [18, 22, 24, 26, 28, 30].map((price) =>
+      fenix(price, "Silicone Band for Garmin Fenix 8 51mm AMOLED"),
+    );
+    const ids = await observe(me, [
+      ...watches,
+      ...bands,
+      fenix(24, "For Garmin Fenix 8 51mm AMOLED Nylon Band"),
+      fenix(24, "Charger for Garmin Fenix 8 51mm AMOLED"),
+    ]);
+    const [watch, band, forBand, charger] = [ids[0], ids[12], ids[16], ids[17]] as number[];
+    const bandIds = ids.slice(10);
+    const asked = scoreListings(db, me, bandIds, { query: "fenix 8 band", now: NOW });
+    for (const id of [band, forBand] as number[]) {
+      const s = asked.get(id);
+      expect(s?.reasons.join("; ")).not.toContain("accessory");
+      // $24 against a $640 watch would be a scam or the deal of the year.
+      expect(s?.typical ?? null).toBeNull();
+      expect(s?.warnings).toEqual([]);
+      expect(s?.reasons.join("; ")).not.toContain("estimated sale price");
+    }
+    expect(asked.get(charger as number)?.reasons.join("; ")).toContain("an accessory");
+    expect(asked.get(charger as number)?.value ?? 100).toBeLessThan(
+      asked.get(band as number)?.value ?? 0,
+    );
+    // Searching for the watch, a band is still an accessory.
+    const own = scoreListings(db, me, ids, { query: "garmin fenix 8", now: NOW });
+    expect(own.get(band as number)?.reasons.join("; ")).toContain("an accessory");
+    expect(own.get(watch as number)?.typical?.price).toBeGreaterThan(500);
+    expect(own.get(watch as number)?.value ?? 0).toBeGreaterThan(
+      own.get(band as number)?.value ?? 100,
+    );
+  });
+});
+
 describe("eBay asking prices and the estimate", () => {
   test("a summary for the product, never listings, for at most six hours", async () => {
     await refreshAsking(askingDeps(), target);

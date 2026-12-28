@@ -115,6 +115,8 @@ export interface RankInput {
   /** Other results' prices (accessories left out), for when there are no comparables. */
   peerPrices: readonly number[];
   outlier: boolean;
+  /** An accessory, and just what was searched for: a case in a search for "iphone 15 case". */
+  searchedFor?: boolean;
   /** Classification flags in your view (accessory, …). */
   flags: readonly string[];
   /** Condition signals on the listing. */
@@ -365,12 +367,13 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     });
   };
   // An accessory by its phrasing (classification), or "for" what was searched even when the
-  // catalog doesn't know the product yet ("band for fenix" in a search for "garmin fenix 8").
+  // catalog doesn't know the product yet ("band for fenix" in a search for "garmin fenix 8"). Not
+  // when that accessory is what was searched for.
   const forSearched =
     input.query && !input.flags.includes("accessory")
       ? forTheSearched(input.query, input.title)
       : null;
-  if (input.flags.includes("accessory") || forSearched) {
+  if (!input.searchedFor && (input.flags.includes("accessory") || forSearched)) {
     const why = forSearched ? `an accessory: it's for “${forSearched}”` : "an accessory";
     capBy(w.accessoryPenalty, w.accessoryCap, why);
     reasons.push(why);

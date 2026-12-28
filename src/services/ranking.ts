@@ -14,7 +14,7 @@ import { friendWarnings } from "../domain/feedback.ts";
 import { pricedToGo, scamWarnings } from "../domain/market.ts";
 import type { MatchLevel } from "../domain/matching.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
-import { forTheSearched } from "../domain/text.ts";
+import { forTheSearched, offersThing, thingsSearchedFor } from "../domain/text.ts";
 import {
   askedByOthers,
   type Comparables,
@@ -75,10 +75,19 @@ export function scoreListings(
     const end = b?.endsAt ? Date.parse(b.endsAt) : Number.NaN;
     auction.set(id, Number.isNaN(end) ? null : (end - Date.parse(ctx.now)) / 3_600_000);
   }
+  // A search for "iphone 15 case" is for the case: there, one "for iPhone 15" is no accessory.
+  const things = ctx.query
+    ? thingsSearchedFor(
+        ctx.query,
+        [...listings.values()].map((l) => l.title),
+      )
+    : new Set<string>();
+  const searchedFor = (id: number) => offersThing(listings.get(id)?.title ?? "", things);
   // Accessories and auctions' current bids would skew what the others are compared with.
   const accessory = (id: number) =>
-    !!views.get(id)?.flags.includes("accessory") ||
-    (!!ctx.query && forTheSearched(ctx.query, listings.get(id)?.title ?? "") !== null);
+    !searchedFor(id) &&
+    (!!views.get(id)?.flags.includes("accessory") ||
+      (!!ctx.query && forTheSearched(ctx.query, listings.get(id)?.title ?? "") !== null));
   const peerPrices = listingIds
     .filter((id) => !accessory(id) && !auction.has(id))
     .map((id) => prices.get(id)?.current)
@@ -126,7 +135,12 @@ export function scoreListings(
     const v = views.get(id);
     const l = listings.get(id);
     if (!v || !l) continue;
-    const model = v.modelId === null ? null : catalog.models.find((m) => m.id === v.modelId);
+    // An accessory's product is the one it's for, whose price says nothing about its own.
+    const wanted = searchedFor(id);
+    const itsOwn = !(wanted && v.flags.includes("accessory"));
+    const model =
+      v.modelId === null || !itsOwn ? null : catalog.models.find((m) => m.id === v.modelId);
+    const candidates = itsOwn ? v.candidates : [];
     let comps: Comparables | null = null;
     let notes: ReturnType<typeof visibleModelNotes> = [];
     let obs: ReturnType<typeof visibleObservations> = [];
@@ -138,10 +152,10 @@ export function scoreListings(
     const price = prices.get(id)?.current ?? null;
     const range = comps?.range ?? null;
     const est = comps?.estimate ?? null;
-    const identity = model ? "product" : v.candidates.length > 0 ? "candidates" : "unknown";
+    const identity = model ? "product" : candidates.length > 0 ? "candidates" : "unknown";
     const comparable = !model
       ? identity === "candidates"
-        ? candidatesComparable(v.candidates, l.condition)
+        ? candidatesComparable(candidates, l.condition)
         : null
       : range
         ? {
@@ -215,7 +229,8 @@ export function scoreListings(
               price: cost,
               title: l.title,
             }),
-          flags: v.flags,
+          flags: wanted ? v.flags.filter((f) => f !== "accessory") : v.flags,
+          ...(wanted ? { searchedFor: true } : {}),
           signals: v.signals,
           mark: mark ? { verdict: mark.verdict, targetPrice: mark.targetPrice } : null,
           mine: fb?.mine

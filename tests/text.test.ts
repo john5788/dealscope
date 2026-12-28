@@ -9,7 +9,9 @@ import {
   modelCheck,
   modelMismatch,
   normalizeText,
+  offersThing,
   parsePrice,
+  thingsSearchedFor,
   titleSimilarity,
   unitCount,
 } from "../src/domain/text.ts";
@@ -267,6 +269,53 @@ describe("forTheSearched", () => {
     expect(forTheSearched("milwaukee m12 3.0", "Battery adapter for Milwaukee M12")).toBe(
       "milwaukee",
     );
+  });
+});
+
+describe("thingsSearchedFor: a search for an accessory", () => {
+  const cases = [
+    "Clear Case for iPhone 15",
+    "Leather cases for Apple iPhone 15",
+    "Case 2 pack compatible with iPhone 15 Pro",
+    "Shockproof case for iPhone 15",
+    "Rugged cover for iPhone 15",
+    "Case with stand, fits iPhone 15",
+  ];
+  test('the word right before "for" is what\'s searched for', () => {
+    for (const query of ["iphone 15 case", "case iphone 15", "iphone 15 cases"]) {
+      const things = thingsSearchedFor(query, cases);
+      expect([query, [...things]]).toEqual([query, ["case"]]);
+      expect(cases.map((t) => offersThing(t, things))).toEqual([
+        true,
+        true,
+        true,
+        true,
+        false,
+        true,
+      ]);
+      expect(offersThing("For iPhone 15 Clear Case", things)).toBe(true);
+      expect(offersThing("Screws for iPhone 15 case", things)).toBe(false);
+    }
+  });
+  test("nothing, when the product itself was searched", () => {
+    expect(thingsSearchedFor("iphone 15", cases).size).toBe(0);
+    // Named before "for", but an organizer and a tray.
+    const strollers = [
+      ...Array(6).fill("Double Stroller Organizer for BOB"),
+      ...Array(4).fill("Double Stroller Tray for BOB"),
+    ];
+    expect(thingsSearchedFor("bob double stroller", strollers).size).toBe(0);
+    // Some copies of the thing itself, among chargers and holders for it.
+    const batteries = [
+      ...Array(3).fill("3.0Ah Battery for Milwaukee M12"),
+      ...Array(7).fill("Wall holder for Milwaukee M12"),
+    ];
+    expect(thingsSearchedFor("milwaukee m12 battery", batteries).size).toBe(0);
+  });
+  test("nothing, from a few titles", () => {
+    expect(thingsSearchedFor("iphone 15 case", cases.slice(0, 4)).size).toBe(0);
+    expect(thingsSearchedFor("iphone 15 case", []).size).toBe(0);
+    expect(offersThing("Clear Case for iPhone 15", new Set())).toBe(false);
   });
 });
 

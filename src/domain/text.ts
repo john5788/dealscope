@@ -285,6 +285,60 @@ export function forTheSearched(query: string, title: string): string | null {
   return null;
 }
 
+/** "Cases" and "case" are the same thing. */
+const singular = (word: string) => word.replace(/(?<=..)s$/, "");
+/** Between the item's name and "for": "headlight kit for", "case 2 pack for". */
+const NOT_THE_ITEM = /\d|^(?:kits?|sets?|packs?|pcs?|pieces?|pairs?|lots?|new|replacements?)$/;
+/** Fewer titles than this say nothing about what was searched for. */
+const THING_MIN_TITLES = 5;
+/**
+ * The share of the "for" titles that must name it. In 73 live searches it's 46% and up for most
+ * accessories searched for, and at most 33% where the product itself was ("dewalt 20v battery").
+ */
+const THING_SHARE = 0.4;
+
+/** The first "for" word that has something before it, or -1. */
+const forAfterStart = (t: readonly string[]) => t.findIndex((_, i) => i > 0 && forWordAt(t, i));
+
+/**
+ * The search's own words for an item that goes with something else: "case" in a search for "iphone
+ * 15 case". The word right before "for" is what an item is ("Clear Case for iPhone 15"), so when
+ * the results' titles that are "for" what was searched often have a searched word there, that word
+ * is what was searched for. A search for "bob double stroller" brings "Double Stroller Organizer
+ * for BOB", an organizer: strollers were searched for, and it's an accessory.
+ */
+export function thingsSearchedFor(query: string, titles: Iterable<string>): ReadonlySet<string> {
+  const words = new Set(
+    tokens(query)
+      .filter((w) => /^[a-z]{3,}$/.test(w))
+      .map(singular),
+  );
+  const named = new Map<string, number>();
+  let count = 0;
+  for (const title of titles) {
+    if (forTheSearched(query, title) === null) continue;
+    count++;
+    const t = tokens(title);
+    let i = forAfterStart(t) - 1;
+    while (i >= 0 && (FOR_WORDS.has(t[i] as string) || NOT_THE_ITEM.test(t[i] as string))) i--;
+    const item = singular(t[i] ?? "");
+    if (words.has(item)) named.set(item, (named.get(item) ?? 0) + 1);
+  }
+  if (count < THING_MIN_TITLES) return new Set();
+  return new Set([...named].filter(([, n]) => n / count >= THING_SHARE).map(([word]) => word));
+}
+
+/**
+ * True when a title offers one of those things: it's named before "for", or anywhere in a title
+ * that starts with "For" ("For iPhone 15 Clear Case"). Not "Screws for iPhone 15 case".
+ */
+export function offersThing(title: string, things: ReadonlySet<string>): boolean {
+  if (things.size === 0) return false;
+  const t = tokens(title);
+  const at = forWordAt(t, 0) ? -1 : forAfterStart(t);
+  return (at < 0 ? t : t.slice(0, at)).some((w) => things.has(singular(w)));
+}
+
 const NUMBER_WORDS: Record<string, number> = {
   two: 2,
   three: 3,
