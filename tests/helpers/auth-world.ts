@@ -12,7 +12,7 @@ import { OPS } from "../../src/ops/registry.ts";
 import { createEnv, memoryInstanceStore } from "../../src/services/env.ts";
 import { ensureOwner } from "../../src/services/setup.ts";
 import { T0 } from "./db.ts";
-import { makeTempDir, onTempCleanup } from "./tmp.ts";
+import { closeAtCleanup, makeTempDir } from "./tmp.ts";
 
 export const PEER = "x-test-peer";
 
@@ -31,7 +31,7 @@ export interface ReqOpts {
 export function authWorld(config: unknown = {}) {
   const dir = makeTempDir("auth");
   const db = openDatabase(join(dir, "dealscope.db"));
-  onTempCleanup(() => db.close());
+  closeAtCleanup(db);
   migrate(db, { backupsDir: dir });
   let t = Date.parse(T0);
   const now = () => new Date(t);

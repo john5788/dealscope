@@ -6,12 +6,12 @@ import { join } from "node:path";
 import { openDatabase } from "../src/db/connection.ts";
 import { currentVersion, MigrationError, migrate, schemaDrift } from "../src/db/migrate.ts";
 import { MIGRATIONS } from "../src/db/migrations/index.ts";
-import { makeTempDir, onTempCleanup, REPO_ROOT } from "./helpers/tmp.ts";
+import { closeAtCleanup, makeTempDir, REPO_ROOT } from "./helpers/tmp.ts";
 
 function freshDb(): { db: Database; dir: string } {
   const dir = makeTempDir("db");
   const db = openDatabase(join(dir, "dealscope.db"));
-  onTempCleanup(() => db.close());
+  closeAtCleanup(db);
   return { db, dir };
 }
 

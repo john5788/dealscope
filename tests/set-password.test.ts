@@ -20,14 +20,14 @@ import { allowedHosts, InstanceConfigSchema } from "../src/domain/instance-confi
 import { ensureOwner } from "../src/services/setup.ts";
 import { authWorld } from "./helpers/auth-world.ts";
 import { T0 } from "./helpers/db.ts";
-import { makeTempDir, onTempCleanup, REPO_ROOT } from "./helpers/tmp.ts";
+import { closeAtCleanup, makeTempDir, REPO_ROOT } from "./helpers/tmp.ts";
 
 const PW = "correct horse battery";
 
 function freshDb(): Database {
   const dir = makeTempDir("set-password");
   const db = openDatabase(join(dir, "dealscope.db"));
-  onTempCleanup(() => db.close());
+  closeAtCleanup(db);
   migrate(db, { backupsDir: dir });
   ensureOwner(db);
   return db;

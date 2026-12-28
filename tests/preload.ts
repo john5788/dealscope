@@ -3,4 +3,5 @@
 import { afterAll } from "bun:test";
 import { cleanupTempDirs } from "./helpers/tmp.ts";
 
-afterAll(cleanupTempDirs);
+// Longer than Bun's 5 seconds: it closes and deletes what every test made.
+afterAll(cleanupTempDirs, 60_000);

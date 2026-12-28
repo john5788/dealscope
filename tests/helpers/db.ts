@@ -7,14 +7,14 @@ import { migrate } from "../../src/db/migrate.ts";
 import { linkListing, recordSighting } from "../../src/db/repo/listings.ts";
 import { getRun } from "../../src/db/repo/runs.ts";
 import { insertUser, insertUserSettings } from "../../src/db/repo/users.ts";
-import { makeTempDir, onTempCleanup } from "./tmp.ts";
+import { closeAtCleanup, makeTempDir } from "./tmp.ts";
 
 export const T0 = "2026-12-13T10:00:00.000Z";
 
 export function testDb(): { db: Database; owner: number; friend: number } {
   const dir = makeTempDir("db");
   const db = openDatabase(join(dir, "dealscope.db"));
-  onTempCleanup(() => db.close());
+  closeAtCleanup(db);
   migrate(db, { backupsDir: dir });
   const owner = insertUser(db, {
     username: "owner",

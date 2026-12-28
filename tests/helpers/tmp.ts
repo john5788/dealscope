@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Tests write only inside the repo (design §4.4): each gets its own folder under .test-tmp/.
+import type { Database } from "bun:sqlite";
 import { mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -9,9 +10,13 @@ export const TEST_TMP = join(REPO_ROOT, ".test-tmp");
 const made: string[] = [];
 const closers: Array<() => void> = [];
 
-/** Register something to close (e.g. a SQLite handle) before the temp folders are deleted. */
-export function onTempCleanup(close: () => void): void {
-  closers.push(close);
+/**
+ * Close a test's database before the temp folders are deleted. It's thrown away, so it never waits
+ * for the disk: hundreds of them closing at the end took over 5 seconds on a slow one.
+ */
+export function closeAtCleanup(db: Database): void {
+  db.run("PRAGMA synchronous = OFF");
+  closers.push(() => db.close());
 }
 
 /**
