@@ -25,11 +25,12 @@ import {
 import { FOR_REACH, forWordAt, unitCount } from "./text.ts";
 
 /**
- * The version of the classification rules (this file and the text normalization it uses). Bump it
- * whenever a change would sort a listing differently: at startup, listings classified under older
- * rules are classified again, so an upgrade applies new rules without a manual re-check.
+ * The version of the classification rules (this file and the text normalization it uses) and of the
+ * condition signals read with them (conditions.ts). Bump it whenever a change would sort a listing
+ * differently or read its condition differently: at startup, listings classified under older rules
+ * are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 15;
+export const CLASSIFY_RULES = 16;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {

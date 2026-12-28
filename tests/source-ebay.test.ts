@@ -327,6 +327,15 @@ describe("details, availability, comps and catalog samples", () => {
     (r: HttpRequest) =>
       r.url.includes("/buy/browse/v1/item/") ? { status, body } : undefined;
 
+  test("details: a store template's styling and scripts aren't part of the description", async () => {
+    const item = JSON.parse(fixture("ebay", "item.json")) as Record<string, unknown>;
+    item.description =
+      "<style>.style1 { border-style: solid; }</style><script>var a = 1;</script><p>Lightly used.</p><p>With charger.</p>";
+    const { http } = api(undefined, itemRoute(JSON.stringify(item)));
+    const d = await ebay.details?.(ref, ctx(http));
+    expect(d?.description).toBe("Lightly used. With charger.");
+  });
+
   test("details: item specifics, MPN, category, photos, plain-text description, no seller", async () => {
     const { http, requests } = api(undefined, itemRoute(fixture("ebay", "item.json")));
     const d = await ebay.details?.(ref, ctx(http));

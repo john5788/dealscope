@@ -286,7 +286,10 @@ function toListing(item: Json): RawListing | null {
 
 function htmlToText(html: string): string {
   const spaced = html.replace(/<\/(p|div|li|h[1-6]|tr)>|<br\s*\/?>/gi, " ");
-  return load(spaced).text().replace(/\s+/g, " ").trim();
+  const $ = load(spaced);
+  // A store's template carries its styling along, which reads as text.
+  $("style, script, noscript, template").remove();
+  return $.root().text().replace(/\s+/g, " ").trim();
 }
 
 // ---------------------------------------------------------------- search

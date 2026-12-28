@@ -845,7 +845,17 @@ These are kept on the listing, separate from product identity:
 - shutter count, battery health
 - bundled extras, such as extra batteries, bands or a charger
 
-They come from titles and descriptions (rules), from Claude's reading of details and photos, and from factual feedback. Each has a source and a confidence, like claims. They feed ranking, and "for parts", damaged and scam-flagged listings are left out of comparables.
+They come from titles and descriptions (rules), from Claude's reading of details and photos, and from factual feedback.
+
+The wording rules are about English, never about a kind of product:
+- **A "no" covers its whole list:** "no dents or cracks", "never altered or damaged".
+- **A word with another meaning counts only in the sense meant:** not "Red Dead Redemption", "dead stock", boots "broken in" or "no power cord".
+- **"As is" on a new item means no returns,** not that it's broken.
+- **In a description, a store's policies and advice aren't about the item:** "if an item arrives damaged", "AS-IS items cannot be returned", "all parts are sold as is". Only the words near the match, in its own sentence, are read, and "sold as is, no returns" still counts, because it's about this sale.
+
+Checked on 748 live eBay descriptions of 32 kinds of product (December 2026): of the new items, 5 of 256 read as for parts (12 before) and 2 as damaged (14 before); of the 157 for-parts ones whose descriptions said so, all but one still do, and that one said only "no power cord". A change to these rules bumps `CLASSIFY_RULES`, so saved listings are read again at startup.
+
+Each has a source and a confidence, like claims. They feed ranking, and "for parts", damaged and scam-flagged listings are left out of comparables.
 
 ### 7.7 eBay data rules
 
