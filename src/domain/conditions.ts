@@ -146,14 +146,14 @@ const A_REPLICA =
 
 /**
  * What says each signal. Words that often mean something else count only in the sense meant: "dead"
- * as a fault ("is dead", "dead battery"), not a name or a term ("Red Dead Redemption", "dead blow
- * hammer", "dead stock", "dead on arrival"); not boots "broken in", nor "no power cord".
+ * as a fault ("is dead", "dead battery"), not a name or a term ("Red Dead Redemption", "The Walking
+ * Dead Board Game", "dead blow hammer", "dead stock", "dead on arrival"); not boots "broken in", nor "no power cord".
  */
 const PHRASES: { signal: ConditionSignal; pattern: RegExp }[] = [
   {
     signal: "for_parts",
     pattern:
-      /\b(for parts(?! (replacement|and labou?r|& labou?r)\b)|(?<!\b(?:select|selected|certain|some|specific|eligible) )parts only|parts or repair|for repair(?! (work|jobs?|shops?|kits?)\b)|not working|doesn'?t work|does not work|won'?t (turn|power) on|broken(?![- ]in\b(?! (two|half|pieces|places)\b))|no power(?! (\w+ )?(cords?|cables?|supply|supplies|adapters?|adaptors?|bricks?|leads?|plugs?|packs?|banks?|tools?)\b)|((is|are|was|it'?s|its|completely|totally|battery|batteries) dead\b(?![- ](on|stock|blow|center|centre)\b)|dead (battery|batteries|unit|motor|screen|board)))\b/g,
+      /\b(for parts(?! (replacement|and labou?r|& labou?r)\b)|(?<!\b(?:select|selected|certain|some|specific|eligible) )parts only|parts or repair|for repair(?! (work|jobs?|shops?|kits?)\b)|not working|doesn'?t work|does not work|won'?t (turn|power) on|broken(?![- ]in\b(?! (two|half|pieces|places)\b))|no power(?! (\w+ )?(cords?|cables?|supply|supplies|adapters?|adaptors?|bricks?|leads?|plugs?|packs?|banks?|tools?)\b)|((is|are|was|it'?s|its|completely|totally|battery|batteries) dead\b(?![- ](on|stock|blow|center|centre)\b)|dead (battery|batteries|unit|motor|screen(?![- ]?print)|board(?![- ]?(games?|books?)\b))))\b/g,
   },
   {
     signal: "for_parts",

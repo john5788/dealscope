@@ -66,6 +66,8 @@ const titles = [
     "Storage rack for 6 Milwaukee M18 batteries",
     "Dining Table for 6 with Bench",
     "Side table $35, two for $59",
+    "Dining Table by a Danish Designer for Ikea, 1990s",
+    "PS games $10 each, $50 for all 5",
   ]),
 ].sort();
 
@@ -81,8 +83,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 22,
-      answers: "560eafad28e99eea",
+      rules: 23,
+      answers: "3963923ee32997f6",
     });
   });
 });

@@ -875,6 +875,16 @@ describe("accessories, by how they're phrased", () => {
       expect([title, run(title).flags]).toEqual([title, []]);
   });
 
+  test("nor is a decade a model, or a price for all of them", () => {
+    for (const title of [
+      "Dining Table by a Danish Designer for Ikea, 1990s",
+      "Console Table by a Studio for Zanotta, Italy, 1970s",
+      "Murano lamp for Mazzega 60s",
+      "PS games $10 each, $50 for all 5",
+    ])
+      expect([title, run(title).flags]).toEqual([title, []]);
+    expect(run("Wall rack for Ikea 1990s KX4").flags).toEqual(["accessory"]);
+  });
   test("nor is what's sold for a price", () => {
     for (const title of ["Side table $35 ea. or two for $59", "Folding cart (2 for $1,200)"])
       expect([title, run(title).flags]).toEqual([title, []]);

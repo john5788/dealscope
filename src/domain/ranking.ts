@@ -23,7 +23,8 @@ export const RANKING_WEIGHTS = {
   outlierPrice: 10,
   /**
    * Without a comparable, a price under this share of the search's typical one is treated like an
-   * outlier: a placeholder ($1), another item, a scam or a broken unit.
+   * outlier: a placeholder ($1), another item, a scam or a broken unit. Where the prices vary a lot,
+   * it's called one only when it's also far below the cheaper ones (usualLow).
    */
   peerOutlierShare: 0.3,
   /**
@@ -187,6 +188,25 @@ const BAD_STATES = ["damaged", "for_parts", "bad_condition"] as const;
 const money = (n: number) => `$${Math.round(n)}`;
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 
+/** Fewer prices than this don't show how much they vary. */
+const SPREAD_MIN_PRICES = 8;
+/** How many times the middle half's spread below its low end a price must be to stand out. */
+const SPREAD_REACH = 1.5;
+
+/**
+ * Below this, a price stands out from a search's others: the usual test for outliers (one and a
+ * half times the middle half's spread below its low end), on ratios, as prices go. Phones at $425
+ * to $609 make $10 stand out; bikes at $95 to $500 don't make $50 stand out, only $1. Infinity when
+ * there are too few to tell.
+ */
+export function usualLow(prices: readonly number[]): number {
+  if (prices.length < SPREAD_MIN_PRICES) return Number.POSITIVE_INFINITY;
+  const sorted = [...prices].sort((a, b) => a - b);
+  const at = (share: number) => sorted[Math.floor(sorted.length * share)] as number;
+  const low = at(0.25);
+  return low / (at(0.75) / low) ** SPREAD_REACH;
+}
+
 export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Score {
   const reasons: string[] = [];
   const warnings: string[] = [];
@@ -310,9 +330,14 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       total < w.peerOutlierShare * against.price
     ) {
       pricePoints = w.outlierPrice;
-      priceWarnings.push(
-        "far below the other results: a placeholder price, another item, a scam or a broken unit",
-      );
+      if (total < usualLow(input.peerPrices))
+        priceWarnings.push(
+          "far below the other results: a placeholder price, another item, a scam or a broken unit",
+        );
+      else
+        priceReasons.push(
+          "much cheaper than most of these results, whose prices vary a lot: maybe another kind of item",
+        );
     } else if (against) {
       const ratio = total / against.price;
       const full = clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);

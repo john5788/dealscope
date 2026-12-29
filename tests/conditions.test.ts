@@ -42,6 +42,9 @@ describe("condition signals", () => {
   test("words that mean something else in ordinary titles", () => {
     for (const title of [
       "Red Dead Redemption 2 PS4 disc",
+      "The Walking Dead Board Game",
+      "Evil Dead 2 Dead Board Games lot",
+      "Grateful Dead Screen Print Poster",
       "Estwing dead blow hammer 2 lb",
       "Denim jacket dead stock 1980s",
       "Leather boots, nicely broken in, size 10",
@@ -51,6 +54,8 @@ describe("condition signals", () => {
       expect(signals(title)).toEqual([]);
     expect(signals("Laptop is dead")).toEqual(["for_parts"]);
     expect(signals("Drill with a dead battery")).toEqual(["for_parts"]);
+    expect(signals("Game console, dead board")).toEqual(["for_parts"]);
+    expect(signals("Phone with a dead screen")).toEqual(["for_parts"]);
     expect(signals("Amplifier, no power")).toEqual(["for_parts"]);
     expect(signals("Watch broken in two places")).toEqual(["for_parts"]);
   });

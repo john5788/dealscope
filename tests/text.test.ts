@@ -347,6 +347,48 @@ describe('forTheSearched after a bare "fit" or "compatible"', () => {
   });
 });
 
+describe("forTheSearched: the searched item, said the other way round", () => {
+  test("a table for dining is a dining table", () => {
+    expect(forTheSearched("dining table", "Oak Desk Table for dining, office, den")).toBeNull();
+    expect(forTheSearched("gaming chair", "Chairs for gaming, set of 2")).toBeNull();
+    expect(
+      forTheSearched("cookware set", "Induction Compatible Stainless Steel Cookware Set"),
+    ).toBeNull();
+  });
+  test("another item for it, or one for a model, is still an accessory", () => {
+    expect(forTheSearched("dining table", "Four Chairs for Dining Table")).toBe("dining");
+    expect(forTheSearched("bob double stroller", "Double Stroller Organizer for BOB")).toBe("bob");
+    expect(forTheSearched("milwaukee m12 battery", "3.0Ah Battery for Milwaukee M12")).toBe("m12");
+    expect(forTheSearched("ipad", "Smart Folio for iPad")).toBe("ipad");
+  });
+});
+
+describe('a search with its own "for"', () => {
+  const offers = (query: string, title: string) =>
+    offersThing(title, thingsSearchedFor(query, [title]));
+  test('says what it\'s for: the word before "for", however few titles come back', () => {
+    expect([...thingsSearchedFor("case for iphone 15", [])]).toEqual(["case"]);
+    expect(offers("case for iphone 15", "Clear Case for Apple iPhone 15")).toBe(true);
+    expect(offers("cases 2 pack for iphone 15", "For iPhone 15 Clear Case")).toBe(true);
+    expect(offers("case for iphone 15", "Screen protector for iPhone 15")).toBe(false);
+    expect(offers("batteries for milwaukee m12", "3.0Ah Battery for Milwaukee M12")).toBe(true);
+    expect(offers("boxes for brand x 200", "Box for Brand X 200")).toBe(true);
+  });
+  test("or how a name starts", () => {
+    for (const title of [
+      "need for speed carbon ps3",
+      "Need for Speed Hot Pursuit 2",
+      "PS2 Need For Speed Underground 2",
+    ])
+      expect([title, offers("need for speed", title)]).toEqual([title, true]);
+    expect(offers("need for speed", "Steering wheel for Need for Speed PS3")).toBe(false);
+  });
+  test("not who it's for, nor a name that only ends in one", () => {
+    expect(thingsSearchedFor("jacket for men", []).size).toBe(0);
+    expect(thingsSearchedFor("honda fit 2015", []).size).toBe(0);
+  });
+});
+
 describe("thingsSearchedFor: a search for an accessory", () => {
   const cases = [
     "Clear Case for iPhone 15",
@@ -543,6 +585,33 @@ describe("isWantedAd: someone buying, on a classifieds site", () => {
     ])
       expect([title, ad(title)]).toEqual([title, true]);
   });
+  test("looking for something, with no real price or as a label", () => {
+    for (const title of [
+      "Looking for an old board game",
+      "LOOKING FOR USED SHELVING in the area",
+      "In search of marionette puppets",
+      "ISO mountain bike",
+    ]) {
+      expect([title, ad(title, null), ad(title, 1)]).toEqual([title, true, true]);
+      // A book's name opens like that too, and an amplifier "looking for the right person".
+      expect([title, ad(title, 20)]).toEqual([title, false]);
+    }
+    expect(ad("Looking for: a crib")).toBe(true);
+    expect(ad("ISO: vintage doll")).toBe(true);
+  });
+  test("but not someone selling who opens like that", () => {
+    for (const title of [
+      "Looking for a new home: two bookcases",
+      "Looking for good homes, free plants",
+      "Looking for trades, mountain bike",
+      "Looking for the perfect stocking stuffers?",
+      "Looking for a bike? We have 20 in stock",
+      "ISO 9001 manual",
+      "Isolation transformer",
+      "Cat looking for a lap",
+    ])
+      expect([title, ad(title, 0)]).toEqual([title, false]);
+  });
   test('"wanted" elsewhere counts only without a real price', () => {
     for (const title of [
       "Old beer cans wanted",
@@ -578,6 +647,7 @@ describe("isWantedAd: someone buying, on a classifieds site", () => {
   });
   test("a search with those words is for them", () => {
     expect(searchesForAds("azure wanted perfume")).toBe(true);
+    expect(searchesForAds("looking for a star book")).toBe(true);
     expect(searchesForAds("mountain bike")).toBe(false);
   });
 });

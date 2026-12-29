@@ -145,6 +145,32 @@ describe("results that aren't for sale, or are given away", () => {
     expect(row("p1")?.warnings.join()).toMatch(/placeholder price/);
   });
 
+  test('a search with its own "for" finds what it names', async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    w.facebook.script = [
+      page(
+        item("g1", 12, "need for speed carbon ps3"),
+        item("g2", 15, "Need for Speed Hot Pursuit 2"),
+        item("g3", 14, "Steering wheel for Need for Speed PS3"),
+      ),
+      page(
+        item("c1", 12, "Clear Case for iPhone 15"),
+        item("c2", 15, "Screen protector for iPhone 15"),
+      ),
+    ];
+    const accessories = async (query: string) => {
+      const s = await w.call<{ id: number }>("create_search", w.owner, { query });
+      await w.call("run_search", w.owner, { searchId: s.id });
+      const r = await w.call<Results>("get_results", w.owner, { searchId: s.id });
+      return r.items
+        .filter((i) => i.reasons.some((x) => x.startsWith("an accessory")))
+        .map((i) => i.title);
+    };
+    expect(await accessories("need for speed")).toEqual(["Steering wheel for Need for Speed PS3"]);
+    expect(await accessories("case for iphone 15")).toEqual(["Screen protector for iPhone 15"]);
+  });
+
   test("eBay takes no wanted ads: there, the words are an item's name", async () => {
     const w = opsWorld({ sources: [] });
     const ebay = fakeSource("ebay");

@@ -323,6 +323,34 @@ describe("adjustments", () => {
     );
   });
 
+  test("where prices vary a lot, a cheap one isn't called a scam, nor credited", () => {
+    const scam =
+      "far below the other results: a placeholder price, another item, a scam or a broken unit";
+    const cheaper =
+      "much cheaper than most of these results, whose prices vary a lot: maybe another kind of item";
+    // $45 to $2,500: a $50 bike is an ordinary cheap one, a $1 one isn't.
+    const bikes = [45, 60, 95, 120, 175, 200, 350, 500, 900, 2500];
+    const bike = (price: number, peerPrices = bikes) =>
+      rank(
+        base({
+          query: "mountain bike",
+          title: "Mountain Bike",
+          comparable: null,
+          identity: "unknown",
+          peerPrices,
+          price,
+        }),
+      );
+    expect(bike(50).warnings).toEqual([]);
+    expect(bike(50).reasons).toContain(cheaper);
+    expect(bike(1).warnings).toContain(scam);
+    expect(bike(1).value).toBe(bike(50).value);
+    expect(bike(50).value).toBeLessThan(bike(200).value);
+    // Prices close together: the same $50 stands out. So it does among too few to tell.
+    expect(bike(50, [425, 450, 480, 500, 500, 520, 560, 609, 650]).warnings).toContain(scam);
+    expect(bike(50, [60, 200, 500, 2500]).warnings).toContain(scam);
+  });
+
   test("every 👎 costs at least a bare one, whatever its reasons", () => {
     for (const r of ["not_my_spec", "too_far"]) {
       expect(delta({ mine: { vote: -1, reasons: [r] } })).toBe(-40);

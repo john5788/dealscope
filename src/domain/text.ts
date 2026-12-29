@@ -300,6 +300,8 @@ const A_COUNT = /^(?:packs?|pk|pcs?|pieces?|count|ct)$/;
 export const FOR_REACH = 3;
 
 const isYear = (token: string | undefined) => /^(?:19|20)\d\d$/.test(token ?? "");
+/** "Table by a designer for Ikea, 1990s": when, not a model. */
+const A_DECADE = /^(?:(?:19|20)\d|\d)0s$/;
 
 /** Where what follows the "for" at tokens[i] ends: a few words on, past a model's years ("for 2009 2010 Ford F-150"). */
 function forReach(tokens: readonly string[], i: number, words = FOR_REACH): number {
@@ -310,12 +312,12 @@ function forReach(tokens: readonly string[], i: number, words = FOR_REACH): numb
 
 /**
  * Where the number right after tokens[i] ends, or -1: "for 6", "for 4-6", "for 6 or 8", "for up to
- * 10". Three numbers in a row are a list of models ("for 6 7 8").
+ * 10", "$50 for all 5". Three numbers in a row are a list of models ("for 6 7 8").
  */
 function numberAfter(tokens: readonly string[], i: number): number {
   const small = (t: string | undefined) => /^[1-9]\d?$/.test(t ?? "");
   let j = i + 1;
-  while (/^(?:up|to|about|around|over|under)$/.test(tokens[j] ?? "")) j++;
+  while (/^(?:up|to|about|around|over|under|all)$/.test(tokens[j] ?? "")) j++;
   if (!small(tokens[j])) return -1;
   j++;
   if (/^(?:to|or|and)$/.test(tokens[j] ?? "") && small(tokens[j + 1])) j += 2;
@@ -354,13 +356,22 @@ const forTokens = (title: string) =>
  * Pack for M12 tools"): the item is the thing itself, said again for what it fits, as the
  * classifier reads it. A "for" word that was itself searched is part of the name ("honda fit"),
  * but "Lamps Fit 2015 Honda Fit", with nothing searched before it, says what they're for. After a
- * bare "fit" or "compatible" in a title that already has a searched word, only a model number is
- * what it's for: "Nike Therma Fit Jacket" is a jacket, "Dyson V11 Compatible Filter" a filter.
+ * bare "fit" in a title that already has a searched word, and after a bare "compatible", only a
+ * model number is what it's for: "Nike Therma Fit Jacket" is a jacket, "Dyson V11 Compatible
+ * Filter" a filter, "Induction Compatible Cookware Set" cookware. The searched item "for" another
+ * of the search's words is the same thing said the other way round: a "Table for dining" in a
+ * search for "dining table". With a model number it isn't ("Battery for Milwaukee M12"), and a
+ * maker the catalog knows is caught there.
  */
 export function forTheSearched(query: string, title: string): string | null {
+  return searchedAfterFor(query, title, true);
+}
+
+function searchedAfterFor(query: string, title: string, otherWayRound: boolean): string | null {
   const q = new Set(
     tokens(query).filter((t) => /^[a-z]{3,}$/.test(t) || (/\d/.test(t) && t.length <= 6)),
   );
+  const items = new Set([...q].filter((w) => !/\d/.test(w)).map(singular));
   const t = forTokens(title);
   for (let i = 1; i < t.length; i++) {
     if (!forWordAt(t, i)) continue;
@@ -370,9 +381,12 @@ export function forTheSearched(query: string, title: string): string | null {
     if (q.has(word) && (word !== "fit" || named)) continue;
     const bare =
       word === "fit" || (word === "compatible" && !/^(?:with|for|to)$/.test(t[i + 1] ?? ""));
+    const numbersOnly =
+      (bare && (named || word === "compatible")) ||
+      (otherWayRound && word === "for" && items.has(itemBefore(t, i)));
     const hits = t
       .slice(i + 1, forReach(t, i))
-      .filter((w) => q.has(w) && !before.has(w) && !(bare && named && !/\d/.test(w)));
+      .filter((w) => q.has(w) && !before.has(w) && !(numbersOnly && !/\d/.test(w)));
     const hit = hits.find((w) => !isYear(w)) ?? hits[0];
     if (hit) return hit;
   }
@@ -383,7 +397,7 @@ export function forTheSearched(query: string, title: string): string | null {
  * Where what a title is "for" is named, without a search: a word `known` to the catalog (a brand,
  * a line) or a model number, within a few words after "for" ("Protector for Garmin Fenix 8"); -1
  * when there's none. A bare "fit" is too weak a sign with only a number after it ("2015 Honda Fit
- * EX 4D", "Dri-fit Academy Pro 24"). A year isn't a model ("An Eye for an Eye 1981"), but several
+ * EX 4D", "Dri-fit Academy Pro 24"). A year isn't a model ("An Eye for an Eye 1981"), nor is a decade, but several years
  * right after "for" are a model's years ("spoiler for 2006-2011"). Nor is a count ("3 Pack"), nor
  * an anniversary, or anything after it ("for Disney 100th 43227"); a "10th Gen" is. A small number
  * right after "for" is how many it's for ("Dining Table for 6 with Bench"): after it, only a known
@@ -406,7 +420,7 @@ export function namedAfterFor(
       const t = tokens[j] as string;
       const next = tokens[j + 1] ?? "";
       if (j < near && known(t)) return j;
-      if (!numbers || !/\d/.test(t) || isYear(t)) continue;
+      if (!numbers || !/\d/.test(t) || isYear(t) || A_DECADE.test(t)) continue;
       if (counted && (!/[a-z]/.test(t) || unitOf(t))) continue;
       if (/^\d+(?:st|nd|rd|th)$/.test(t) && !/^gen/.test(next)) break;
       if (!(/^\d+$/.test(t) && A_COUNT.test(next) && tokens[j + 2] !== "of")) return j;
@@ -415,13 +429,20 @@ export function namedAfterFor(
   return -1;
 }
 
-/** "Cases" and "case" are the same thing. */
-const singular = (word: string) => word.replace(/(?<=..)s$/, "");
+/** "Cases" and "case", "batteries" and "battery" are the same thing. */
+const singular = (word: string) =>
+  word.replace(/(?<=..(?:ch|sh|x))es$|(?<=..)s$/, "").replace(/(?<=..)(?:ie|y)$/, "i");
 /** Between the item's name and "for": "headlight kit for", "case 2 pack for". */
 const NOT_THE_ITEM = /\d|^(?:kits?|sets?|packs?|pcs?|pieces?|pairs?|lots?|new|replacements?)$/;
 /** What a listing opens with before it says what the item is: "Genuine OEM For …", "2 Pack For …". */
 const OPENING =
   /\d|^(?:sets?|packs?|pcs?|pieces?|pairs?|lots?|of|brand|new|genuine|original|authentic|oem|replacements?|aftermarket|premium|quality|high|top)$/;
+/** What the "for" at t[i] says the item is: "case" in "Case 2 Pack for iPhone 15". */
+function itemBefore(t: readonly string[], i: number): string {
+  let j = i - 1;
+  while (j >= 0 && (FOR_WORDS.has(t[j] as string) || NOT_THE_ITEM.test(t[j] as string))) j--;
+  return singular(t[j] ?? "");
+}
 /** Fewer titles than this say nothing about what was searched for. */
 const THING_MIN_TITLES = 5;
 /**
@@ -438,23 +459,25 @@ const forAfterStart = (t: readonly string[]) => t.findIndex((_, i) => i > 0 && f
  * 15 case". The word right before "for" is what an item is ("Clear Case for iPhone 15"), so when
  * the results' titles that are "for" what was searched often have a searched word there, that word
  * is what was searched for. A search for "bob double stroller" brings "Double Stroller Organizer
- * for BOB", an organizer: strollers were searched for, and it's an accessory.
+ * for BOB", an organizer: strollers were searched for, and it's an accessory. A search with its own
+ * "for" says it outright, whatever comes back: "case for iphone 15", and "need for speed", where
+ * it's how the name starts.
  */
 export function thingsSearchedFor(query: string, titles: Iterable<string>): ReadonlySet<string> {
-  const words = new Set(
-    tokens(query)
-      .filter((w) => /^[a-z]{3,}$/.test(w))
-      .map(singular),
+  const asked = tokens(query);
+  const at = asked.findIndex(
+    (w, i) => i > 0 && i < asked.length - 1 && w === "for" && forWordAt(asked, i),
   );
+  const said = at > 0 ? itemBefore(asked, at) : "";
+  if (/^[a-z]{3,}$/.test(said)) return new Set([said]);
+  const words = new Set(asked.filter((w) => /^[a-z]{3,}$/.test(w)).map(singular));
   const named = new Map<string, number>();
   let count = 0;
   for (const title of titles) {
-    if (forTheSearched(query, title) === null) continue;
+    if (searchedAfterFor(query, title, false) === null) continue;
     count++;
     const t = forTokens(title);
-    let i = forAfterStart(t) - 1;
-    while (i >= 0 && (FOR_WORDS.has(t[i] as string) || NOT_THE_ITEM.test(t[i] as string))) i--;
-    const item = singular(t[i] ?? "");
+    const item = itemBefore(t, forAfterStart(t));
     if (words.has(item)) named.set(item, (named.get(item) ?? 0) + 1);
   }
   if (count < THING_MIN_TITLES) return new Set();
@@ -574,6 +597,14 @@ const OPENS_WANTED =
 /** "Old beer cans wanted, any condition". Not "Need for Speed Most Wanted", "what you wanted". */
 const WANTED =
   /(?<!\b(?:most|the|not|you|we|i|ever|always|never) )\bwanted\b(?! (?:dead|posters?|signs?)\b)/;
+/** "Looking for a crib", "ISO crib" (in search of). Not "ISO 9001". */
+const OPENS_SEEKING =
+  /^[^\p{L}\p{N}]*(?:[Ll]ooking [Ff]or|LOOKING FOR|[Ii]n [Ss]earch [Oo]f|IN SEARCH OF|ISO)(?![\p{L}\p{N}])(?!\s*\d)/u;
+/** The same as a label, whatever the price: "Looking for: a crib", "ISO: crib". */
+const SEEKING_LABEL = /^\W*(?:looking for|in search of|iso)\s*:/i;
+/** Someone selling opens like that too: "Looking for a new home", "Looking for a bike? …". */
+const SEEKING_TO_SELL =
+  /^\W*(?:looking for|in search of|iso)\b(?:[^.!]*\?|[\s:]*(?:(?:an?|the|my|his|her|its|their|new|good|great|nice|better|loving|forever|serious) )*(?:homes?|owners?|buyers?|trades?|offers?)\b)/i;
 /** "iPhone buyer", "Cash buyer". Not "serious buyers only", "buyer pays shipping", "Buyer's Guide". */
 const NO_SUCH_BUYER_BEFORE =
   /^(?:serious|real|right|lucky|first|next|one|the|an?|any|no|to|for|by|from|good|new|another|last|each|per|every|free|potential|original|previous|prior|interested|motivated|ready|need|needs|find|same|single|our|my|your|dear|attention|all|other|perfect|only|local|home|time)$/;
@@ -584,14 +615,20 @@ const NO_SUCH_BUYER_AFTER =
  * Whether a title on a classifieds site is an ad from someone buying, not selling: "We buy iPads",
  * "iPhone Buyer - Cash", "WANTED: old bikes", "Want to buy a mountain bike". Only by how it's
  * worded. "Wanted" is also what films, games and perfumes are called: with a real price (over $1)
- * it counts only as a heading ("WANTED …", "Wanted: …"), without one anywhere. "WTB" counts only as
- * a label ("WTB: iPhone"), since it's also a maker of bike parts.
+ * it counts only as a heading ("WANTED …", "Wanted: …"), without one anywhere. "Looking for …" also
+ * starts a book's name, so it too counts with a real price only as a label. "WTB" counts only as a
+ * label ("WTB: iPhone"), since it's also a maker of bike parts.
  */
 export function isWantedAd(title: string, price: number | null = null): boolean {
   const words = tokens(title);
   const text = words.join(" ");
   if (THEY_BUY.test(text) || TO_BUY.test(text) || OPENS_AS_ONE.test(text)) return true;
   if (OPENS_WANTED.test(title) || ((price ?? 0) <= 1 && WANTED.test(text))) return true;
+  if (
+    (SEEKING_LABEL.test(title) || ((price ?? 0) <= 1 && OPENS_SEEKING.test(title))) &&
+    !SEEKING_TO_SELL.test(title)
+  )
+    return true;
   if (/(?:^|[^\w])wtb\s*[:\])]/i.test(title)) return true;
   return words.some((w, i) => {
     if (w !== "buyer" && w !== "buyers") return false;
@@ -603,7 +640,7 @@ export function isWantedAd(title: string, price: number | null = null): boolean 
 
 /** A search with these words is for them ("azzaro wanted"): there, they don't make a wanted ad. */
 export function searchesForAds(query: string): boolean {
-  return tokens(query).some((w) => /^(?:wanted|buy|buying|buyers?|wtb)$/.test(w));
+  return tokens(query).some((w) => /^(?:wanted|buy|buying|buyers?|wtb|looking|iso)$/.test(w));
 }
 
 /**
