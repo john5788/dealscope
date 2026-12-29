@@ -205,7 +205,15 @@ describe("parsing results", () => {
   test("places come from the JSON-LD with their state, matched by title in page order", async () => {
     // The cards name the town alone ("Round Rock"), which can't be placed (design §6.3).
     const gps = (await run()).filter((l) => l.title === "Garmin gps");
-    expect(gps.map((l) => l.location)).toEqual(["Kyle", "Buda, TX"]);
+    // Where the JSON-LD names none, the card's town is the one near the page's other postings.
+    expect(gps.map((l) => l.location)).toEqual(["Kyle, TX", "Buda, TX"]);
+  });
+
+  test("a town that isn't near them stays as it's written", async () => {
+    const page = fixture("craigslist", "search.html").replaceAll("Kyle", "north side / 512");
+    const { http } = fakeHttp(() => ({ body: page }));
+    const listings = (await craigslist.search(query(), ctx(http))).listings;
+    expect(listings.map((l) => l.location)).toContain("north side / 512");
   });
 
   test("listings sharing a title stay separate (review decision 5)", async () => {

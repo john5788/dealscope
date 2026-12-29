@@ -102,6 +102,8 @@ export interface SourceEnv {
 export interface SourceContext {
   http: HttpClient;
   env: SourceEnv;
+  /** The site says its own daily limit is used up: nothing is asked of it again until then. */
+  usedUpUntil?: ((until: string) => void) | undefined;
 }
 
 export {
@@ -115,6 +117,8 @@ export {
 export interface Source<S = unknown> {
   name: SourceName;
   displayName: string;
+  /** Where the site's own daily limit resets at midnight; UTC when it has none. */
+  dayZone?: string;
   capabilities: ReadonlySet<Capability>;
   /** This source's own options, with defaults and labels (design §6.3). */
   settings: z.ZodType<S>;

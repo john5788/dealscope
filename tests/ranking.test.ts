@@ -268,6 +268,43 @@ describe("adjustments", () => {
     );
   });
 
+  test("a wanted ad sells nothing: far down, and its price isn't judged", () => {
+    const q = { query: "sony a7 iv", comparable: null, peerPrices: [1400, 1500, 1600, 1700] };
+    const title = "We buy Sony a7 IV cameras";
+    const ad = rank(
+      base({ ...q, title, price: 1, firstPrice: 1, identity: "unknown", flags: ["wanted_ad"] }),
+    );
+    const sale = rank(base({ ...q, title, price: 1500, identity: "unknown" }));
+    expect(ad.reasons).toContain("a wanted ad: someone buying, not selling");
+    expect(ad.reasons).toContain("not judged: a wanted ad's price isn't an asking price");
+    expect(ad.warnings).toEqual([]);
+    expect(ad.value).toBe(0);
+    expect(sale.value).toBeGreaterThan(40);
+  });
+
+  test("given away, when the title says so: free, not a placeholder or a scam", () => {
+    const q = {
+      query: "dining table",
+      comparable: null,
+      identity: "unknown" as const,
+      peerPrices: [150, 200, 250, 300],
+    };
+    const warning =
+      "far below the other results: a placeholder price, another item, a scam or a broken unit";
+    const free = rank(base({ ...q, title: "FREE: Round Dining Table & 3 Chairs", price: 0 }));
+    expect(free.reasons).toContain("free");
+    expect(free.warnings).toEqual([]);
+    const plain = rank(base({ ...q, title: "Round Dining Table & 3 Chairs", price: 0 }));
+    expect(plain.warnings).toContain(warning);
+    expect(free.value).toBeGreaterThan(plain.value);
+    // "Free" with a real price, or something else free, changes nothing.
+    const delivery = rank(base({ ...q, title: "Dining Table, FREE DELIVERY", price: 0 }));
+    expect(delivery.warnings).toContain(warning);
+    // A known product's own range still warns: a $0 one is worth a second look.
+    const known = rank(base({ title: "FREE Garmin Fenix 8 51mm", price: 0, outlier: true }));
+    expect(known.warnings.join()).toMatch(/possible scam/);
+  });
+
   test("far below the search's other prices, without a comparable, is treated as an outlier", () => {
     const q = { query: "sony a7 iv", comparable: null, peerPrices: [1400, 1500, 1600, 1700] };
     const placeholder = rank(base({ ...q, title: "Sony a7 IV body", price: 1 }));

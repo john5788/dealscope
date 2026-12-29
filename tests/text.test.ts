@@ -6,11 +6,14 @@ import {
   conditionFromTitle,
   forTheSearched,
   isModelTokenMismatch,
+  isWantedAd,
   modelCheck,
   modelMismatch,
   normalizeText,
+  offeredFree,
   offersThing,
   parsePrice,
+  searchesForAds,
   thingsSearchedFor,
   titleSimilarity,
   unitCount,
@@ -236,6 +239,17 @@ describe("isModelTokenMismatch", () => {
       expect(modelCheck(q, title)).toMatchObject({ mismatch: null, unstated: { model: true } });
     expect(modelMismatch("osmo pocket 4p", "DJI Osmo Pocket 4 camera")).toEqual({ kind: "number" });
   });
+  test("another part number of the same series, in digits alone, is another product", () => {
+    const kind = (q: string, t: string) => modelCheck(q, t).mismatch?.kind ?? null;
+    expect(kind("milwaukee 48-11-1850", "Milwaukee M18 5.0 Battery 48-11-1840")).toBe("number");
+    expect(kind("48-11-1850", "Milwaukee 48111840 battery")).toBe("number");
+    expect(kind("bosch 0601912460", "Bosch 0601912461 drill")).toBe("number");
+    // Named among others, or a number of another kind.
+    expect(kind("48-11-1850", "Milwaukee battery 48-11-1840 48-11-1850")).toBeNull();
+    expect(kind("48-11-1850", "Milwaukee 48-11-1850 battery, call 555-010-1234")).toBeNull();
+    expect(kind("bosch 0601912460", "Bosch drill, barcode 4059952512345")).toBeNull();
+    expect(modelCheck("bosch 0601912460", "Bosch drill").unstated.model).toBe(true);
+  });
   test("tokens split by punctuation still match", () => {
     expect(isModelTokenMismatch("wh-1000xm5", "Sony WH 1000XM5")).toBe(false);
   });
@@ -274,6 +288,19 @@ describe("forTheSearched", () => {
     expect(forTheSearched("nike jacket men", "Nike Windrunner Jacket for Men")).toBeNull();
     expect(forTheSearched("lego kids 10", "LEGO Set for Kids 10+")).toBeNull();
     expect(forTheSearched("blu-ray 10", "Blu-ray movies, 3 for $10")).toBeNull();
+  });
+  test("not when it's for a number of people, however it's written", () => {
+    for (const title of [
+      "Dome Tent for 6 People",
+      "Dome tent for 4-6 people",
+      "Dome tent for 4 to 6 persons",
+      "Dome tent for up to 6 people",
+      "Tent for 6 adults",
+    ])
+      expect([title, forTheSearched("6 person tent", title)]).toEqual([title, null]);
+    // Still a model: a product's own number.
+    expect(forTheSearched("iphone 15", "Clear Case for iPhone 15")).toBe("iphone");
+    expect(forTheSearched("iphone 15", "Clear Case for 15 Pro")).toBe("15");
   });
   test("past the years of a model", () => {
     expect(
@@ -490,5 +517,84 @@ describe("conditionFromTitle: what a title says when the site doesn't", () => {
       "M12 CP3.0 battery",
     ])
       expect([title, conditionFromTitle(title)]).toEqual([title, "used"]);
+  });
+});
+
+describe("isWantedAd: someone buying, on a classifieds site", () => {
+  const ad = (title: string, price: number | null = 500) => isWantedAd(title, price);
+  test("says so in its words, whatever price it gives", () => {
+    for (const title of [
+      "We buy tablets",
+      "Tablet Buyer - We Buy Tablets & Laptops for Cash",
+      "Phone 18 Pro Max Phone Buyer 17 Pro 16 Pro Laptops",
+      "Top phone buyer today",
+      "Phones 18 17 16 I buy phones",
+      "I'll buy your camper",
+      "Want To Buy Mountain Bike or Road Bike",
+      "Looking to buy a piano",
+      "BUYING TRADING CARDS!",
+      "\u{1F4B0} CASH FOR CARS \u{1F4B0}",
+      "Sell us your phone 16",
+      "WANTED Phone 18, 17, 16",
+      "Wanted: vintage guitars",
+      "*** WANTED: old synths ***",
+      "[WTB] mountain bike",
+      "WTB: phone 15",
+    ])
+      expect([title, ad(title)]).toEqual([title, true]);
+  });
+  test('"wanted" elsewhere counts only without a real price', () => {
+    for (const title of [
+      "Old beer cans wanted",
+      "MOTORCYCLES WANTED any condition",
+      "Wanted old guitars",
+    ]) {
+      expect([title, ad(title, null), ad(title, 1)]).toEqual([title, true, true]);
+      expect([title, ad(title, 40)]).toEqual([title, false]);
+    }
+  });
+  test("not a buyer's terms, a book, a film, a perfume or a bike part", () => {
+    for (const title of [
+      "Dresser, buyer pays shipping",
+      "Couch - buyer must pick up",
+      "Sofa for serious buyers only",
+      "Piano free to a good buyer",
+      "Local buyer only, dining set",
+      "Buyer's Guide to Vintage Watches",
+      "Buyer fell through, washer still available",
+      "Why We Buy: The Science of Shopping",
+      "Everything you want to buy in one box",
+      "Buying a Home, 5th edition",
+      "Need for Speed Most Wanted PS3",
+      "Wanted DVD",
+      "Wanted Dead or Alive poster",
+      "Azure Wanted by Night eau de toilette",
+      "WTB Ranger 29x2.4 tire",
+      "WTB Volt saddle",
+    ])
+      expect([title, ad(title, 20)]).toEqual([title, false]);
+    expect(ad("Need for Speed Most Wanted", null)).toBe(false);
+    expect(ad("If you didn't get what you wanted for Christmas", 0)).toBe(false);
+  });
+  test("a search with those words is for them", () => {
+    expect(searchesForAds("azure wanted perfume")).toBe(true);
+    expect(searchesForAds("mountain bike")).toBe(false);
+  });
+});
+
+describe("offeredFree: the title gives it away", () => {
+  test("free itself, not what comes free with it or a name", () => {
+    for (const title of ["FREE: Round Dining Table", "Free couch", "couch free", "Desk (free)"])
+      expect([title, offeredFree(title)]).toEqual([title, true]);
+    for (const title of [
+      "Table, free delivery",
+      "Tablet with FREE SHIPPING",
+      "Free gift with every order",
+      "Hands-free lamp",
+      "Free People dress",
+      "Free-standing shelf",
+      "Freezer",
+    ])
+      expect([title, offeredFree(title)]).toEqual([title, false]);
   });
 });

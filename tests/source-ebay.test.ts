@@ -10,7 +10,12 @@ import {
   resetEbayTokenCache,
 } from "../src/sources/ebay.ts";
 import type { HttpRequest } from "../src/sources/http.ts";
-import { SourceNotConfigured, type SourceQuery } from "../src/sources/types.ts";
+import {
+  SourceBudgetExhausted,
+  SourceError,
+  SourceNotConfigured,
+  type SourceQuery,
+} from "../src/sources/types.ts";
 import { ctx, type FakeReply, fakeHttp, fixture, TEST_ENV } from "./helpers/fake-http.ts";
 
 const AUSTIN: SearchLocation = {
@@ -513,5 +518,59 @@ describe("details, availability, comps and catalog samples", () => {
       product: null,
     });
     expect(requests.filter((r) => r.url.includes("/item/"))).toHaveLength(1);
+  });
+});
+
+describe("eBay's daily limit", () => {
+  /** eBay refusing a search with 429, and what its Analytics API says about the limit. */
+  const refused = (analytics: FakeReply) => {
+    const { http, requests } = fakeHttp((req) => {
+      if (req.url.endsWith("/oauth2/token")) return { body: fixture("ebay", "token.json") };
+      if (req.url.includes("/rate_limit/")) return analytics;
+      return { status: 429, body: JSON.stringify({ errors: [{ message: "Too many requests" }] }) };
+    });
+    const until: string[] = [];
+    const run = ebay
+      .search(query(), { ...ctx(http), usedUpUntil: (x) => until.push(x) })
+      .then(() => null)
+      .catch((err: unknown) => err);
+    return { run, until, searches: () => requests.filter((r) => r.url.includes("/search")).length };
+  };
+  const limit = (remaining: number, reset: string): FakeReply => ({
+    body: JSON.stringify({
+      rateLimits: [
+        {
+          apiName: "browse",
+          resources: [
+            { name: "buy.browse", rates: [{ limit: 5000, remaining, reset, timeWindow: 86400 }] },
+            { name: "buy.browse.item.bulk", rates: [{ limit: 5000, remaining: 5000, reset }] },
+          ],
+        },
+      ],
+    }),
+  });
+  const reset = new Date(Date.now() + 5 * 3600_000).toISOString();
+
+  test("used up: says until when, after one try, and it isn't eBay failing", async () => {
+    const r = refused(limit(0, reset));
+    const err = await r.run;
+    expect(err).toBeInstanceOf(SourceBudgetExhausted);
+    expect((err as Error).message).toContain(reset);
+    expect(r.until).toEqual([reset]);
+    expect(r.searches()).toBe(1);
+  });
+  test("some left: an ordinary failure, and nothing is held back", async () => {
+    const r = refused(limit(1200, reset));
+    const err = await r.run;
+    expect(err).toBeInstanceOf(SourceError);
+    expect(err).not.toBeInstanceOf(SourceBudgetExhausted);
+    expect(r.until).toEqual([]);
+  });
+  test("eBay doesn't say: asked again in an hour", async () => {
+    const r = refused({ status: 500 });
+    expect(await r.run).toBeInstanceOf(SourceBudgetExhausted);
+    const wait = Date.parse(r.until[0] ?? "") - Date.now();
+    expect(wait).toBeGreaterThan(55 * 60_000);
+    expect(wait).toBeLessThanOrEqual(3600_000);
   });
 });

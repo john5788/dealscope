@@ -63,6 +63,9 @@ const titles = [
     "Milwaukee M18 battery pack 5. 0Ah",
     "Garmin Fenix 8 Solar watch",
     "Milwaukee M18 High Output 6.0 battery",
+    "Storage rack for 6 Milwaukee M18 batteries",
+    "Dining Table for 6 with Bench",
+    "Side table $35, two for $59",
   ]),
 ].sort();
 
@@ -78,8 +81,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 21,
-      answers: "62a8d01dc493bd8b",
+      rules: 22,
+      answers: "560eafad28e99eea",
     });
   });
 });

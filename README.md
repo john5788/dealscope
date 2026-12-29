@@ -225,7 +225,7 @@ Run Dealscope on a server (a VPS, or a machine at home) to reach it from anywher
 | Active scratch searches (an assistant's explorations) per member | 10        |
 | Schedules no more often than                                     | every 2 h |
 
-**Everyone's requests come from the same server address,** so politeness is shared. Each site has an hourly and a daily **request budget** for the whole instance (in `config.toml`; 0 means no limit), and the Admin page shows how much of it each person used. When a budget runs out, scheduled runs wait, and runs someone asks for skip that site and say so. Runs are taken in turn by person, so one person's many searches can't hold up everyone else's.
+**Everyone's requests come from the same server address,** so politeness is shared. Each site has an hourly and a daily **request budget** for the whole instance (in `config.toml`; 0 means no limit), and the Admin page shows how much of it each person used. When a budget runs out, scheduled runs wait, and runs someone asks for skip that site and say so. The same goes for eBay's own daily limit (5,000 requests for a new app's keys), which resets at midnight Pacific: anything else that uses those keys counts against it too, and when eBay says it's used up, Dealscope stops asking until the reset. Showing a product with few live listings also looks up its eBay asking prices, even for a search that leaves eBay out. Runs are taken in turn by person, so one person's many searches can't hold up everyone else's.
 
 **What's private to each person:** searches and wants, hides, verdicts and target prices, notes, preferences, feedback reasons marked personal, activity, settings (home city, sources), tokens and connected apps. Nobody sees anyone else's, the owner included.
 

@@ -206,6 +206,33 @@ function placesNamed(label: string): PlaceRow[] {
   return census.length ? census : zipNames().filter((p) => p.key === key && p.state === state);
 }
 
+/** Farther than this from a region's other postings, a town of that name is another town. */
+const SAME_AREA_MILES = 150;
+
+/**
+ * The place a town named without its state is, among the places around a point: "IRVINE" near Los
+ * Angeles is "Irvine, CA". The nearest one of exactly that name, a Census place before a ZIP area's
+ * mailing name; null when none is near ("SFV", "westside", a Stamford in another state). A state
+ * code after it counts ("Lancaster Ca").
+ */
+export function placeNear(town: string, point: { lat: number; lon: number }): Place | null {
+  const words = normalizeText(town).split(" ").filter(Boolean);
+  const last = words.at(-1)?.toUpperCase() ?? "";
+  const state = words.length > 1 && STATES.has(last) ? last : null;
+  const key = (state ? words.slice(0, -1) : words).join(" ");
+  if (!key) return null;
+  for (const rows of [places(), zipNames()]) {
+    let best: { row: PlaceRow; miles: number } | null = null;
+    for (const row of rows) {
+      if (row.key !== key || (state && row.state !== state)) continue;
+      const miles = distanceMiles(point, row);
+      if (miles <= SAME_AREA_MILES && (!best || miles < best.miles)) best = { row, miles };
+    }
+    if (best) return strip(best.row);
+  }
+  return null;
+}
+
 /**
  * How far a listing's place is from the search's location, for the nearest place of that name:
  * `miles` to its centre, and `edgeMiles` to its nearest edge (the place as a circle of its land

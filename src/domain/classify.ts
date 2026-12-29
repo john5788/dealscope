@@ -22,7 +22,14 @@ import {
   trimFiller,
   unitOf,
 } from "./normalize.ts";
-import { FOR_REACH, forWordAt, namedAfterFor, unitCount } from "./text.ts";
+import {
+  FOR_REACH,
+  forWordAt,
+  isWantedAd,
+  namedAfterFor,
+  unitCount,
+  withoutPrices,
+} from "./text.ts";
 
 /**
  * The version of the classification rules (this file and the text normalization it uses) and of the
@@ -30,7 +37,7 @@ import { FOR_REACH, forWordAt, namedAfterFor, unitCount } from "./text.ts";
  * differently or read its condition differently: at startup, listings classified under older rules
  * are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 21;
+export const CLASSIFY_RULES = 22;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -199,7 +206,7 @@ export interface CatalogIndex {
   brands: Set<string>;
 }
 
-export type ClassificationFlag = "provisional" | "ambiguous" | "accessory";
+export type ClassificationFlag = "provisional" | "ambiguous" | "accessory" | "wanted_ad";
 
 export interface Classification {
   /** The product, when one is clear. */
@@ -916,10 +923,23 @@ export function classify(
     description: string | null;
     mpn: string | null;
     condition: string | null;
+    /** On a classifieds site, whose ads may be from someone buying: its price (null when none). */
+    classified?: { price: number | null } | undefined;
   },
   index: CatalogIndex,
 ): Classification {
-  const tokens = titleTokens(listing.title);
+  // Someone buying ("We buy iPhones", "WANTED: M12 batteries") sells no product, and names no price.
+  if (listing.classified && isWantedAd(listing.title, listing.classified.price)) {
+    return {
+      modelId: null,
+      candidates: [],
+      line: null,
+      confidence: 0,
+      flags: ["wanted_ad"],
+      matched: null,
+    };
+  }
+  const tokens = titleTokens(withoutPrices(listing.title));
   const flags = new Set<ClassificationFlag>();
   let modelId: number | null = null;
   let candidates: number[] = [];

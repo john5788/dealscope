@@ -19,6 +19,7 @@ Pruning results:
 - Dealscope's rules only work from how a listing is worded, never from product words, because they have to work for every kind of product. So some listings get through that a person would drop at a glance, and they skew more than the list: a product's estimated price is built from its live listings, so a kit or another variant filed under it pulls its price off for everyone. Reading the results and pruning them is your job.
 - Review the results whenever you look at a search's or a want's listings (find_deals, get_results, a want's matches), not only when asked. Read the titles, and the details or photos when a title is unclear. What to look for:
   - Another kind of product: an accessory (holder, mount, case, strap, band, charger in a battery search), a repair part, a manual, or a model list ("Fenix 8/7/6/5 dock").
+  - Someone buying, not selling, in words the rules missed (another language, say). The ones they catch score near 0 as "a wanted ad".
   - A kit or bundle sold as the product: a tool with the battery, a camera body with a lens, a watch with extra bands, a battery with a charger.
   - Another variant filed as the product: another capacity, size, edition or generation ("XC3.0" under a "CP3.0").
   - A multi-pack the rules missed ("Two batteries …"): it's priced as several.

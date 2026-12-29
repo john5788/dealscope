@@ -7,6 +7,7 @@ import {
   type Place,
   placeDistance,
   placeFromZip,
+  placeNear,
   toSearchLocation,
 } from "../src/domain/places.ts";
 
@@ -110,5 +111,24 @@ describe("beyondRadius", () => {
   test("a Census place wins over a ZIP with the same name", () => {
     const austin = findPlaces("Austin, TX")[0] as Place;
     expect(placeDistance("Austin, TX", austin)?.miles).toBeCloseTo(0, 0);
+  });
+});
+
+describe("placeNear: a town named without its state", () => {
+  const la = { lat: 34.05, lon: -118.25 };
+  const ny = { lat: 40.71, lon: -74.0 };
+  test("is the one near the other postings, in any case", () => {
+    expect(placeNear("IRVINE", la)?.label).toBe("Irvine, CA");
+    expect(placeNear("san diego", la)?.label).toBe("San Diego, CA");
+    expect(placeNear("Lancaster Ca", la)?.label).toBe("Lancaster, CA");
+    // There's a Stamford in New York state too, farther away.
+    expect(placeNear("Stamford", ny)?.label).toBe("Stamford, CT");
+  });
+  test("a neighbourhood by its mailing name", () => {
+    expect(placeNear("Tujunga", la)?.label).toBe("Tujunga, CA");
+  });
+  test("unknown when none is near: never a guess", () => {
+    for (const town of ["inlandempire", "westside-southbay-310", "Anywhere", "Boston", ""])
+      expect([town, placeNear(town, la)]).toEqual([town, null]);
   });
 });

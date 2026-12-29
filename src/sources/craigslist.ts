@@ -4,6 +4,7 @@
 // the cursor is the index of the next region. Photos come only from the JSON-LD result list.
 import { load } from "cheerio/slim";
 import { z } from "zod";
+import { placeNear } from "../domain/places.ts";
 import { conditionFromTitle, parsePrice } from "../domain/text.ts";
 import {
   type Availability,
@@ -103,27 +104,44 @@ export function searchUrl(region: string, q: SourceQuery<CraigslistSettings>): s
   return `${BASE}/search/area/${region}?${p}`;
 }
 
-/** Title -> queue of first-photo URLs, in page order, from the JSON-LD result list. */
-function ldImages(html: string): Map<string, string[]> {
-  const $ = load(html);
-  const text = $("script#ld_searchpage_results").first().text();
-  const images = new Map<string, string[]>();
-  if (!text) return images;
+/** What Dealscope reads of a posting in the page's JSON-LD result list. */
+interface LdItem {
+  /** Its title, as the card has it. */
+  name: string;
+  image?: unknown;
+  offers?: {
+    availableAtOrFrom?: {
+      address?: { addressLocality?: unknown; addressRegion?: unknown };
+      geo?: { latitude?: unknown; longitude?: unknown };
+    };
+  };
+}
+
+/** The page's JSON-LD result list, in page order: most of its postings, not the free ones. */
+function ldItems($: ReturnType<typeof load>): LdItem[] {
   let data: unknown;
   try {
-    data = JSON.parse(text);
+    data = JSON.parse($("script#ld_searchpage_results").first().text());
   } catch {
-    return images;
+    return [];
   }
   const entries = (data as { itemListElement?: unknown })?.itemListElement;
-  if (!Array.isArray(entries)) return images;
-  for (const entry of entries) {
-    const item = (entry as { item?: { name?: unknown; image?: unknown } })?.item;
-    if (!item) continue;
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((entry) => {
+    const item = (entry as { item?: Omit<LdItem, "name"> & { name?: unknown } })?.item;
+    if (!item) return [];
     const name = load(String(item.name ?? ""))
       .text()
       .trim();
-    const first = Array.isArray(item.image) ? item.image[0] : item.image;
+    return [{ ...item, name }];
+  });
+}
+
+/** Title -> queue of first-photo URLs, in page order. */
+function ldImages(items: readonly LdItem[]): Map<string, string[]> {
+  const images = new Map<string, string[]>();
+  for (const { name, image } of items) {
+    const first = Array.isArray(image) ? image[0] : image;
     if (!name || typeof first !== "string" || !first.startsWith("https://")) continue;
     const queue = images.get(name) ?? [];
     queue.push(first);
@@ -133,39 +151,14 @@ function ldImages(html: string): Map<string, string[]> {
 }
 
 /**
- * Title -> queue of places ("Irvine, CA"), in page order, from the JSON-LD result list: the cards
- * name the town without its state, which can't be placed. Null where an item names none.
+ * Title -> queue of places ("Irvine, CA"), in page order: the cards name the town without its
+ * state. Null where an item names none.
  */
-function ldPlaces(html: string): Map<string, (string | null)[]> {
-  const $ = load(html);
+function ldPlaces(items: readonly LdItem[]): Map<string, (string | null)[]> {
   const places = new Map<string, (string | null)[]>();
-  let data: unknown;
-  try {
-    data = JSON.parse($("script#ld_searchpage_results").first().text());
-  } catch {
-    return places;
-  }
-  const entries = (data as { itemListElement?: unknown })?.itemListElement;
-  if (!Array.isArray(entries)) return places;
-  for (const entry of entries) {
-    const item = (
-      entry as {
-        item?: {
-          name?: unknown;
-          offers?: {
-            availableAtOrFrom?: {
-              address?: { addressLocality?: unknown; addressRegion?: unknown };
-            };
-          };
-        };
-      }
-    )?.item;
-    if (!item) continue;
-    const name = load(String(item.name ?? ""))
-      .text()
-      .trim();
+  for (const { name, offers } of items) {
     if (!name) continue;
-    const a = item.offers?.availableAtOrFrom?.address;
+    const a = offers?.availableAtOrFrom?.address;
     const town = typeof a?.addressLocality === "string" ? a.addressLocality.trim() : "";
     const state = typeof a?.addressRegion === "string" ? a.addressRegion.trim() : "";
     const queue = places.get(name) ?? [];
@@ -175,6 +168,21 @@ function ldPlaces(html: string): Map<string, (string | null)[]> {
   return places;
 }
 
+/**
+ * The middle of the page's postings, to place a town a card names without its state: the free ones
+ * and some others aren't in the list. The middle, since a few are posted from far away.
+ */
+function ldCentre(items: readonly LdItem[]): { lat: number; lon: number } | null {
+  const points = items.flatMap(({ offers }) => {
+    const lat = Number(offers?.availableAtOrFrom?.geo?.latitude ?? Number.NaN);
+    const lon = Number(offers?.availableAtOrFrom?.geo?.longitude ?? Number.NaN);
+    return Number.isFinite(lat) && Number.isFinite(lon) ? [{ lat, lon }] : [];
+  });
+  if (points.length === 0) return null;
+  const middle = (xs: number[]) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)] as number;
+  return { lat: middle(points.map((p) => p.lat)), lon: middle(points.map((p) => p.lon)) };
+}
+
 export function parseSearch(
   html: string,
   region: string,
@@ -182,8 +190,10 @@ export function parseSearch(
   brands?: readonly string[],
 ): RawListing[] {
   const $ = load(html);
-  const images = ldImages(html);
-  const places = ldPlaces(html);
+  const items = ldItems($);
+  const images = ldImages(items);
+  const places = ldPlaces(items);
+  const centre = ldCentre(items);
   const out: RawListing[] = [];
   $("li.cl-static-search-result").each((_, el) => {
     if (out.length >= limit) return false;
@@ -199,7 +209,8 @@ export function parseSearch(
         ?.replace(/\.html$/, "") ?? "";
     if (!id) return;
     const priceText = card.find(".price").first().text().trim();
-    const location = card.find(".location").first().text().replace(/\s+/g, " ").trim();
+    const town = card.find(".location").first().text().replace(/\s+/g, " ").trim();
+    const location = (centre && placeNear(town, centre)?.label) || town;
     out.push({
       sourceListingId: id,
       url,

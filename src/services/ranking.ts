@@ -14,7 +14,7 @@ import { friendWarnings } from "../domain/feedback.ts";
 import { pricedToGo, scamWarnings } from "../domain/market.ts";
 import type { MatchLevel } from "../domain/matching.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
-import { forTheSearched, offersThing, thingsSearchedFor } from "../domain/text.ts";
+import { forTheSearched, offersThing, searchesForAds, thingsSearchedFor } from "../domain/text.ts";
 import {
   askedByOthers,
   type Comparables,
@@ -82,15 +82,19 @@ export function scoreListings(
       )
     : new Set<string>();
   const searchedFor = (id: number) => offersThing(listings.get(id)?.title ?? "", things);
-  // Accessories and auctions' current bids would skew what the others are compared with.
+  // In a search for "azzaro wanted", "wanted" is part of the name.
+  const adsSearched = !!ctx.query && searchesForAds(ctx.query);
+  const wantedAd = (id: number) => !adsSearched && !!views.get(id)?.flags.includes("wanted_ad");
+  // Accessories, wanted ads and auctions' current bids would skew what the others are compared
+  // with, and $0 isn't a price.
   const accessory = (id: number) =>
     !searchedFor(id) &&
     (!!views.get(id)?.flags.includes("accessory") ||
       (!!ctx.query && forTheSearched(ctx.query, listings.get(id)?.title ?? "") !== null));
   const peerPrices = listingIds
-    .filter((id) => !accessory(id) && !auction.has(id))
+    .filter((id) => !accessory(id) && !wantedAd(id) && !auction.has(id))
     .map((id) => prices.get(id)?.current)
-    .filter((p): p is number => typeof p === "number");
+    .filter((p): p is number => typeof p === "number" && p > 0);
 
   const compsCache = new Map<string, Comparables | null>();
   const compsOf = (modelId: number, condition: string | null): Comparables | null => {
@@ -231,7 +235,9 @@ export function scoreListings(
               price: cost,
               title: l.title,
             }),
-          flags: wanted ? v.flags.filter((f) => f !== "accessory") : v.flags,
+          flags: v.flags.filter(
+            (f) => !(wanted && f === "accessory") && !(adsSearched && f === "wanted_ad"),
+          ),
           ...(wanted ? { searchedFor: true } : {}),
           signals: v.signals,
           mark: mark ? { verdict: mark.verdict, targetPrice: mark.targetPrice } : null,

@@ -151,6 +151,8 @@ function decimalStates(title: readonly string[], n: number): boolean {
  *     another decimal ("2.0Ah") conflicts.
  */
 export function modelCheck(query: string, title: string): ModelCheck {
+  if (otherPartNumber(query, title))
+    return { mismatch: { kind: "number" }, unstated: { model: false, size: false } };
   // The catalog's tokens: sizes written "51 mm", "51MM" or "solar51mm" all read as "51mm".
   const t = titleTokens(title).flatMap(splitNumbered);
   const tSet = new Set(t);
@@ -229,6 +231,28 @@ export function modelCheck(query: string, title: string): ModelCheck {
   return done(null);
 }
 
+/** Part numbers written in digits alone, without their dashes: "48-11-1850", "0601912460". */
+const digitCodes = (text: string) =>
+  (text.match(/(?<![\w.])\d{2,}(?:-\d{2,})*(?![\w.])/g) ?? [])
+    .map((c) => c.replaceAll("-", ""))
+    .filter((c) => c.length >= 6);
+
+/**
+ * The query gives a part number of digits alone, and the title gives another of its series
+ * instead: as long, and starting the same ("48-11-1840" for "48-11-1850"). Another kind of number
+ * (a phone number, a barcode) isn't.
+ */
+function otherPartNumber(query: string, title: string): boolean {
+  const theirs = digitCodes(title);
+  return digitCodes(query).some(
+    (own) =>
+      !theirs.includes(own) &&
+      theirs.some(
+        (c) => c.length === own.length && c.startsWith(own.slice(0, Math.ceil(own.length / 2))),
+      ),
+  );
+}
+
 /** How the title is a different model than the query names, or null (see modelCheck). */
 export function modelMismatch(query: string, title: string): ModelMismatch | null {
   return modelCheck(query, title).mismatch;
@@ -247,7 +271,7 @@ export const FOR_WORDS: ReadonlySet<string> = new Set(["for", "compatible", "fit
 const NOT_A_PRODUCT: ReadonlySet<string> = new Set(
   (
     "parts part repair sale trade men mens man women womens woman ladies boys girls kids children " +
-    "adults teens him her everyone"
+    "adults teens him her everyone people person persons family families riders players guests users"
   ).split(" "),
 );
 /**
@@ -265,6 +289,11 @@ const A_FIT: ReadonlySet<string> = new Set(
 const FANS = /^(?:fans?|lovers?|collectors?|enthusiasts?|beginners?)$/;
 /** After a number, an age: "for 18+ aged", "for 3 year old", "for 14+ adults". */
 const AN_AGE = /^(?:aged?|years?|yrs?|yo|months?|adults?|kids|up|older)$/;
+/** After a number, who a thing is for: "table for 6 people", "game for 2-4 players". */
+const PEOPLE =
+  /^(?:people|persons?|ppl|guests?|players?|riders?|users?|diners?|children|men|women)$/;
+/** The most a bare number after "for" counts ("table for 6"); past it, it's more likely a model. */
+const A_DOZEN = 12;
 /** After a number, how many: "3 Pack". Not "iPhone 15 Pack of 2". */
 const A_COUNT = /^(?:packs?|pk|pcs?|pieces?|count|ct)$/;
 /** How far after "for" the product's name may start: "band for the new Fenix". */
@@ -279,20 +308,42 @@ function forReach(tokens: readonly string[], i: number, words = FOR_REACH): numb
   return Math.min(tokens.length, start + words);
 }
 
+/**
+ * Where the number right after tokens[i] ends, or -1: "for 6", "for 4-6", "for 6 or 8", "for up to
+ * 10". Three numbers in a row are a list of models ("for 6 7 8").
+ */
+function numberAfter(tokens: readonly string[], i: number): number {
+  const small = (t: string | undefined) => /^[1-9]\d?$/.test(t ?? "");
+  let j = i + 1;
+  while (/^(?:up|to|about|around|over|under)$/.test(tokens[j] ?? "")) j++;
+  if (!small(tokens[j])) return -1;
+  j++;
+  if (/^(?:to|or|and)$/.test(tokens[j] ?? "") && small(tokens[j + 1])) j += 2;
+  else if (small(tokens[j])) j++;
+  return small(tokens[j]) ? -1 : j;
+}
+
 /** Whether tokens[i] is "for" (or "compatible", "fits") naming what an item is for. */
 export function forWordAt(tokens: readonly string[], i: number): boolean {
   const next = tokens[i + 1] as string;
   if (!FOR_WORDS.has(tokens[i] as string) || NOT_A_PRODUCT.has(next)) return false;
   // "3 for $10" is a price.
   if (/^\d{1,2}$/.test(tokens[i - 1] ?? "") && /^\d{1,3}$/.test(next ?? "")) return false;
-  if (/^\d{1,2}$/.test(next ?? "") && AN_AGE.test(tokens[i + 2] ?? "")) return false;
+  // "For 6 people", "for 3 to 5 year olds": who it's for, not a product.
+  const who = tokens[numberAfter(tokens, i)] ?? "";
+  if (AN_AGE.test(who) || PEOPLE.test(who)) return false;
   if (tokens.slice(i + 1, i + 1 + FOR_REACH).some((t) => FANS.test(t))) return false;
   // "Loose fit - no rips": what follows a "no" isn't what it's for.
   return tokens[i] !== "fit" || !(A_FIT.has(tokens[i - 1] as string) || next === "no");
 }
 
+/** A title without what it's sold for: "Side table $35, two for $59" isn't "for" a product. */
+export const withoutPrices = (title: string) =>
+  title.replace(/\bfor\s*(?:only\s*)?(?:\$\s*\d[\d,.]*|\d[\d,.]*\s*\$)/gi, " ");
+
 /** A title's words, with "Therma-FIT" and "Slim-Fit" as one: a "fit" so joined never means "made for". */
-const forTokens = (title: string) => tokens(title.replace(/(?<=[a-z])-fit\b/gi, "fit"));
+const forTokens = (title: string) =>
+  tokens(withoutPrices(title).replace(/(?<=[a-z])-fit\b/gi, "fit"));
 
 /**
  * The search's own word that the title says it's for, or null: "Garmin quickfit 26mm band for
@@ -334,7 +385,9 @@ export function forTheSearched(query: string, title: string): string | null {
  * when there's none. A bare "fit" is too weak a sign with only a number after it ("2015 Honda Fit
  * EX 4D", "Dri-fit Academy Pro 24"). A year isn't a model ("An Eye for an Eye 1981"), but several
  * right after "for" are a model's years ("spoiler for 2006-2011"). Nor is a count ("3 Pack"), nor
- * an anniversary, or anything after it ("for Disney 100th 43227"); a "10th Gen" is.
+ * an anniversary, or anything after it ("for Disney 100th 43227"); a "10th Gen" is. A small number
+ * right after "for" is how many it's for ("Dining Table for 6 with Bench"): after it, only a known
+ * name or a code with letters is a model ("seats for 4 M3").
  */
 export function namedAfterFor(
   tokens: readonly string[],
@@ -344,13 +397,17 @@ export function namedAfterFor(
     if (!forWordAt(tokens, i)) continue;
     const numbers = tokens[i] !== "fit";
     if (numbers && isYear(tokens[i + 1]) && isYear(tokens[i + 2])) return i + 1;
-    const near = forReach(tokens, i);
+    const end = numberAfter(tokens, i);
+    const counted = end > 0 && Number(tokens[end - 1]) <= A_DOZEN;
+    const at = counted ? end - 1 : i;
+    const near = forReach(tokens, at);
     // A brand, a name of two words, then the number: "For DJI Osmo Pocket 4P".
-    for (let j = i + 1; j < forReach(tokens, i, FOR_REACH + 1); j++) {
+    for (let j = at + 1; j < forReach(tokens, at, FOR_REACH + 1); j++) {
       const t = tokens[j] as string;
       const next = tokens[j + 1] ?? "";
       if (j < near && known(t)) return j;
       if (!numbers || !/\d/.test(t) || isYear(t)) continue;
+      if (counted && (!/[a-z]/.test(t) || unitOf(t))) continue;
       if (/^\d+(?:st|nd|rd|th)$/.test(t) && !/^gen/.test(next)) break;
       if (!(/^\d+$/.test(t) && A_COUNT.test(next) && tokens[j + 2] !== "of")) return j;
     }
@@ -496,4 +553,65 @@ export function unitCount(title: string, brand = ""): number {
     (/(?:^| )(?:pair|twin pack|twinpack)(?: |$)/.test(t) ? "2" : null);
   const count = n === null ? 1 : Number(n);
   return count >= 2 ? count : 1;
+}
+
+// ------------------------------------------------------------------ ads that sell nothing
+
+/** Before "we buy", it's a sentence about buying: "Why We Buy", "the things we buy". */
+const ABOUT_BUYING =
+  "why|what|whatever|things?|stuff|how|when|before|if|where|should|can|could|do|did|that|which|than";
+/** "We buy gold", "I'll buy your RV". */
+const THEY_BUY = new RegExp(`(?<!\\b(?:${ABOUT_BUYING}) )\\b(?:we|i)(?: ll| will)? buy\\b`);
+/** "Want to buy a bike", "looking to buy". Not "you want to buy", "didn't want to buy". */
+const TO_BUY =
+  /(?<!\b(?:you|they|people|who|t) )\b(?:want(?:ed|ing)?|looking) to (?:buy|purchase)\b/;
+/** How such an ad starts, besides "wanted". Not "Buying a Home", a book. */
+const OPENS_AS_ONE =
+  /^(?:buying\b(?! (?:an?|the|and|or|in|your|guides?|power|selling)\b)|(?:(?:top|fast|instant|quick) )?cash for\b|sell (?:us|me) your\b)/;
+/** "WANTED old bikes", "Wanted: old bikes". Not "Wanted DVD", nor "WANTED Dead or Alive". */
+const OPENS_WANTED =
+  /^[^\p{L}\p{N}]*(?:WANTED(?![\p{L}\p{N}])|[Ww]anted["*]*\s*[:!–—-])(?!\W*(?:[Dd]ead|DEAD|[Pp]oster|POSTER|[Ss]ign|SIGN))/u;
+/** "Old beer cans wanted, any condition". Not "Need for Speed Most Wanted", "what you wanted". */
+const WANTED =
+  /(?<!\b(?:most|the|not|you|we|i|ever|always|never) )\bwanted\b(?! (?:dead|posters?|signs?)\b)/;
+/** "iPhone buyer", "Cash buyer". Not "serious buyers only", "buyer pays shipping", "Buyer's Guide". */
+const NO_SUCH_BUYER_BEFORE =
+  /^(?:serious|real|right|lucky|first|next|one|the|an?|any|no|to|for|by|from|good|new|another|last|each|per|every|free|potential|original|previous|prior|interested|motivated|ready|need|needs|find|same|single|our|my|your|dear|attention|all|other|perfect|only|local|home|time)$/;
+const NO_SUCH_BUYER_AFTER =
+  /^(?:s|pays?|paid|paying|must|to|will|can|could|is|are|was|has|have|needs?|should|responsible|picks?|pickup|arranges?|beware|protection|guides?|club|only|preferred|welcome|backed|fell|flaked|failed|bailed|cancell?ed|ghosted|never|did|didn|no|not|premium|remorse|gets?|takes?|assumes?|covers?|loads?|hauls?|moves?|removes?)$/;
+
+/**
+ * Whether a title on a classifieds site is an ad from someone buying, not selling: "We buy iPads",
+ * "iPhone Buyer - Cash", "WANTED: old bikes", "Want to buy a mountain bike". Only by how it's
+ * worded. "Wanted" is also what films, games and perfumes are called: with a real price (over $1)
+ * it counts only as a heading ("WANTED …", "Wanted: …"), without one anywhere. "WTB" counts only as
+ * a label ("WTB: iPhone"), since it's also a maker of bike parts.
+ */
+export function isWantedAd(title: string, price: number | null = null): boolean {
+  const words = tokens(title);
+  const text = words.join(" ");
+  if (THEY_BUY.test(text) || TO_BUY.test(text) || OPENS_AS_ONE.test(text)) return true;
+  if (OPENS_WANTED.test(title) || ((price ?? 0) <= 1 && WANTED.test(text))) return true;
+  if (/(?:^|[^\w])wtb\s*[:\])]/i.test(title)) return true;
+  return words.some((w, i) => {
+    if (w !== "buyer" && w !== "buyers") return false;
+    const next = words[i + 1] ?? "";
+    if (i === 0) return next === "of";
+    return !NO_SUCH_BUYER_BEFORE.test(words[i - 1] as string) && !NO_SUCH_BUYER_AFTER.test(next);
+  });
+}
+
+/** A search with these words is for them ("azzaro wanted"): there, they don't make a wanted ad. */
+export function searchesForAds(query: string): boolean {
+  return tokens(query).some((w) => /^(?:wanted|buy|buying|buyers?|wtb)$/.test(w));
+}
+
+/**
+ * Whether a title gives the item away: "FREE: Round Dining Table", "couch free". Not what comes
+ * free with it, or a name: "free shipping", "hands-free", "Free People".
+ */
+export function offeredFree(title: string): boolean {
+  return /(?<![-\w])free\b(?![-\s]*(?:ship|shipping|delivery|returns?|gifts?|with|people|standing|spirit)\b)/i.test(
+    title,
+  );
 }

@@ -10,7 +10,7 @@ import {
   warningTexts,
 } from "./feedback.ts";
 import type { MatchLevel } from "./matching.ts";
-import { forTheSearched, modelCheck, titleSimilarity } from "./text.ts";
+import { forTheSearched, modelCheck, offeredFree, titleSimilarity } from "./text.ts";
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
@@ -112,7 +112,7 @@ export interface RankInput {
   relevanceQueries?: readonly string[];
   /** The comparable range in use (design §8), or null. */
   comparable: { typical: number; low: number; high: number; count: number; label: string } | null;
-  /** Other results' prices (accessories left out), for when there are no comparables. */
+  /** Other results' prices (accessories, wanted ads and $0 left out), for when there are no comparables. */
   peerPrices: readonly number[];
   outlier: boolean;
   /** An accessory, and just what was searched for: a case in a search for "iphone 15 case". */
@@ -203,7 +203,9 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
   // when that accessory is what was searched for.
   const flagged = input.flags.includes("accessory");
   const forSearched = input.query && !flagged ? forTheSearched(input.query, input.title) : null;
-  const accessory = !input.searchedFor && (flagged || forSearched !== null);
+  // Someone buying what was searched for: nothing is sold, and its price isn't an asking price.
+  const wantedAd = input.flags.includes("wanted_ad");
+  const accessory = !wantedAd && !input.searchedFor && (flagged || forSearched !== null);
   const matchWith = input.query
     ? [input.query]
     : input.relevanceQueries?.length
@@ -227,8 +229,9 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
   // How much the price counts: all of it for a known product, some for one of several, and for an
   // unknown one as much as its title matches the search; nothing without a search (a want, your
   // saved listings), where the other listings are too mixed to compare with.
-  const sure =
-    input.identity === "product"
+  const sure = wantedAd
+    ? 0
+    : input.identity === "product"
       ? 1
       : input.identity === "candidates"
         ? w.candidatesPriceShare
@@ -248,9 +251,11 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
   } else if (sure === 0) {
     pricePoints = w.priceNeutral;
     priceReasons.push(
-      accessory
-        ? "not judged: the product it's for says nothing about its price"
-        : "not judged: the product isn't known",
+      wantedAd
+        ? "not judged: a wanted ad's price isn't an asking price"
+        : accessory
+          ? "not judged: the product it's for says nothing about its price"
+          : "not judged: the product isn't known",
     );
   } else {
     const shipped = input.price + (input.shipping ?? 0);
@@ -292,6 +297,10 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       priceWarnings.push(
         `far below ${input.comparable.label} (the cheapest ${money(input.comparable.low)}): likely another item, a part or a broken unit`,
       );
+    } else if (!input.comparable && !input.auction && shipped <= 1 && offeredFree(input.title)) {
+      // Given away, and the title says so: no placeholder and no scam.
+      pricePoints = w.priceNeutral + sure * (w.priceSpan - w.priceNeutral);
+      priceReasons.push("free");
     } else if (
       !input.comparable &&
       // An accessory costs less than what the others are: that's no sign of a scam.
@@ -378,6 +387,11 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       kind: "base",
     });
   };
+  if (wantedAd) {
+    const why = "a wanted ad: someone buying, not selling";
+    capBy(w.accessoryPenalty, w.accessoryCap, why);
+    reasons.push(why);
+  }
   if (accessory) {
     const why = forSearched ? `an accessory: it's for “${forSearched}”` : "an accessory";
     capBy(w.accessoryPenalty, w.accessoryCap, why);

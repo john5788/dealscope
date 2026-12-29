@@ -43,7 +43,8 @@ min_schedule_hours = 2
 # requests one search run makes to a site; users can ask for fewer, never more.
 # hourly_requests and daily_requests are the request budget for the whole instance (everyone's
 # requests come from this one address): when one is used up, scheduled runs wait and runs people
-# ask for skip that site and say so. 0 means no limit.
+# ask for skip that site and say so. 0 means no limit. The day is UTC's; eBay's starts at midnight
+# Pacific, when its own limit resets.
 
 [sources.facebook]
 enabled = true

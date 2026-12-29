@@ -30,8 +30,8 @@ export class SourceBlocked extends SourceError {
 }
 
 /**
- * The instance's request budget for this source is used up (design §12). Not the site's fault:
- * it doesn't count against the source's health.
+ * The instance's request budget for this source is used up, or the site's own daily limit
+ * (design §12). Not the site failing: it doesn't count against the source's health.
  */
 export class SourceBudgetExhausted extends SourceError {
   override name = "SourceBudgetExhausted";

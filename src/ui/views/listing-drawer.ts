@@ -418,6 +418,7 @@ async function sayWhichProduct(ctx: Ctx, v: ListingView) {
 
 const FLAG_WORDS: Record<string, string> = {
   accessory: "accessory",
+  wanted_ad: "a wanted ad: someone buying, not selling",
   provisional: "product still being learned",
   not_a_product: "said to be no catalog product",
 };

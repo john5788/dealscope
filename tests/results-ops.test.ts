@@ -4,7 +4,9 @@
 // seen (eBay rows show their age), and your marked listings outside any search (the Saved view).
 import { describe, expect, test } from "bun:test";
 import type { OpOutput } from "../src/ops/registry.ts";
-import { item, page } from "./helpers/fake-source.ts";
+import { ebaySettings } from "../src/sources/ebay.ts";
+import type { Source } from "../src/sources/types.ts";
+import { fakeSource, item, page } from "./helpers/fake-source.ts";
 import { opsWorld, refusal } from "./helpers/ops.ts";
 
 type Results = OpOutput<"get_results">;
@@ -107,5 +109,57 @@ describe("list_wants counts each want's matches (the sidebar shows them)", () =>
       mismatch: count("mismatch"),
     });
     expect((want?.matches.match ?? 0) + (want?.matches.likely ?? 0)).toBeGreaterThan(0);
+  });
+});
+
+describe("results that aren't for sale, or are given away", () => {
+  test("wanted ads sink, and neither they nor $0 skew what the others are compared with", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    w.facebook.script = [
+      page(
+        item("t1", 180, "Oak dining table with leaf"),
+        item("t2", 200, "Dining table for 6 people"),
+        item("t3", 220, "Round dining table, walnut"),
+        item("w1", 9000, "We buy dining table sets"),
+        item("w2", 9500, "WANTED dining table, teak"),
+        item("w3", 9900, "Dining table buyer, cash today"),
+        item("w4", 9999, "Want to buy a dining table"),
+        item("f1", 0, "FREE dining table, curb alert"),
+        item("p1", 0, "Dining table, glass top"),
+      ),
+    ];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "dining table" });
+    await w.call("run_search", w.owner, { searchId: s.id });
+    const r = await w.call<Results>("get_results", w.owner, { searchId: s.id });
+    const row = (id: string) => r.items.find((i) => i.url.endsWith(`/${id}`));
+    for (const id of ["w1", "w2", "w3", "w4"]) {
+      expect([id, row(id)?.score]).toEqual([id, 0]);
+      expect(row(id)?.reasons).toContain("a wanted ad: someone buying, not selling");
+    }
+    for (const id of ["t1", "t2", "t3"]) {
+      expect([id, row(id)?.warnings]).toEqual([id, []]);
+      expect(row(id)?.score).toBeGreaterThan(35);
+    }
+    expect(row("f1")).toMatchObject({ warnings: [], reasons: expect.arrayContaining(["free"]) });
+    expect(row("p1")?.warnings.join()).toMatch(/placeholder price/);
+  });
+
+  test("eBay takes no wanted ads: there, the words are an item's name", async () => {
+    const w = opsWorld({ sources: [] });
+    const ebay = fakeSource("ebay");
+    w.env.sources = [
+      Object.assign(ebay as Source<unknown>, { settings: ebaySettings }),
+      w.facebook,
+    ];
+    const title = "Wanted: Weapons of Fate PS3";
+    ebay.script = [page(item("e1", 15, title))];
+    w.facebook.script = [page(item("f1", 15, title))];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "weapons of fate" });
+    await w.call("run_search", w.owner, { searchId: s.id });
+    const r = await w.call<Results>("get_results", w.owner, { searchId: s.id });
+    const marked = (source: string) =>
+      r.items.find((i) => i.source === source)?.reasons.some((x) => x.includes("wanted ad"));
+    expect([marked("ebay"), marked("facebook")]).toEqual([false, true]);
   });
 });

@@ -12,6 +12,7 @@ import {
 import { replaceRuleSignals } from "../db/repo/conditions.ts";
 import { type Catalog, classify, indexCatalog } from "../domain/classify.ts";
 import { extractConditionSignals } from "../domain/conditions.ts";
+import { isLocalSource } from "./distance.ts";
 
 /**
  * Classify listings and refresh their rule-based condition signals. Returns the listings whose
@@ -27,7 +28,9 @@ export function classifyListings(
   const before = getClassifications(db, listingIds);
   const changed: number[] = [];
   for (const l of classifyInputs(db, listingIds)) {
-    const c = classify(l, index);
+    // The local sites are classifieds, where people also post what they want to buy; eBay isn't.
+    const classified = isLocalSource(l.source) ? { price: l.price } : undefined;
+    const c = classify({ ...l, classified }, index);
     const prev = before.get(l.id);
     if (
       !prev ||

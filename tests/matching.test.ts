@@ -159,6 +159,17 @@ describe("match levels", () => {
     expect(level(line, disputed).level).toBe("likely");
   });
 
+  test("mismatch: a wanted ad, by a text filter too, unless someone said what it is", () => {
+    const ad = facts({ modelId: null, line: null, flags: ["wanted_ad"] });
+    expect(level(want(), ad).level).toBe("mismatch");
+    const text = want({ productIds: [], line: null, textFilter: "fenix 8" });
+    expect(level(text, facts()).level).toBe("likely");
+    expect(level(text, ad).level).toBe("mismatch");
+    expect(viewFor({ ...ad, claims: [claim("2", ME)] }, ME, statusOf).flags).not.toContain(
+      "wanted_ad",
+    );
+  });
+
   test("mismatch: an accessory", () => {
     expect(level(want(), facts({ flags: ["accessory"] })).level).toBe("mismatch");
   });

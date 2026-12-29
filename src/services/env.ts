@@ -27,6 +27,7 @@ import {
   budgetMessage,
   budgetState,
   meterRequest,
+  siteUsedUpUntil,
 } from "./usage.ts";
 
 /** config.toml, as the owner sees and edits it. */
@@ -94,7 +95,7 @@ export function createEnv(o: EnvOptions): Env {
   const config = () => ({ instance: o.instance.get(), secrets: o.secrets });
   const limits = (name: SourceName): BudgetLimits => {
     const s = o.instance.get().sources[name];
-    return { hourly: s.hourly_requests, daily: s.daily_requests };
+    return { hourly: s.hourly_requests, daily: s.daily_requests, dayZone: SOURCES[name].dayZone };
   };
   const now = o.now ?? (() => new Date());
   // Every request to a site counts against the instance's budget for it (design §12).
@@ -102,6 +103,10 @@ export function createEnv(o: EnvOptions): Env {
     o.contextFor ??
     createSourceContexts(() => sourceEnv(config()), {
       onRequest: (name) => meterRequest(o.db, name, limits(name), now()),
+      usedUpUntil: (name, until) => {
+        siteUsedUpUntil(o.db, name, until, now());
+        o.log?.warn(`${name} says its daily limit is used up`, { source: name, until });
+      },
     });
   const sources = o.sources ?? Object.values(SOURCES);
   const env: Env = {

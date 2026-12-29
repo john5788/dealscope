@@ -6,6 +6,7 @@ import { loadCatalog } from "../db/repo/catalog.ts";
 import { getUserSettings, getUserSourceLayers } from "../db/repo/settings.ts";
 import { getWant, listWants } from "../db/repo/wants.ts";
 import { MIN_POINTS } from "../domain/estimate.ts";
+import { failureFields, SourceBudgetExhausted } from "../sources/types.ts";
 import {
   type Comparables,
   type CompCondition,
@@ -19,6 +20,7 @@ import {
 import type { Env } from "./env.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { ServiceError } from "./service-error.ts";
+import { budgetMessage } from "./usage.ts";
 import { wantPricingTargets } from "./wants.ts";
 
 export interface ComparablesTarget {
@@ -113,17 +115,21 @@ export async function comparablesFor(
     try {
       await fetchShared(env, ebay, userId, tg);
       refreshed = true;
-    } catch {
+    } catch (err) {
       // eBay being down leaves the other sources; the answer says asking prices weren't fetched.
+      logAskingFailure(env, err);
     }
   }
+  // Why its prices are missing, when eBay's limit or this Dealscope's budget for it is used up.
+  const usedUp =
+    ebay && needed !== null && !refreshed ? budgetMessage(env.budget("ebay"), "eBay") : null;
   if (t.listingId !== undefined) {
     const p = listingPricing(db, userId, t.listingId, now());
     return {
       comparables: p?.comparables ?? null,
       offer: p?.offer ?? null,
       refreshedAsking: refreshed,
-      note: noRangeNote(p?.comparables ?? null),
+      note: [usedUp, noRangeNote(p?.comparables ?? null)].filter(Boolean).join(" ") || null,
     };
   }
   const c = comparables(db, userId, tg, now());
@@ -137,11 +143,18 @@ export async function comparablesFor(
         ebay
           ? null
           : "eBay isn't set up, so only the live listings Dealscope found give asking prices.",
+        usedUp,
         noRangeNote(c),
       ]
         .filter(Boolean)
         .join(" ") || null,
   };
+}
+
+/** Once per pause, like a run's failure; a used-up limit is logged where eBay says so. */
+function logAskingFailure(env: Env, err: unknown): void {
+  if (!(err instanceof SourceBudgetExhausted))
+    env.log?.warn("ebay failed fetching asking prices", failureFields("ebay", err));
 }
 
 /** Most eBay asking-price requests one view or one want's refresh makes: one per product. */
@@ -234,7 +247,8 @@ export async function refreshExpiredAsking(
       const got = await fetchShared(env, ebay, userId, t);
       if (got) st.empty.delete(k);
       else st.empty.set(k, { until: nowMs() + EMPTY_FOR_MS, market });
-    } catch {
+    } catch (err) {
+      logAskingFailure(env, err);
       st.failedAt = nowMs();
       return n;
     }

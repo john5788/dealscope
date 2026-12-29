@@ -857,6 +857,40 @@ describe("names that can't identify a product", () => {
 });
 
 describe("accessories, by how they're phrased", () => {
+  test("what's for a number of people isn't for a product", () => {
+    for (const title of [
+      "Dining Table for 6 people",
+      "Expandable Dining Table for 6 or 8 - Priced for Fast Sale",
+      "Dining Table for 6 * Table, Chairs & Bench",
+      "Dining table for 6 with chairs",
+      "Round Dining Table for 4-6, Walnut",
+      "Patio Set for 4, 47.2-Inch Table",
+      "Good for 4-10 People, extendable table",
+      "Tent for up to 8 persons",
+      'Mountain Bike, Fits Riders 60"+, Teal',
+      "Dome Tent, Fits 2 Queen Beds",
+      "Board game for 2-4 players",
+      "Puzzle for 3 to 5 year olds",
+    ])
+      expect([title, run(title).flags]).toEqual([title, []]);
+  });
+
+  test("nor is what's sold for a price", () => {
+    for (const title of ["Side table $35 ea. or two for $59", "Folding cart (2 for $1,200)"])
+      expect([title, run(title).flags]).toEqual([title, []]);
+  });
+
+  test("a product after the number still is", () => {
+    for (const title of [
+      "Storage rack for 6 Milwaukee M18 batteries",
+      "Seats for 4 M3",
+      "Case for iPhone 15",
+      "Filter for V11",
+      "Case for 15 Pro Max",
+      "Band for 6 7 8",
+    ])
+      expect([title, run(title).flags]).toEqual([title, ["accessory"]]);
+  });
   test("an item for a product is an accessory, whatever it is", () => {
     for (const t of [
       "Silicone band for Garmin Fenix 8",
@@ -1054,5 +1088,28 @@ describe("what a title is for, when it isn't an accessory", () => {
       "Light Kit for F1 Car 10353",
     ])
       expect({ title, accessory: unknown(title) }).toEqual({ title, accessory: true });
+  });
+});
+
+describe("wanted ads on classifieds sites", () => {
+  const ad = (title: string, price: number | null) =>
+    classify(
+      { title, description: null, mpn: null, condition: "used", classified: { price } },
+      indexCatalog(catalog),
+    );
+  test("someone buying sells no product: none, and no line", () => {
+    const title = "We buy Milwaukee M18 High Output XC6.0 batteries 48-11-1865";
+    expect(ad(title, 40)).toMatchObject({
+      modelId: null,
+      candidates: [],
+      line: null,
+      flags: ["wanted_ad"],
+    });
+    // eBay takes no such ads: there, the words are part of an item's name.
+    expect(run(title).modelId).not.toBeNull();
+  });
+  test("a listing for sale is read as before", () => {
+    const title = "Milwaukee M18 High Output XC6.0 battery 48-11-1865, buyer must pick up";
+    expect(ad(title, 90)).toEqual(run(title));
   });
 });

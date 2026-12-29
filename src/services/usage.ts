@@ -4,11 +4,15 @@
 //     whoever caused it: everything comes from one server address, so politeness is global.
 //   - Each request is also counted for the person it was made for (a run, a details fetch, a
 //     source test), for the owner's usage page. Work that's nobody's counts as the instance's (0).
-//   - The daily budget is the UTC day; the hourly one the current UTC hour.
+//   - The hourly budget is the current UTC hour. The daily one is the site's own day, where it has
+//     a daily limit that resets at some midnight (eBay's, Pacific), else the UTC day.
+//   - When a site says its own daily limit is used up, that counts like a used-up budget until it
+//     resets, whoever used it: other programs may share the site's API keys.
 
 import type { Database } from "bun:sqlite";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { listUsers } from "../db/repo/auth.ts";
+import { getReference, putReference } from "../db/repo/source-reference.ts";
 import {
   addRequest,
   countsByUser,
@@ -35,6 +39,8 @@ export function actingUser(): number {
 export interface BudgetLimits {
   hourly: number;
   daily: number;
+  /** Whose midnight starts the day; UTC when left out. */
+  dayZone?: string | undefined;
 }
 
 export interface BudgetState {
@@ -43,8 +49,36 @@ export interface BudgetState {
   daily: { used: number; limit: number };
   /** Which limit is reached, if any; 0 means no limit. */
   exhausted: "hourly" | "daily" | null;
+  /** The site's own daily limit is what's used up, not this instance's budget. */
+  siteLimit: boolean;
   /** When requests can go again, when exhausted. */
   resetsAt: string | null;
+}
+
+const HOUR_MS = 3600_000;
+
+/** The day around `now` in a time zone: its first hour and the next day's. */
+function dayAround(now: Date, zone: string): { start: Date; end: Date } {
+  const format = new Intl.DateTimeFormat("en-CA", { timeZone: zone, dateStyle: "short" });
+  const date = (ms: number) => format.format(ms);
+  const hour = Math.floor(now.getTime() / HOUR_MS) * HOUR_MS;
+  const today = date(hour);
+  let start = hour;
+  while (date(start - HOUR_MS) === today) start -= HOUR_MS;
+  let end = hour + HOUR_MS;
+  while (date(end) === today) end += HOUR_MS;
+  return { start: new Date(start), end: new Date(end) };
+}
+
+/** Remember that a site's own daily limit is used up, across restarts too. */
+export function siteUsedUpUntil(db: Database, source: string, until: string, now: Date): void {
+  putReference(db, source, "used_up_until", until, now.toISOString());
+}
+
+/** When the site's own used-up limit resets, or null when it isn't used up. */
+function siteLimitUntil(db: Database, source: string, now: Date): string | null {
+  const until = getReference(db, source, "used_up_until")?.value;
+  return typeof until === "string" && Date.parse(until) > now.getTime() ? until : null;
 }
 
 export function budgetState(
@@ -55,25 +89,27 @@ export function budgetState(
 ): BudgetState {
   const iso = now.toISOString();
   const hourUsed = requestsSince(db, source, hourOf(iso));
-  const dayUsed = requestsSince(db, source, `${iso.slice(0, 10)}T00`);
-  const nextHour = new Date(Date.parse(`${hourOf(iso)}:00:00.000Z`) + 3600_000).toISOString();
-  const nextDay = new Date(
-    Date.parse(`${iso.slice(0, 10)}T00:00:00.000Z`) + 86_400_000,
-  ).toISOString();
+  const day = dayAround(now, limits.dayZone ?? "UTC");
+  const dayUsed = requestsSince(db, source, hourOf(day.start.toISOString()));
+  const nextHour = new Date(Date.parse(`${hourOf(iso)}:00:00.000Z`) + HOUR_MS).toISOString();
+  const site = siteLimitUntil(db, source, now);
   const daily = limits.daily > 0 && dayUsed >= limits.daily;
   const hourly = limits.hourly > 0 && hourUsed >= limits.hourly;
   return {
     source,
     hourly: { used: hourUsed, limit: limits.hourly },
     daily: { used: dayUsed, limit: limits.daily },
-    exhausted: daily ? "daily" : hourly ? "hourly" : null,
-    resetsAt: daily ? nextDay : hourly ? nextHour : null,
+    exhausted: site || daily ? "daily" : hourly ? "hourly" : null,
+    siteLimit: site !== null,
+    resetsAt: site ?? (daily ? day.end.toISOString() : hourly ? nextHour : null),
   };
 }
 
 /** Why a source can't be used now, in words, or null. */
 export function budgetMessage(b: BudgetState, displayName: string): string | null {
   if (!b.exhausted || !b.resetsAt) return null;
+  if (b.siteLimit)
+    return `${displayName} says its own daily request limit is used up; it resets at ${b.resetsAt}.`;
   return `${displayName}'s ${b.exhausted} request budget for this Dealscope is used up (${
     b.exhausted === "hourly" ? b.hourly.limit : b.daily.limit
   } requests); it resets at ${b.resetsAt}.`;

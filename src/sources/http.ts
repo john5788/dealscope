@@ -12,6 +12,8 @@ export interface HttpRequest {
   /** "manual" returns 3xx responses as they are. Default "follow". */
   redirect?: "follow" | "manual";
   timeoutMs?: number;
+  /** Return a 429 instead of trying again: where it means a daily limit, more tries only count. */
+  returns429?: boolean;
 }
 
 export interface HttpResponse {
@@ -151,7 +153,7 @@ export function createHttpClient(opts: HttpOptions): HttpClient {
           responseDetail(res),
         );
       }
-      if (res.status === 429 || res.status >= 500) {
+      if ((res.status === 429 && !req.returns429) || res.status >= 500) {
         lastError = new SourceError(
           `${opts.source}: HTTP ${res.status} at ${withoutQuery(res.url)}`,
           responseDetail(res),

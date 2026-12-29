@@ -154,19 +154,20 @@ export function countClassifiedAs(db: Database, modelId: number): number {
   );
 }
 
-/** What classification reads from a listing: its title, MPN, condition and fetched description. */
+/** What classification reads from a listing: its title, MPN, price, condition and fetched description. */
 export interface ClassifyInput {
   id: number;
   source: string;
   title: string;
   mpn: string | null;
   condition: string | null;
+  price: number | null;
   description: string | null;
 }
 
 export function classifyInputs(db: Database, listingIds: readonly number[]): ClassifyInput[] {
   const stmt = db.query<ClassifyInput, [number]>(
-    `SELECT l.id, l.source, l.title, l.mpn, l.condition, d.description
+    `SELECT l.id, l.source, l.title, l.mpn, l.condition, l.price, d.description
      FROM listings l LEFT JOIN listing_details d ON d.listing_id = l.id WHERE l.id = ?`,
   );
   return listingIds.map((id) => stmt.get(id)).filter((r): r is ClassifyInput => r !== null);

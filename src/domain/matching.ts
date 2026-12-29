@@ -96,6 +96,8 @@ export function viewFor(
     (c?.flags ?? []).filter((fl) => modelAttr.from === "rules" || fl !== "ambiguous"),
   );
   if (candidates.length === 0) flags.delete("ambiguous");
+  // Someone said which product it is: it's for sale after all.
+  if (modelId !== null) flags.delete("wanted_ad");
   flags.delete("provisional");
   if (wrongProduct) flags.add("not_a_product");
   if (modelId !== null && modelStatus(modelId) === "provisional") flags.add("provisional");
@@ -166,6 +168,8 @@ export function matchLevel(
   /** Each wanted product's line, for the products in the listing's line. */
   lineOf: (productId: number) => string | null = () => null,
 ): { level: MatchLevel; reasons: string[] } {
+  if (view.flags.includes("wanted_ad"))
+    return { level: "mismatch", reasons: ["a wanted ad: someone buying, not selling"] };
   if (isTemporary(want)) {
     return want.textFilter && textFilterPasses(want.textFilter, view.title, true)
       ? { level: "likely", reasons: ["matched on text only"] }

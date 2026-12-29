@@ -77,7 +77,10 @@ const MIN_INTERVAL_MS: Partial<Record<SourceName, number>> = { ebay: 250 };
  */
 export function createSourceContexts(
   env: SourceEnv | (() => SourceEnv),
-  hooks: { onRequest?: (name: SourceName) => void } = {},
+  hooks: {
+    onRequest?: (name: SourceName) => void;
+    usedUpUntil?: (name: SourceName, until: string) => void;
+  } = {},
 ): (name: SourceName) => SourceContext {
   const clients = new Map<SourceName, SourceContext["http"]>();
   return (name) => {
@@ -92,6 +95,10 @@ export function createSourceContexts(
       });
       clients.set(name, http);
     }
-    return { http, env: typeof env === "function" ? env() : env };
+    return {
+      http,
+      env: typeof env === "function" ? env() : env,
+      usedUpUntil: (until) => hooks.usedUpUntil?.(name, until),
+    };
   };
 }

@@ -252,7 +252,7 @@ function usageSection(u: Usage): HTMLElement {
           ` this hour ${b.hourly.used}/${b.hourly.limit || "∞"}, today ${b.daily.used}/${b.daily.limit || "∞"}`,
           b.exhausted &&
             b.resetsAt &&
-            ` · used up until ${new Date(b.resetsAt).toLocaleTimeString()}`,
+            ` · ${b.siteLimit ? "the site's own daily limit is used up" : "used up"} until ${new Date(b.resetsAt).toLocaleTimeString()}`,
         ),
       ),
     ),

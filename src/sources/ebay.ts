@@ -15,6 +15,7 @@ import {
   type ListingRef,
   type RawListing,
   type Source,
+  SourceBudgetExhausted,
   type SourceContext,
   SourceError,
   SourceNotConfigured,
@@ -163,7 +164,7 @@ async function apiGet(
   extraHeaders: Record<string, string> = {},
 ) {
   const token = await appToken(ctx);
-  return ctx.http.request({
+  const res = await ctx.http.request({
     url,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -171,7 +172,46 @@ async function apiGet(
       Accept: "application/json",
       ...extraHeaders,
     },
+    returns429: true,
   });
+  if (res.status !== 429) return res;
+  const until = await limitResetsAt(ctx, token);
+  if (!until) throw apiError(res, "request");
+  ctx.usedUpUntil?.(until);
+  throw new SourceBudgetExhausted(`ebay: ${EBAY_USED_UP}; it resets at ${until}`);
+}
+
+/** Whoever used it: the limit is the API keys', shared with anything else that uses them. */
+const EBAY_USED_UP = "eBay's daily limit for these API keys is used up";
+/** When eBay doesn't say how its limit stands, it's asked again after this long. */
+const ASK_AGAIN_MS = 3600_000;
+
+/**
+ * After a 429: when the Browse API's daily limit resets, or null when some is left and it was only
+ * a burst. eBay's Analytics API says (it doesn't count against that limit).
+ */
+async function limitResetsAt(ctx: SourceContext, token: string): Promise<string | null> {
+  const unknown = new Date(Date.now() + ASK_AGAIN_MS).toISOString();
+  try {
+    const res = await ctx.http.request({
+      url: `${API}/developer/analytics/v1_beta/rate_limit/?api_name=browse&api_context=buy`,
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+      returns429: true,
+    });
+    if (res.status !== 200) return unknown;
+    const list = (v: unknown) => (Array.isArray(v) ? v : []).map((x) => obj(x) ?? {});
+    const rates = list(obj(JSON.parse(res.text))?.rateLimits)
+      .flatMap((api) => list(api.resources))
+      .filter((r) => r.name === "buy.browse")
+      .flatMap((r) => list(r.rates));
+    if (rates.length === 0) return unknown;
+    const out = rates.filter((r) => Number(r.remaining) <= 0);
+    if (out.length === 0) return null;
+    const resets = Math.max(...out.map((r) => Date.parse(String(r.reset))));
+    return resets > Date.now() ? new Date(resets).toISOString() : unknown;
+  } catch {
+    return unknown;
+  }
 }
 
 function apiError(res: { status: number; text: string }, what: string): SourceError {
@@ -471,6 +511,7 @@ export interface EbaySource extends Source<EbaySettings> {
 export const ebay: EbaySource = {
   name: "ebay",
   displayName: "eBay",
+  dayZone: "America/Los_Angeles",
   capabilities: new Set(["search", "paging", "availability", "details", "comps_asking", "catalog"]),
   settings: ebaySettings,
 

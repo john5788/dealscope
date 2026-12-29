@@ -6,12 +6,14 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addRequest } from "../src/db/repo/usage.ts";
+import { createEnv, memoryInstanceStore } from "../src/services/env.ts";
 import { backupDatabase } from "../src/services/housekeeping.ts";
 import { createRunQueue, type RunJob } from "../src/services/queue.ts";
 import type { RunResult } from "../src/services/runs.ts";
-import { createScheduler } from "../src/services/scheduler.ts";
-import { actingFor, budgetState, meterRequest } from "../src/services/usage.ts";
-import { SourceBudgetExhausted } from "../src/sources/types.ts";
+import { createScheduler, usableSources } from "../src/services/scheduler.ts";
+import { actingFor, budgetState, meterRequest, siteUsedUpUntil } from "../src/services/usage.ts";
+import { ebay, resetEbayTokenCache } from "../src/sources/ebay.ts";
+import { type Source, SourceBudgetExhausted } from "../src/sources/types.ts";
 import { T0 } from "./helpers/db.ts";
 import { item, page } from "./helpers/fake-source.ts";
 import { opsWorld, refusal } from "./helpers/ops.ts";
@@ -69,6 +71,115 @@ describe("the shared request budget", () => {
       budgetState(w.db, "facebook", limits, new Date("2026-12-13T11:00:00Z")).exhausted,
     ).toBeNull();
     expect(budgetState(w.db, "facebook", { hourly: 0, daily: 0 }, now).exhausted).toBeNull();
+  });
+
+  test("the day is the site's own where it has one: eBay's starts at midnight Pacific", () => {
+    const w = opsWorld();
+    const limits = { hourly: 0, daily: 3, dayZone: "America/Los_Angeles" };
+    addRequest(w.db, "ebay", 1, "2026-12-28T07:30:00Z");
+    addRequest(w.db, "ebay", 1, "2026-12-28T09:00:00Z");
+    addRequest(w.db, "ebay", 1, "2026-12-28T23:00:00Z");
+    const at = (iso: string) => budgetState(w.db, "ebay", limits, new Date(iso));
+    // Midnight UTC doesn't start a new one; 08:00 UTC does (07:00 in summer).
+    expect(at("2026-12-29T06:18:00Z").daily.used).toBe(2);
+    expect(at("2026-12-29T08:00:00Z").daily.used).toBe(0);
+    addRequest(w.db, "ebay", 1, "2026-12-29T01:00:00Z");
+    expect(at("2026-12-29T06:18:00Z")).toMatchObject({
+      exhausted: "daily",
+      siteLimit: false,
+      resetsAt: "2026-12-29T08:00:00.000Z",
+    });
+    // Other sites' days are UTC's.
+    const utc = budgetState(
+      w.db,
+      "ebay",
+      { hourly: 0, daily: 3 },
+      new Date("2026-12-29T06:18:00Z"),
+    );
+    expect(utc.daily.used).toBe(1);
+    addRequest(w.db, "ebay", 1, "2027-07-01T06:30:00Z");
+    expect(at("2027-07-01T06:59:00Z").daily.used).toBe(1);
+    expect(at("2027-07-01T07:00:00Z").daily.used).toBe(0);
+  });
+
+  test("a site's own used-up limit stops it like the budget, until it resets", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin fenix" });
+    const until = new Date(Date.parse(T0) + 3 * 3600_000).toISOString();
+    siteUsedUpUntil(w.db, "facebook", until, new Date(T0));
+    const limits = { hourly: 100, daily: 100 };
+    expect(() => meterRequest(w.db, "facebook", limits, new Date(T0))).toThrow(
+      SourceBudgetExhausted,
+    );
+    const r = await w.call<{ sources: { status: string; error?: string }[] }>(
+      "run_search",
+      w.owner,
+      { searchId: s.id },
+    );
+    expect(w.facebook.queries).toHaveLength(0);
+    expect(r.sources[0]?.status).toBe("skipped");
+    expect(r.sources[0]?.error).toMatch(/its own daily request limit is used up; it resets at/);
+    const u = await w.call<{ budgets: { exhausted: string; siteLimit: boolean }[] }>(
+      "get_usage",
+      w.owner,
+    );
+    expect(u.budgets[0]).toMatchObject({ exhausted: "daily", siteLimit: true, resetsAt: until });
+    expect(budgetState(w.db, "facebook", limits, new Date(until)).exhausted).toBeNull();
+  });
+
+  test("once eBay says its limit is used up, nothing asks it again until the reset", async () => {
+    const { db } = opsWorld();
+    const until = new Date(Date.now() + 2 * 3600_000).toISOString();
+    const asked: string[] = [];
+    const logged: string[] = [];
+    const start = () =>
+      createEnv({
+        db,
+        instance: memoryInstanceStore({}),
+        secrets: { ebayClientId: "App-PRD-1", ebayClientSecret: "s" },
+        sources: [ebay as Source<unknown>],
+        log: { warn: (msg) => logged.push(msg) },
+      });
+    const search = (env: ReturnType<typeof start>) =>
+      ebay.search(
+        {
+          text: "lamp",
+          condition: "any",
+          location: null,
+          limit: 50,
+          settings: ebay.settings.parse({}),
+        },
+        env.contextFor("ebay"),
+      );
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => {
+      asked.push(new URL(url).pathname.split("/").filter(Boolean).at(-1) ?? "");
+      if (url.includes("/oauth2/token"))
+        return Response.json({ access_token: "t", expires_in: 7200 });
+      if (url.includes("/rate_limit/")) {
+        const rates = [{ limit: 5000, remaining: 0, reset: until }];
+        return Response.json({ rateLimits: [{ resources: [{ name: "buy.browse", rates }] }] });
+      }
+      return new Response("{}", { status: 429 });
+    }) as unknown as typeof fetch;
+    resetEbayTokenCache();
+    try {
+      const env = start();
+      expect(usableSources(env)).toEqual(["ebay"]);
+      expect(await search(env).catch((err) => err)).toBeInstanceOf(SourceBudgetExhausted);
+      expect(asked).toEqual(["token", "search", "rate_limit"]);
+      expect(env.budget("ebay")).toMatchObject({ siteLimit: true, resetsAt: until });
+      expect(usableSources(env)).toEqual([]);
+      expect(logged).toEqual(["ebay says its daily limit is used up"]);
+      // Nor after a restart.
+      for (const e of [env, start()])
+        expect(await search(e).catch((err) => err)).toBeInstanceOf(SourceBudgetExhausted);
+      expect(asked).toHaveLength(3);
+    } finally {
+      globalThis.fetch = real;
+      resetEbayTokenCache();
+    }
   });
 
   test("scheduled runs wait; a run you ask for skips the source and says so", async () => {
