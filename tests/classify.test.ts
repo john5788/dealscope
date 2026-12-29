@@ -630,6 +630,40 @@ describe("learning more of a line doesn't loosen what's known", () => {
     expect(camera("Sony a7 IV with 28-70mm").modelId).toBe(2);
   });
 
+  test("nor is a single item what's in a kit, when the title says kit and what else is in it", () => {
+    for (const title of [
+      "Milwaukee M12 2X CP2.0 2.0 Ah Batteries + FUEL Bag + Charger Starter Kit Genuine",
+      "Milwaukee M12 REDLITHIUM CP3.0 Battery with Charger Starter Kit",
+      "Milwaukee M12 CP3.0 battery & charger bundle",
+    ])
+      expect([title, of(title).modelId, of(title).candidates]).toEqual([title, null, []]);
+    // The kit, once it's learned, also when the title writes its "XC5.0" apart.
+    const kit5 = m12(9, "Milwaukee 48-59-2450B M12 XC5.0 High Output Charger Kit", ["charger kit"]);
+    const title = "Milwaukee M12 XC High Output 5.0 Ah Battery Pack with Charger Starter Kit";
+    expect(of(title).modelId).not.toBe(XC5);
+    expect(sorter([...learned, kit5])(title).modelId).toBe(9);
+    // Something else in it but no kit, a kit with nothing else, or only its box: still the item.
+    for (const same of [
+      "Milwaukee M12 REDLITHIUM CP3.0 battery with charger",
+      "Milwaukee M12 REDLITHIUM CP3.0 battery kit",
+      "Milwaukee M12 REDLITHIUM CP3.0 battery kit with box and papers",
+    ])
+      expect([same, of(same).modelId]).toEqual([same, CP3]);
+  });
+
+  test("a product whose own name says what comes with it may be called a kit", () => {
+    const r6 = inLine("canon", "Canon EOS R6");
+    const LENS = 2;
+    const camera = sorter([
+      r6(1, "Canon EOS R6 Mark II 24.2MP Mirrorless Camera Body"),
+      r6(LENS, "Canon EOS R6 Mark II 24.2MP Mirrorless Camera with 24-105mm Lens"),
+    ]);
+    expect(camera("Canon EOS R6 Mark II kit with 24-105mm lens").modelId).toBe(LENS);
+    const tools = inLine("black decker", "Black+Decker 20V MAX");
+    const drill = sorter([tools(1, "Black+Decker 20V MAX LDX120 Drill Driver")]);
+    expect(drill("BLACK+DECKER 20V MAX LDX120 Drill Driver Kit").modelId).toBe(1);
+  });
+
   test("the line's usual word before an edition isn't another edition", () => {
     expect(of("Milwaukee M12 REDLITHIUM XC6.0 12V 6.0Ah Battery 2-Pack").modelId).toBe(XC6);
     expect(of("Milwaukee M12 Red Lithium XC 6.0 Extended Capacity Battery").modelId).toBe(XC6);
@@ -873,6 +907,37 @@ describe("accessories, by how they're phrased", () => {
       "Puzzle for 3 to 5 year olds",
     ])
       expect([title, run(title).flags]).toEqual([title, []]);
+  });
+
+  test("nor is who or what age it's for, whatever number comes later", () => {
+    for (const title of [
+      "20-Inch Girls Mountain Bike For Age 7-12 Years",
+      'URLIFE 20" 3.0 Fat Tire Electric Bike for Adult 1000W 48V13AH Electric Bicycle',
+      '24" Pink Mountain Bike, 7-Speed, V-Brake for Ages 10-17',
+      "Mountain Bike for Teenagers Girls, 21 Speeds",
+      "1350-Piece Modular City Hospital Set - Ideal Gift for Ages 10+",
+      "Flower Bouquet Set for 14+ Zonecytd Block",
+      "High Chair for Babies & Toddlers 6",
+      "Tent for 100 Guests",
+    ])
+      expect([title, run(title).flags]).toEqual([title, []]);
+    for (const title of ["Case for iPhone 15+", "Kids seat for Trek FX3", "Kit for 14 + 15 Pro"])
+      expect([title, run(title).flags]).toEqual([title, ["accessory"]]);
+  });
+
+  test('a title that starts with "For" is one only when it names a product', () => {
+    for (const title of [
+      "For the Gods! Factory Sealed Family Board Game Night",
+      "For Whom the Bell Tolls hardcover",
+    ])
+      expect([title, run(title).flags]).toEqual([title, []]);
+    for (const title of [
+      "For Milwaukee Battery Holder",
+      "For iPhone 15 Clear Case",
+      "For Garmin Fenix 8 Silicone Band",
+      "For Milwaukee 18V 48-11-1865 Battery",
+    ])
+      expect([title, run(title).flags.includes("accessory")]).toEqual([title, true]);
   });
 
   test("nor is a decade a model, or a price for all of them", () => {

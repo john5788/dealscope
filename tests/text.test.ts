@@ -255,6 +255,73 @@ describe("isModelTokenMismatch", () => {
   });
 });
 
+describe("a model code of letters and several digits, compared whole", () => {
+  const says = (query: string, title: string) => {
+    const c = modelCheck(query, title);
+    return c.mismatch?.kind ?? (c.unstated.model ? "not stated" : "same");
+  };
+  const all = (query: string, titles: string[], is: string) => {
+    for (const title of titles)
+      expect([query, title, says(query, title)]).toEqual([query, title, is]);
+  };
+
+  test("is the same however it's written, and in any colour, kit or region", () => {
+    all(
+      "sony wh-1000xm5",
+      [
+        "Sony WH1000XM5 Wireless Headphones - Black",
+        "SONY WH1000XM5/B Noise Canceling Headphones",
+        "Sony WH\u20111000XM5 Headphones",
+        "Sony WH 1000XM5",
+        "Sony 1000XM5 headphones",
+        "Sony WH-1000XM5SA Wireless Headphones",
+        "Sony WF-1000XM5 earbuds and WH-1000XM5 headphones",
+      ],
+      "same",
+    );
+    all("sony wh1000xm5", ["Sony WH-1000XM5"], "same");
+    all("sony wh 1000xm5", ["SONY WH1000XM5"], "same");
+    all("dewalt dcd771", ["DEWALT DCD771C2 Drill Kit", "DeWalt DCD771B (Bare)", "DCD 771"], "same");
+    all("kitchenaid ksm150", ["KitchenAid Artisan KSM150PSER Mixer"], "same");
+    all("samsung un55tu7000", ["Samsung UN55TU7000FXZA 55 inch TV"], "same");
+    all("lg oled55c3", ["LG OLED55C3PUA 55-Inch evo TV"], "same");
+  });
+
+  test("another number, other letters or another generation is another model", () => {
+    all(
+      "sony wh-1000xm5",
+      ["New Sony WF-1000XM5 Earbuds Black", "Sony WF 1000XM5", "SONY WH1000XM6", "Sony WH-900N"],
+      "number",
+    );
+    all(
+      "dewalt dcd771c2 drill",
+      ["DeWalt DCD794 Atomic 20V Drill", "DeWalt DCD777 20V Drill (Bare Tool)", "DEWALT DCD799P1"],
+      "number",
+    );
+    all("dewalt dcd771", ["DEWALT DCD794 20V MAX"], "number");
+    all("lg oled55c3", ["LG OLED55C2PUA TV", "LG OLED65C3PUA TV"], "number");
+    all("samsung un55tu7000", ["Samsung UN55TU8000"], "number");
+  });
+
+  test("one left out, or without its version, isn't stated", () => {
+    all(
+      "dewalt dcd771c2 drill",
+      ["DeWalt DCD771 20V Drill", "DEWALT 20V Drill Driver, DCB107 Charger", "DeWalt drill 2015"],
+      "not stated",
+    );
+    all("dewalt dcd771", ["DEWALT 20V Max XR Compact Drill Driver"], "not stated");
+    all("samsung sm-g998u", ["Samsung Galaxy S21 SM-G998U1"], "not stated");
+  });
+
+  test("a name and its number are judged as before: a letter after it can be another model", () => {
+    all("fujifilm x100", ["Fujifilm X100F"], "number");
+    all("fujifilm x100v", ["Fujifilm X100VI", "Fujifilm X100F"], "number");
+    all("nikon d750", ["Nikon D7500", "Nikon D850"], "number");
+    all("garmin forerunner255", ["Garmin Forerunner 255"], "same");
+    all("garmin forerunner255", ["Garmin Fenix 8"], "name");
+  });
+});
+
 describe("forTheSearched", () => {
   test("an item for what was searched", () => {
     expect(forTheSearched("garmin fenix 8", "Garmin quickfit 26mm band for fenix , epix ..")).toBe(
@@ -363,6 +430,35 @@ describe("forTheSearched: the searched item, said the other way round", () => {
   });
 });
 
+describe("forTheSearched: uses, ages and names", () => {
+  test("a list of uses names no product", () => {
+    for (const title of [
+      '32" Square Oak Wood Folding Table Straight Edge for Cards, Games & Dining',
+      "6 Ft Folding Plastic Table Perfect for Indoor Outdoor Dining Party Picnic",
+    ])
+      expect([title, forTheSearched("dining table", title)]).toEqual([title, null]);
+    // It says the item again after "for", or nothing before it is the item.
+    expect(forTheSearched("mountain bike", "Bike Seatpost for Mountain and Road Bike")).toBe(
+      "mountain",
+    );
+    expect(forTheSearched("dining table", "Cloth for Patio, Kitchen, Dining")).toBe("dining");
+    expect(forTheSearched("milwaukee battery", "Battery Charger for Milwaukee")).toBe("milwaukee");
+  });
+
+  test("a title that starts with it is for what was searched only when it says so", () => {
+    expect(forTheSearched("iphone 15", "For iPhone 15 Clear Case")).toBe("iphone");
+    expect(forTheSearched("dyson v11", "For the Dyson V11 Filter")).toBe("dyson");
+    expect(
+      forTheSearched("board game", "For the Gods! Factory Sealed Family Board Game Night"),
+    ).toBeNull();
+  });
+
+  test("nor is it for an age", () => {
+    expect(forTheSearched("lego 14", "Flower Bouquet Set for 14+ Block")).toBeNull();
+    expect(forTheSearched("bike 12", "Girls Bike for ages 12+")).toBeNull();
+  });
+});
+
 describe('a search with its own "for"', () => {
   const offers = (query: string, title: string) =>
     offersThing(title, thingsSearchedFor(query, [title]));
@@ -383,6 +479,14 @@ describe('a search with its own "for"', () => {
       expect([title, offers("need for speed", title)]).toEqual([title, true]);
     expect(offers("need for speed", "Steering wheel for Need for Speed PS3")).toBe(false);
   });
+  test("or how it starts: then any of its words is what's searched for", () => {
+    for (const title of ["For Honor PS4", "For Honor - PlayStation 4"])
+      expect([title, offers("for honor ps4", title)]).toEqual([title, true]);
+    expect(offers("for honor ps4", "Controller skin for PS4")).toBe(false);
+    expect(offers("for iphone 15 case", "Clear Case for iPhone 15")).toBe(true);
+    expect(offers("for iphone 15 case", "Screen protector for iPhone 15")).toBe(false);
+  });
+
   test("not who it's for, nor a name that only ends in one", () => {
     expect(thingsSearchedFor("jacket for men", []).size).toBe(0);
     expect(thingsSearchedFor("honda fit 2015", []).size).toBe(0);

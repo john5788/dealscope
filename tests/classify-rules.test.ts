@@ -68,6 +68,11 @@ const titles = [
     "Side table $35, two for $59",
     "Dining Table by a Danish Designer for Ikea, 1990s",
     "PS games $10 each, $50 for all 5",
+    "Milwaukee M18 XC6.0 Battery with Charger Starter Kit",
+    "Milwaukee M18 XC High Output 6.0 Ah Battery + Bag + Charger Kit",
+    "Fat Tire Electric Bike for Adult 1000W",
+    "Building Set for 14+ Block 10353",
+    "For the Gods! Factory Sealed Family Board Game",
   ]),
 ].sort();
 
@@ -83,8 +88,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 23,
-      answers: "3963923ee32997f6",
+      rules: 24,
+      answers: "b4ba2621ad55283b",
     });
   });
 });

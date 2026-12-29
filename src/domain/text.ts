@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Price parsing and generic text helpers (reference notes §7). Pure, no I/O.
 
-import { titleTokens, unitOf } from "./normalize.ts";
+import { FILLER_WORDS, titleTokens, unitOf } from "./normalize.ts";
 
 /** Lowercase, strip accents, turn anything but a-z and 0-9 into spaces, collapse spaces. */
 export function normalizeText(text: string): string {
@@ -122,6 +122,100 @@ export interface ModelCheck {
 /** "m18" → "m#", "1000xm5" → "#xm#": codes of one shape differ only in their numbers. */
 const shapeOf = (tok: string) => tok.replace(/\d+(?:\.\d+)?/g, "#");
 
+/**
+ * A model code in one word or hyphenated: "WH-1000XM5" is "wh", "1000", "xm5"; "DCD771C2" is "dcd",
+ * "771", "c2"; "UN55TU7000" is "un", "55", "tu7000".
+ */
+interface ModelCode {
+  letters: string;
+  number: string;
+  /** What follows the number: a generation ("xm5"), a kit ("c2"), a colour ("b"). */
+  version: string;
+  raw: string;
+}
+const plainCodes = (text: string) =>
+  text
+    .normalize("NFKD")
+    .replace(/\p{Pd}/gu, "-")
+    .toLowerCase();
+
+/**
+ * The model codes a text gives: of three or more digits, or of two and a version with more of them.
+ * A year ("civic-2015") or a size ("c100w") isn't one. "WH 1000XM5" is one too: one or two letters,
+ * then a number with a version.
+ */
+function modelCodes(text: string): ModelCode[] {
+  const t = plainCodes(text);
+  return [
+    ...t.matchAll(
+      /(?<![a-z0-9])([a-z]+(?:-[a-z]+)*)-?(\d{3,}|\d\d(?=[a-z]+\d))([a-z0-9]*)(?![a-z0-9])/g,
+    ),
+    ...t.matchAll(/(?<![a-z0-9-])([a-z]{1,2}) +(\d{3,})([a-z]+\d[a-z0-9]*)(?![a-z0-9])/g),
+  ]
+    .map((m) => ({
+      letters: (m[1] as string).replaceAll("-", ""),
+      number: m[2] as string,
+      version: m[3] as string,
+      raw: m[0],
+    }))
+    .filter(
+      (c) =>
+        !FILLER_WORDS.has(c.letters) &&
+        !unitOf(c.number + c.version) &&
+        !(c.version === "" && isYear(c.number)),
+    );
+}
+
+/** From three letters, a code's letters are a maker's prefix ("dcd"): what follows its number is a version. */
+const PREFIX = 3;
+
+/**
+ * Whether a title gives the code searched for: "same", "other" when it gives another one instead,
+ * or null when it gives neither. However it's written: "WH1000XM5" is the "WH-1000XM5". A code with
+ * more after it is the same model in another colour or kit ("WH-1000XM5SA", "DCD771C2" for
+ * "dcd771"), but one of one or two letters and a number alone is a name: "X100F" isn't the "x100".
+ * Another number after the same letters ("DCD794" for "dcd771c2"), other letters before the same
+ * number ("WF-1000XM5") or another generation ("WH-1000XM6") is another model.
+ */
+function codeInTitle(code: ModelCode, title: string): "same" | "other" | null {
+  const t = plainCodes(title);
+  const words = new Set(t.split(/[^a-z0-9]+/));
+  const apart = [
+    ...t.matchAll(
+      new RegExp(`(?<![a-z0-9])${code.letters} +(\\d{3,})([a-z0-9]*)(?![a-z0-9])`, "g"),
+    ),
+  ]
+    .map((m) => ({ letters: code.letters, number: m[1] as string, version: m[2] as string }))
+    .filter((c) => !unitOf(c.number + c.version) && !(c.version === "" && isYear(c.number)));
+  const theirs = [...modelCodes(title), ...apart];
+  const own = theirs.filter((c) => c.number === code.number && c.letters.endsWith(code.letters));
+  const versioned = code.letters.length >= PREFIX || /\d/.test(code.version);
+  if (
+    own.some(
+      (c) =>
+        c.version === code.version ||
+        (versioned &&
+          c.version.startsWith(code.version) &&
+          /^[a-z]/.test(c.version.slice(code.version.length))),
+    ) ||
+    (words.has(code.letters) && words.has(code.number + code.version))
+  )
+    return "same";
+  // Its version with other numbers: "xm6" for "xm5", "c2pua" for "c3". Not "u1" for "u".
+  const generation = new RegExp(`^${code.version.replace(/\d+/g, "\\d+")}`);
+  if (own.length)
+    return /\d/.test(code.version) && own.every((c) => generation.test(c.version)) ? "other" : null;
+  return theirs.some(
+    (c) =>
+      (c.letters === code.letters && c.number !== code.number) ||
+      (c.number === code.number &&
+        c.version === code.version &&
+        c.letters.length === code.letters.length),
+  )
+    ? "other"
+    : null;
+}
+
 /** The title gives this size's number as a decimal: "6.0" or "xc6.0" for "6ah" (units get left off). */
 function decimalStates(title: readonly string[], n: number): boolean {
   return title.some((x) => {
@@ -141,6 +235,7 @@ function decimalStates(title: readonly string[], n: number): boolean {
  *     starts with a number, gives its name another short number ("Pocket 4" for "pocket 4p"). A
  *     title that just doesn't give it leaves it unstated: "Milwaukee 48-11-1865 6Ah" or
  *     "Milwaukee 8.0" for "milwaukee m18".
+ *   - A code of letters and several digits ("dcd771c2", "un55tu7000") is compared whole (see codeInTitle).
  *   - A lone digit ("fenix 8") is a model number only next to its name or a model code ("a7 4"
  *     for "a7 IV", "1000x 5" for "1000xm5"): the title conflicts when it gives that another number
  *     ("Fenix 5", "Fenix 7s", "a7 III", "1000XM4"), and leaves it unstated when it gives none
@@ -153,11 +248,22 @@ function decimalStates(title: readonly string[], n: number): boolean {
 export function modelCheck(query: string, title: string): ModelCheck {
   if (otherPartNumber(query, title))
     return { mismatch: { kind: "number" }, unstated: { model: false, size: false } };
+  const unstated: Unstated = { model: false, size: false };
+  let rest = plainCodes(query);
+  for (const code of modelCodes(query)) {
+    // "Forerunner255" is a name and its number, judged below as "forerunner 255".
+    if (code.letters.length > PREFIX + 1) continue;
+    const found = codeInTitle(code, title);
+    if (found === "other") return { mismatch: { kind: "number" }, unstated };
+    if (found === null && code.letters.length < PREFIX) continue;
+    if (found === null) unstated.model = true;
+    // Judged: a word that says nothing stands in for it.
+    rest = rest.replace(code.raw, " x ");
+  }
   // The catalog's tokens: sizes written "51 mm", "51MM" or "solar51mm" all read as "51mm".
   const t = titleTokens(title).flatMap(splitNumbered);
   const tSet = new Set(t);
-  const q = titleTokens(query).flatMap(splitNumbered);
-  const unstated: Unstated = { model: false, size: false };
+  const q = titleTokens(rest).flatMap(splitNumbered);
   const done = (mismatch: ModelMismatch | null): ModelCheck => ({ mismatch, unstated });
   /** What the title puts right after the name, besides this token. */
   const afterName = (name: string, tok: string) => {
@@ -271,7 +377,8 @@ export const FOR_WORDS: ReadonlySet<string> = new Set(["for", "compatible", "fit
 const NOT_A_PRODUCT: ReadonlySet<string> = new Set(
   (
     "parts part repair sale trade men mens man women womens woman ladies boys girls kids children " +
-    "adults teens him her everyone people person persons family families riders players guests users"
+    "adults teens teenagers age ages aged him her everyone people person persons family families " +
+    "riders players guests users"
   ).split(" "),
 );
 /**
@@ -289,6 +396,8 @@ const A_FIT: ReadonlySet<string> = new Set(
 const FANS = /^(?:fans?|lovers?|collectors?|enthusiasts?|beginners?)$/;
 /** After a number, an age: "for 18+ aged", "for 3 year old", "for 14+ adults". */
 const AN_AGE = /^(?:aged?|years?|yrs?|yo|months?|adults?|kids|up|older)$/;
+/** Who a thing is for, before more about it: "bike for adult 1000W". */
+const WHO = /^(?:adult|teen|teenager|youth|kid|child|toddlers?|baby|babies|infants?|seniors?)$/;
 /** After a number, who a thing is for: "table for 6 people", "game for 2-4 players". */
 const PEOPLE =
   /^(?:people|persons?|ppl|guests?|players?|riders?|users?|diners?|children|men|women)$/;
@@ -312,10 +421,10 @@ function forReach(tokens: readonly string[], i: number, words = FOR_REACH): numb
 
 /**
  * Where the number right after tokens[i] ends, or -1: "for 6", "for 4-6", "for 6 or 8", "for up to
- * 10", "$50 for all 5". Three numbers in a row are a list of models ("for 6 7 8").
+ * 100", "$50 for all 5". Three numbers in a row are a list of models ("for 6 7 8").
  */
 function numberAfter(tokens: readonly string[], i: number): number {
-  const small = (t: string | undefined) => /^[1-9]\d?$/.test(t ?? "");
+  const small = (t: string | undefined) => /^[1-9]\d{0,2}$/.test(t ?? "");
   let j = i + 1;
   while (/^(?:up|to|about|around|over|under|all)$/.test(tokens[j] ?? "")) j++;
   if (!small(tokens[j])) return -1;
@@ -339,20 +448,25 @@ export function forWordAt(tokens: readonly string[], i: number): boolean {
   return tokens[i] !== "fit" || !(A_FIT.has(tokens[i - 1] as string) || next === "no");
 }
 
-/** A title without what it's sold for: "Side table $35, two for $59" isn't "for" a product. */
-export const withoutPrices = (title: string) =>
-  title.replace(/\bfor\s*(?:only\s*)?(?:\$\s*\d[\d,.]*|\d[\d,.]*\s*\$)/gi, " ");
+/**
+ * A title without what it's sold for, or the age it's for: "Side table $35, two for $59" and
+ * "Building set for 14+" aren't "for" a product.
+ */
+export const withoutPricesOrAges = (title: string) =>
+  title
+    .replace(/\bfor\s*(?:only\s*)?(?:\$\s*\d[\d,.]*|\d[\d,.]*\s*\$)/gi, " ")
+    .replace(/\bfor\s+(?:ages?\s*)?\d{1,2}\s*\+(?!\s*\d)/gi, " ");
 
 /** A title's words, with "Therma-FIT" and "Slim-Fit" as one: a "fit" so joined never means "made for". */
 const forTokens = (title: string) =>
-  tokens(withoutPrices(title).replace(/(?<=[a-z])-fit\b/gi, "fit"));
+  tokens(withoutPricesOrAges(title).replace(/(?<=[a-z])-fit\b/gi, "fit"));
 
 /**
  * The search's own word that the title says it's for, or null: "Garmin quickfit 26mm band for
  * fenix" in a search for "garmin fenix 8" is for "fenix", so it's an accessory for what was
- * searched. Something must come before "for", and a search word (three or more letters, or a model
- * number) within a few words after it. "Fenix 8, perfect for hiking" isn't: "hiking" wasn't
- * searched. Nor is a title that names that word before "for" too ("Milwaukee M12 3.0Ah Battery
+ * searched. A search word (three or more letters, or a model number) must come within a few words
+ * after "for". "Fenix 8, perfect for hiking" isn't: "hiking" wasn't searched. Nor is "For the Gods!
+ * Factory Sealed Board Game" in a search for "board game". Nor is a title that names that word before "for" too ("Milwaukee M12 3.0Ah Battery
  * Pack for M12 tools"): the item is the thing itself, said again for what it fits, as the
  * classifier reads it. A "for" word that was itself searched is part of the name ("honda fit"),
  * but "Lamps Fit 2015 Honda Fit", with nothing searched before it, says what they're for. After a
@@ -360,20 +474,21 @@ const forTokens = (title: string) =>
  * model number is what it's for: "Nike Therma Fit Jacket" is a jacket, "Dyson V11 Compatible
  * Filter" a filter, "Induction Compatible Cookware Set" cookware. The searched item "for" another
  * of the search's words is the same thing said the other way round: a "Table for dining" in a
- * search for "dining table". With a model number it isn't ("Battery for Milwaukee M12"), and a
- * maker the catalog knows is caught there.
+ * search for "dining table", or a "Folding Table … for Cards, Games & Dining". With a model number it
+ * isn't ("Battery for Milwaukee M12"), and a maker the catalog knows is caught there.
  */
 export function forTheSearched(query: string, title: string): string | null {
-  return searchedAfterFor(query, title, true);
+  return searchedAfterFor(query, title, false);
 }
 
-function searchedAfterFor(query: string, title: string, otherWayRound: boolean): string | null {
+/** `learning` what was searched for reads only what's named before "for", whatever it is. */
+function searchedAfterFor(query: string, title: string, learning: boolean): string | null {
   const q = new Set(
     tokens(query).filter((t) => /^[a-z]{3,}$/.test(t) || (/\d/.test(t) && t.length <= 6)),
   );
   const items = new Set([...q].filter((w) => !/\d/.test(w)).map(singular));
   const t = forTokens(title);
-  for (let i = 1; i < t.length; i++) {
+  for (let i = learning ? 1 : 0; i < t.length; i++) {
     if (!forWordAt(t, i)) continue;
     const word = t[i] as string;
     const before = new Set(t.slice(0, i));
@@ -383,10 +498,19 @@ function searchedAfterFor(query: string, title: string, otherWayRound: boolean):
       word === "fit" || (word === "compatible" && !/^(?:with|for|to)$/.test(t[i + 1] ?? ""));
     const numbersOnly =
       (bare && (named || word === "compatible")) ||
-      (otherWayRound && word === "for" && items.has(itemBefore(t, i)));
+      (!learning && word === "for" && items.has(itemBefore(t, i)));
+    // Further on in a list of uses, when the title has named the item and doesn't again.
+    const item = [...before].filter((w) => items.has(singular(w)));
+    const uses =
+      !learning &&
+      word === "for" &&
+      item.length > 0 &&
+      !t.slice(i + 1).some((w) => item.includes(w));
     const hits = t
       .slice(i + 1, forReach(t, i))
-      .filter((w) => q.has(w) && !before.has(w) && !(numbersOnly && !/\d/.test(w)));
+      .filter(
+        (w, k) => q.has(w) && !before.has(w) && (/\d/.test(w) || !(numbersOnly || (uses && k > 1))),
+      );
     const hit = hits.find((w) => !isYear(w)) ?? hits[0];
     if (hit) return hit;
   }
@@ -407,9 +531,10 @@ export function namedAfterFor(
   tokens: readonly string[],
   known: (token: string) => boolean,
 ): number {
-  for (let i = 1; i < tokens.length; i++) {
+  for (let i = 0; i < tokens.length; i++) {
     if (!forWordAt(tokens, i)) continue;
-    const numbers = tokens[i] !== "fit";
+    // "Bike for Adult 1000W": how strong it is, not a model.
+    const numbers = tokens[i] !== "fit" && !WHO.test(tokens[i + 1] ?? "");
     if (numbers && isYear(tokens[i + 1]) && isYear(tokens[i + 2])) return i + 1;
     const end = numberAfter(tokens, i);
     const counted = end > 0 && Number(tokens[end - 1]) <= A_DOZEN;
@@ -461,7 +586,7 @@ const forAfterStart = (t: readonly string[]) => t.findIndex((_, i) => i > 0 && f
  * is what was searched for. A search for "bob double stroller" brings "Double Stroller Organizer
  * for BOB", an organizer: strollers were searched for, and it's an accessory. A search with its own
  * "for" says it outright, whatever comes back: "case for iphone 15", and "need for speed", where
- * it's how the name starts.
+ * it's how the name starts. One that starts with it ("for honor ps4") is for any of its words.
  */
 export function thingsSearchedFor(query: string, titles: Iterable<string>): ReadonlySet<string> {
   const asked = tokens(query);
@@ -471,10 +596,14 @@ export function thingsSearchedFor(query: string, titles: Iterable<string>): Read
   const said = at > 0 ? itemBefore(asked, at) : "";
   if (/^[a-z]{3,}$/.test(said)) return new Set([said]);
   const words = new Set(asked.filter((w) => /^[a-z]{3,}$/.test(w)).map(singular));
+  if (asked[0] === "for") {
+    words.delete("for");
+    return words;
+  }
   const named = new Map<string, number>();
   let count = 0;
   for (const title of titles) {
-    if (searchedAfterFor(query, title, false) === null) continue;
+    if (searchedAfterFor(query, title, true) === null) continue;
     count++;
     const t = forTokens(title);
     const item = itemBefore(t, forAfterStart(t));

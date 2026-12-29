@@ -22,7 +22,7 @@ import {
   titleTokens,
   unitOf,
 } from "../domain/normalize.ts";
-import { unitCount } from "../domain/text.ts";
+import { unitCount, withoutPricesOrAges } from "../domain/text.ts";
 
 export interface SampleItem {
   title: string;
@@ -190,7 +190,7 @@ export function mineSample(
       continue;
     }
     const tokens = titleTokens(it.title);
-    if (phrasedAsAccessory(tokens, brandWords)) {
+    if (phrasedAsAccessory(titleTokens(withoutPricesOrAges(it.title)), brandWords)) {
       accessory++;
       continue;
     }

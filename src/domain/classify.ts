@@ -28,7 +28,7 @@ import {
   isWantedAd,
   namedAfterFor,
   unitCount,
-  withoutPrices,
+  withoutPricesOrAges,
 } from "./text.ts";
 
 /**
@@ -37,7 +37,7 @@ import {
  * differently or read its condition differently: at startup, listings classified under older rules
  * are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 23;
+export const CLASSIFY_RULES = 24;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -556,6 +556,29 @@ function withAnotherItem(title: string, p: IndexedProduct): boolean {
   );
 }
 
+/** What joins another item to the one a title names: "with charger", "w/ 2 lenses", "+ bag", "& case". */
+const JOINED =
+  /(?:\b(?:with|plus|and)\b|\bw\/|[+&])\s*(?:(?:an?|the|two|extra|\d+\s*x?)\s+)*([a-z]{3,})/gi;
+/** What any item comes with, not another item: "with box and papers". */
+const COMES_WITH =
+  /^(?:original|box(?:es)?|packaging|tags?|papers?|paperwork|manuals?|instructions?|receipts?|warranty|free|shipping)$/;
+
+/**
+ * The title is of a kit with something else in it, for a product that isn't one: "XC5.0 Battery
+ * with Charger Starter Kit" isn't the battery, whether or not the kit is known. Both must be said:
+ * many things are called a kit ("Model Kit"), and most come with something ("camera with strap").
+ * Not when the product's own name says it's a kit or names what comes with it.
+ */
+function inAKit(title: string, tokens: readonly string[], p: IndexedProduct): boolean {
+  if (!saysKit(tokens) || p.kit || p.phrases.some(saysKit)) return false;
+  const own = new Set(titleTokens(`${p.model.brand} ${p.model.displayName}`).map(canonical));
+  const joins = (text: string) =>
+    [...text.matchAll(JOINED)]
+      .map((m) => canonical((m[1] as string).toLowerCase()))
+      .filter((w) => !COMES_WITH.test(w));
+  return joins(p.model.displayName).length === 0 && joins(title).some((w) => !own.has(w));
+}
+
 /** A line's own words: its name without the brand ("m18", "fenix 8"). */
 function lineWords(line: ProductLine, brand: string): string[] {
   const b = new Set(brand.split(" "));
@@ -766,23 +789,20 @@ function editionAfter(
 
 /**
  * The title says the product's own edition somewhere ("multi sport" for "multisport", or run
- * together with another of its words), or has a seller name of its own ("CP3.0" for a "REDLITHIUM
- * 3.0", whether or not it says "REDLITHIUM"), or it has none.
+ * together with another of its words; "XC High Output 5.0 Ah" for "XC5.0"), or has a seller name of
+ * its own ("CP3.0" for a "REDLITHIUM 3.0", whether or not it says "REDLITHIUM"), or it has none.
  */
 function saysEdition(tokens: readonly string[], numbers: TitleNumbers, p: IndexedProduct): boolean {
   const e = p.edition;
   if (!e) return true;
-  if (p.modelNames.length) {
-    const title = new Set(spelledAs(tokens, p).map(canonical));
-    // "XC Extended Capacity … 4.0Ah" says "XC4.0", in two places.
-    const says = (w: string) => {
-      const n = /^[a-z]+(\d+\.\d+)$/.exec(w)?.[1];
-      return (
-        n !== undefined && title.has(withoutDecimal(w)) && statesMeasured(numbers, p, Number(n))
-      );
-    };
-    if (p.modelNames.some((name) => name.every((w) => title.has(w) || says(w)))) return true;
-  }
+  const title = new Set(spelledAs(tokens, p).map(canonical));
+  // "XC Extended Capacity … 4.0Ah" says "XC4.0", in two places.
+  const says = (w: string) => {
+    const n = /^[a-z]+(\d+\.\d+)$/.exec(w)?.[1];
+    return n !== undefined && title.has(withoutDecimal(w)) && statesMeasured(numbers, p, Number(n));
+  };
+  if (says(e) || p.modelNames.some((name) => name.every((w) => title.has(w) || says(w))))
+    return true;
   return tokens.some(
     (t, i) =>
       canonical(t) === e ||
@@ -939,7 +959,7 @@ export function classify(
       matched: null,
     };
   }
-  const tokens = titleTokens(withoutPrices(listing.title));
+  const tokens = titleTokens(withoutPricesOrAges(listing.title));
   const flags = new Set<ClassificationFlag>();
   let modelId: number | null = null;
   let candidates: number[] = [];
@@ -977,7 +997,7 @@ export function classify(
       at: number;
       /** The title leaves out its edition or that it's a kit, or names another item: not surely it. */
       unsaid: boolean;
-      /** It's a kit or a pack, and the title doesn't say so. */
+      /** It's a kit or a pack and the title doesn't say so, or the title is of a kit with it in. */
       loose: boolean;
     }[] = [];
     for (const p of index.products) {
@@ -1009,11 +1029,12 @@ export function classify(
           : 0;
       if (p.lineTokens.length === 0 && s < 1) continue;
       if (s === 0) continue;
-      const loose = notTheSet(listing.title, tokens, p);
+      const loose = notTheSet(listing.title, tokens, p) || inAKit(listing.title, tokens, p);
       unsaid ||= loose || withAnotherItem(listing.title, p);
       scored.push({ p, score: s, has, against: against(tokens, p, next), at, unsaid, loose });
     }
-    // A battery whose capacity the title gives settles it over the kit with one in it.
+    // A battery whose capacity the title gives settles it over the kit with one in it, and a kit the
+    // title says over the battery in it.
     if (
       scored.some(
         (x) =>
@@ -1064,16 +1085,18 @@ export function classify(
               (p.numbers.has(n) && agrees(numbers, p, n)) ||
               p.lineTokens.some((t) => t === String(n)),
           )
-        )
+        ) {
+          const loose = notTheSet(listing.title, tokens, p) || inAKit(listing.title, tokens, p);
           scored.push({
             p,
             score: MIN_SCORE,
             has: [],
             against: 0,
             at: span.start,
-            unsaid: notTheSet(listing.title, tokens, p) || withAnotherItem(listing.title, p),
-            loose: notTheSet(listing.title, tokens, p),
+            unsaid: loose || withAnotherItem(listing.title, p),
+            loose,
           });
+        }
       }
     }
     const best = scored[0];
@@ -1081,6 +1104,7 @@ export function classify(
       const close = scored.filter((x) => best.score - x.score < CLOSE).slice(0, MAX_CANDIDATES);
       if (close.every((x) => x.loose)) {
         // Kits and packs alone, and the title says neither: the item on its own, not learned yet.
+        // Or items on their own alone, and the title is of a kit with one: the kit isn't learned yet.
       } else if (close.length === 1 && (best.unsaid || !givesVarying(numbers, best.p))) {
         // "Fenix 8 51mm" when only a Pro comes in 51mm so far: maybe it, maybe one not learned yet.
         // "M12 Lithium-Ion Battery" when they come in 2.0 to 6.0: any of them, or a tool.
@@ -1191,29 +1215,29 @@ function productStart(tokens: readonly string[], m: CatalogModel): { start: numb
  * Accessories are judged by how listings are phrased, never by product words: a list of accessory
  * words can't know every kind of product, and misreads a product described with its parts ("…
  * Smartwatch - Black Silicone Band"). An accessory names the product it's for after "for",
- * "compatible" or "fits" ("Silicone Band for Garmin Fenix 8"), or starts with "For". Anything
+ * "compatible" or "fits" ("Silicone Band for Garmin Fenix 8"), or starts with "For" and names one
+ * ("For Dyson V11 Filter"; not "For the Gods! Board Game"). Anything
  * phrased otherwise ("Garmin Fenix 8/7/6/5 Charger Dock") is left for people and the assistant
  * to prune: guessing from how numbers line up also caught real products ("Sony a7 IV a7IV",
  * "Milwaukee M18 48-11-1865").
  */
 function isAccessory(tokens: readonly string[], product: { start: number } | null): boolean {
-  if (forWordAt(tokens, 0)) return true;
   if (!product) return false;
-  for (let i = 1; i < product.start; i++) if (forWordAt(tokens, i)) return true;
+  for (let i = 0; i < product.start; i++) if (forWordAt(tokens, i)) return true;
   return false;
 }
 
 /** The title names the brand first right after a "for". */
 function forTheBrand(tokens: readonly string[], brand: string): boolean {
   const at = findPhrase(tokens, brand.split(" ").filter(Boolean))?.start ?? -1;
-  for (let i = Math.max(1, at - FOR_REACH); i < at; i++) if (forWordAt(tokens, i)) return true;
+  for (let i = Math.max(0, at - FOR_REACH); i < at; i++) if (forWordAt(tokens, i)) return true;
   return false;
 }
 
 /** The title says it's "for" a brand, a family or the line itself ("for Milwaukee 12V", "for M12"). */
 function forTheLine(tokens: readonly string[], line: string, index: CatalogIndex): boolean {
   const own = new Set(index.lines.find((l) => l.key === line)?.tokens ?? []);
-  for (let i = 1; i < tokens.length; i++) {
+  for (let i = 0; i < tokens.length; i++) {
     if (!forWordAt(tokens, i)) continue;
     const after = tokens.slice(i + 1, i + 1 + FOR_REACH);
     if (after.some((t) => index.brands.has(t) || index.families.has(t) || own.has(t))) return true;
