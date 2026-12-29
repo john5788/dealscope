@@ -8,6 +8,7 @@ import {
   spellingOf,
   titleTokens,
   unitOf,
+  versionsIn,
 } from "../src/domain/normalize.ts";
 
 describe("titles", () => {
@@ -49,6 +50,20 @@ describe("titles", () => {
     expect(normalizeTitle("Fujifilm X100V")).toBe("fujifilm x100 5");
   });
 
+  test("versions a title writes as versions, not counts", () => {
+    const of = (t: string) => [...versionsIn(t)];
+    for (const t of ["Canon R6 Mark II", "R6 mk 2", "Sony a7II", "a7 ii", "A7M2", "R6 Mark.II"])
+      expect([t, of(t)]).toEqual([t, ["2"]]);
+    expect(of("RX100 VII")).toEqual(["7"]);
+    for (const t of [
+      "Canon R6 2 batteries",
+      "Canon R6 Mark I",
+      "iPhone X",
+      "MacBook M2 Pro",
+      "18V",
+    ])
+      expect([t, of(t)]).toEqual([t, []]);
+  });
   test("things that only look like generation markers are left alone", () => {
     // X is too ambiguous (Fenix 6X is not the tenth generation).
     expect(normalizeTitle("Garmin Fenix 6X Pro")).toBe("garmin fenix 6x pro");

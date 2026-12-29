@@ -81,7 +81,8 @@ export function scoreListings(
         [...listings.values()].map((l) => l.title),
       )
     : new Set<string>();
-  const searchedFor = (id: number) => offersThing(listings.get(id)?.title ?? "", things);
+  const searchedFor = (id: number) =>
+    offersThing(listings.get(id)?.title ?? "", things, ctx.query ?? "");
   // In a search for "azzaro wanted", "wanted" is part of the name.
   const adsSearched = !!ctx.query && searchesForAds(ctx.query);
   const wantedAd = (id: number) => !adsSearched && !!views.get(id)?.flags.includes("wanted_ad");

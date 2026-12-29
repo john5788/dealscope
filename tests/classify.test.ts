@@ -651,6 +651,116 @@ describe("learning more of a line doesn't loosen what's known", () => {
       expect([same, of(same).modelId]).toEqual([same, CP3]);
   });
 
+  test("nor is it by its own part number, when the title calls it a kit of what kits have", () => {
+    const kit6 = m12(
+      KIT6,
+      "Milwaukee M12 REDLITHIUM XC6.0 Battery & Charger Starter Kit 48-59-2462",
+    );
+    const drill = m12(20, "Milwaukee 3404-22 M12 FUEL 1/2 in. Hammer Drill Driver");
+    const models = [...learned.filter((m) => m.id !== KIT6), kit6, drill];
+    const index = indexCatalog({
+      version: 1,
+      models,
+      codes: new Map([
+        ["48112420", CP2],
+        ["48592462", KIT6],
+        ["340422", 20],
+      ]),
+    });
+    const by = (title: string, mpn: string | null = null) =>
+      classify({ title, description: null, mpn, condition: null }, index).modelId;
+    for (const title of [
+      "Milwaukee M12 2 Pack CP2.0 12V X2 2.0Ah Battery OEM (48-11-2420) & Charger Kit",
+      "Milwaukee M12 12V 2.0Ah Battery & Charger Kit (48-11-2420)",
+      "Milwaukee M12 CP2.0 2.0Ah Battery (48-11-2420) Charger Charging Kit w/ FUEL Bag",
+      "Milwaukee M12 CP2.0 Battery Starter Kit 48-11-2420",
+      // Another item's number too, by the kit's own.
+      "Milwaukee M12 Inflator 2475-20 Kit XC6.0 Battery Charger 48-59-2462",
+    ])
+      expect([title, by(title)]).toEqual([title, null]);
+    expect(by("Milwaukee M12 CP2.0 Battery & Charger Kit", "48-11-2420")).toBeNull();
+    // Its number still says it's the item, or the kit, when the title does or says nothing else.
+    expect(by("Milwaukee M12 CP2.0 Battery 48-11-2420")).toBe(CP2);
+    expect(by("Milwaukee M12 CP2.0 Battery with charger 48-11-2420")).toBe(CP2);
+    expect(by("Milwaukee M12 Battery Kit 48-11-2420")).toBe(CP2);
+    expect(by("Milwaukee M12 XC6.0 Battery & Charger Kit 48-59-2462")).toBe(KIT6);
+    // What a drill's number is sold as: a kit of the drill, whatever else is in it.
+    for (const title of [
+      "Milwaukee 3404-22 M12 FUEL Hammer Drill Kit with 2 Batteries & Charger",
+      "Milwaukee M12 FUEL Drill Driver Kit 3404-22 Battery Charger Bag",
+    ])
+      expect([title, by(title)]).toEqual([title, 20]);
+  });
+
+  test("a kit of another item with the product in it isn't the product, nor its kit", () => {
+    const kit4 = m12(9, "Milwaukee M12 4.0 Battery, Charger Bag Kit 48-59-2440B Lithium");
+    const sort = sorter([...learned, kit4]);
+    for (const title of [
+      "Milwaukee M12 FUEL 12V Brushless 1/4 in. Hex Impact Driver Kit w/ 2.0Ah Battery",
+      'New Milwaukee FUEL 1/2" Hammer Drill Driver M12 kit 2.0',
+      "Milwaukee M12 3-Plane Laser Level Kit with One 4.0 Ah Battery, Charger",
+      "Milwaukee M12 Kit with 2.0Ah Red Battery",
+    ])
+      expect([title, sort(title).modelId]).toEqual([title, null]);
+    expect(sort("Milwaukee M12 4.0Ah Battery and Charger Kit").modelId).toBe(9);
+    // "ONE+ 18V" joins nothing, and what sort of kit it is says nothing of what's in it.
+    const ryobi = inLine("ryobi", "Ryobi ONE+");
+    const one = sorter([ryobi(1, "Ryobi ONE+ 18V Cordless 1/2 in. Drill Driver")]);
+    expect(one("Ryobi ONE+ 18V Cordless 1/2 in. Drill Driver Kit").modelId).toBe(1);
+    expect(one("Ryobi ONE+ 18V Drill Driver Compact Kit").modelId).toBe(1);
+    const plane = sorter([inLine("revell", "Revell P-51")(1, "Revell P-51 Mustang 1/32 Plane")]);
+    expect(plane("Revell P-51 Mustang 1/32 Plane Model Kit").modelId).toBe(1);
+  });
+
+  test("a title that says two are in a kit is the kit that has two", () => {
+    const DUAL = 8;
+    const one = m12(9, "Milwaukee 48-59-2450B M12 XC5.0 High Output Charger Kit", ["charger kit"]);
+    const sort = sorter([...learned, one]);
+    for (const title of [
+      "Milwaukee M12 REDLITHIUM HIGH OUTPUT XC5.0 Kit 2 Batteries + Charger",
+      "Milwaukee M12 REDLITHIUM High Output XC5.0 5Ah Batteries (2) with Charger Kit",
+      "Milwaukee M12 High Output XC5.0 2-Pack Kit w/ Charger",
+      "Milwaukee M12 High Output Kit, Two XC5.0 Batteries and Charger",
+    ])
+      expect([title, sort(title).modelId]).toEqual([title, DUAL]);
+    expect(sort("Milwaukee M12 High Output XC5.0 Battery and Charger Kit").modelId).toBe(9);
+    // Without a kit that says so, the count may just be missing from the one known.
+    const alone = sorter([...singles, one]);
+    expect(alone("Milwaukee M12 High Output XC5.0 Charger Kit 2 Batteries").modelId).toBe(9);
+  });
+
+  test("a later version isn't the model without one, known or not", () => {
+    const R6 = 1;
+    const R6II = 2;
+    const r6 = inLine("canon", "Canon EOS R6")(R6, "Canon EOS R6 Mirrorless Camera Body");
+    const bose = inLine("bose", "Bose QuietComfort 35");
+    const qc = bose(3, "Bose QuietComfort 35 Wireless Headphones");
+    const a7 = inLine("sony", "Sony Alpha a7")(4, "Sony Alpha a7 Mirrorless Camera");
+    const only = sorter([r6, qc, a7]);
+    for (const title of [
+      "Canon EOS R6 Mark II Mirrorless Camera Body",
+      "Canon EOS R6 II Mirrorless Camera Body",
+      "Canon EOS R6 mk3 Mirrorless Camera Body",
+      "Bose QuietComfort 35 II Wireless Headphones",
+      "Bose QuietComfort 35 Series II Wireless Headphones",
+      "Sony A7M2 Mirrorless Camera",
+      "Sony a7III Mirrorless Camera",
+    ])
+      expect([title, only(title).modelId, only(title).candidates]).toEqual([title, null, []]);
+    // The first of them, and a count.
+    for (const title of [
+      "Canon EOS R6 Mirrorless Camera Body",
+      "Canon EOS R6 Mark I Mirrorless Camera Body",
+      "Canon EOS R6 2 Batteries Mirrorless Camera Body",
+    ])
+      expect([title, only(title).modelId]).toEqual([title, R6]);
+    // The later one, once it's known, in a line of its own; and a name that says its version itself.
+    const mark2 = inLine("canon", "Canon EOS R6 Mark II");
+    const both = sorter([r6, mark2(R6II, "Canon EOS R6 Mark II Mirrorless Camera Body")]);
+    expect(both("Canon EOS R6 Mark II Body Only").modelId).toBe(R6II);
+    expect(both("Canon EOS R6 Body Only").modelId).toBe(R6);
+  });
+
   test("a product whose own name says what comes with it may be called a kit", () => {
     const r6 = inLine("canon", "Canon EOS R6");
     const LENS = 2;
@@ -659,6 +769,9 @@ describe("learning more of a line doesn't loosen what's known", () => {
       r6(LENS, "Canon EOS R6 Mark II 24.2MP Mirrorless Camera with 24-105mm Lens"),
     ]);
     expect(camera("Canon EOS R6 Mark II kit with 24-105mm lens").modelId).toBe(LENS);
+    expect(camera("Canon EOS R6 Mark II Camera with 24-105mm III Lens Kit").modelId).toBe(LENS);
+    // With more than that, it's another kit.
+    expect(camera("Canon EOS R6 Mark II with 24-105mm Lens + Tripod Kit").modelId).toBeNull();
     const tools = inLine("black decker", "Black+Decker 20V MAX");
     const drill = sorter([tools(1, "Black+Decker 20V MAX LDX120 Drill Driver")]);
     expect(drill("BLACK+DECKER 20V MAX LDX120 Drill Driver Kit").modelId).toBe(1);
@@ -919,6 +1032,7 @@ describe("accessories, by how they're phrased", () => {
       "Flower Bouquet Set for 14+ Zonecytd Block",
       "High Chair for Babies & Toddlers 6",
       "Tent for 100 Guests",
+      "The Ultimate Couple's Board Game for Date Night & Romance (2-4 PLAYERS)",
     ])
       expect([title, run(title).flags]).toEqual([title, []]);
     for (const title of ["Case for iPhone 15+", "Kids seat for Trek FX3", "Kit for 14 + 15 Pro"])

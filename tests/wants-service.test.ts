@@ -237,6 +237,19 @@ describe("matches", () => {
     expect(wantLevelsForListing(db, me, lineOnly)).toEqual([]);
   });
 
+  test("a later version than the one wanted is listed, after its matches", () => {
+    const later = listing("Garmin Fenix 8 Mark II 47mm AMOLED GPS Watch");
+    const exact = listing("Garmin Fenix 8 47mm AMOLED GPS Watch");
+    const w = createWant(db, me, { productIds: [f47], createdBy: "user" }, T0);
+    const [search] = listSearches(db, me, { wantId: w.wantId });
+    const run = startRun(db, search?.id ?? 0, "ui", T0);
+    for (const id of [later, exact]) sight(db, { runId: run.id, listingId: id, price: 500 });
+    expect(wantMatches(db, me, w.wantId)).toEqual([
+      { listingId: exact, level: "match", reasons: [] },
+      { listingId: later, level: "likely", reasons: ["the product isn't known"] },
+    ]);
+  });
+
   test("levels over the shared pool, matches first; new matches are noted once", () => {
     const exact = listing("Garmin Fenix 8 51mm AMOLED");
     const someFenix = listing("Garmin Fenix 8 watch");

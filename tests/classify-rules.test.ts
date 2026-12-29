@@ -73,6 +73,10 @@ const titles = [
     "Fat Tire Electric Bike for Adult 1000W",
     "Building Set for 14+ Block 10353",
     "For the Gods! Factory Sealed Family Board Game",
+    "Milwaukee M18 High Output XC6.0 Battery (48-11-1865) & Charger Kit",
+    "Milwaukee M18 FUEL Hammer Drill Driver Kit w/ 6.0Ah Battery",
+    "Board Game for Date Night & Romance (2-4 PLAYERS)",
+    "Garmin Fenix 8 Mark II 47mm AMOLED",
   ]),
 ].sort();
 
@@ -88,8 +92,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 24,
-      answers: "b4ba2621ad55283b",
+      rules: 25,
+      answers: "be1fc56eab8dbcde",
     });
   });
 });

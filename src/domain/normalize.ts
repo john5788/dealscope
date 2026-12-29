@@ -46,6 +46,26 @@ const ROMAN_BY_LENGTH = Object.keys(ROMAN).sort((a, b) => b.length - a.length);
 
 const hasDigit = (t: string) => /\d/.test(t);
 
+const VERSION =
+  /(?:\b(?:mark|mk)[\s.-]*([2-9]|[ivx]+)|(?:\b(?!v\b)|(?<=[a-z]\d+\s*))([ivx]{1,4})|(?<=[a-z]\d+)m([2-9]))(?![a-z0-9])/g;
+
+/** A numeral as its digit, where a word before it kept it from being read as one: "Series II". */
+export const versionOf = (token: string): string => ROMAN[token] ?? token;
+
+/**
+ * The later versions a text writes as versions: "2" in "Mark II", "mk 2", "a7 II" and "A7M2". Titles'
+ * words have only the number, which may be a count: "R6 2 batteries". The "V" of "18V" is volts.
+ */
+export function versionsIn(text: string): Set<string> {
+  const said = [...text.normalize("NFKD").toLowerCase().matchAll(VERSION)];
+  return new Set(
+    said.flatMap((m) => {
+      const v = m[1] ?? m[2] ?? m[3] ?? "";
+      return ROMAN[v] ?? (/^\d$/.test(v) ? v : []);
+    }),
+  );
+}
+
 /** "3.0" → "3", "24.30" → "24.3": one spelling per size. */
 const trimZeros = (n: string) => (n.includes(".") ? n.replace(/\.?0+$/, "") : n);
 

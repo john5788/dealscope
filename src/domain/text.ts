@@ -187,7 +187,16 @@ function codeInTitle(code: ModelCode, title: string): "same" | "other" | null {
   ]
     .map((m) => ({ letters: code.letters, number: m[1] as string, version: m[2] as string }))
     .filter((c) => !unitOf(c.number + c.version) && !(c.version === "" && isYear(c.number)));
-  const theirs = [...modelCodes(title), ...apart];
+  // A maker's prefix with a digit in front is its region: "5KSM150PSER" is the "KSM150".
+  const regional =
+    code.letters.length < PREFIX
+      ? []
+      : [
+          ...t.matchAll(
+            new RegExp(`(?<![a-z0-9])\\d${code.letters}-?(\\d{2,})([a-z0-9]*)(?![a-z0-9])`, "g"),
+          ),
+        ].map((m) => ({ letters: code.letters, number: m[1] as string, version: m[2] as string }));
+  const theirs = [...modelCodes(title), ...apart, ...regional];
   const own = theirs.filter((c) => c.number === code.number && c.letters.endsWith(code.letters));
   const versioned = code.letters.length >= PREFIX || /\d/.test(code.version);
   if (
@@ -260,6 +269,10 @@ export function modelCheck(query: string, title: string): ModelCheck {
     // Judged: a word that says nothing stands in for it.
     rest = rest.replace(code.raw, " x ");
   }
+  // Nor are the pieces of a part number the title gives, whatever letter it adds: "48-11-1850R".
+  const given = new Set(digitCodes(title));
+  for (const raw of dashedCodes(rest))
+    if (/\d$/.test(raw) && given.has(raw.replaceAll("-", ""))) rest = rest.replace(raw, " x ");
   // The catalog's tokens: sizes written "51 mm", "51MM" or "solar51mm" all read as "51mm".
   const t = titleTokens(title).flatMap(splitNumbered);
   const tSet = new Set(t);
@@ -337,10 +350,14 @@ export function modelCheck(query: string, title: string): ModelCheck {
   return done(null);
 }
 
-/** Part numbers written in digits alone, without their dashes: "48-11-1850", "0601912460". */
+/** Part numbers of digits with dashes, and the letter a version of one ends in: "48-11-1850R". */
+const dashedCodes = (text: string) =>
+  text.match(/(?<![\w.-])\d{2,}(?:-\d{2,})+[a-z]?(?![\w.-])/gi) ?? [];
+
+/** Part numbers written in digits alone, without their dashes or last letter: "48-11-1850", "0601912460". */
 const digitCodes = (text: string) =>
-  (text.match(/(?<![\w.])\d{2,}(?:-\d{2,})*(?![\w.])/g) ?? [])
-    .map((c) => c.replaceAll("-", ""))
+  [...(text.match(/(?<![\w.])\d{2,}(?:-\d{2,})*(?![\w.])/g) ?? []), ...dashedCodes(text)]
+    .map((c) => c.replace(/\D/g, ""))
     .filter((c) => c.length >= 6);
 
 /**
@@ -547,6 +564,9 @@ export function namedAfterFor(
       if (j < near && known(t)) return j;
       if (!numbers || !/\d/.test(t) || isYear(t) || A_DECADE.test(t)) continue;
       if (counted && (!/[a-z]/.test(t) || unitOf(t))) continue;
+      // "For Date Night & Romance (2-4 Players)": how many, further on.
+      const who = tokens[numberAfter(tokens, j - 1)] ?? "";
+      if (AN_AGE.test(who) || PEOPLE.test(who)) break;
       if (/^\d+(?:st|nd|rd|th)$/.test(t) && !/^gen/.test(next)) break;
       if (!(/^\d+$/.test(t) && A_COUNT.test(next) && tokens[j + 2] !== "of")) return j;
     }
@@ -595,11 +615,8 @@ export function thingsSearchedFor(query: string, titles: Iterable<string>): Read
   );
   const said = at > 0 ? itemBefore(asked, at) : "";
   if (/^[a-z]{3,}$/.test(said)) return new Set([said]);
-  const words = new Set(asked.filter((w) => /^[a-z]{3,}$/.test(w)).map(singular));
-  if (asked[0] === "for") {
-    words.delete("for");
-    return words;
-  }
+  const words = new Set(searchWords(query).map(singular));
+  if (asked[0] === "for") return words;
   const named = new Map<string, number>();
   let count = 0;
   for (const title of titles) {
@@ -613,14 +630,24 @@ export function thingsSearchedFor(query: string, titles: Iterable<string>): Read
   return new Set([...named].filter(([, n]) => n / count >= THING_SHARE).map(([word]) => word));
 }
 
+/** What a search is for, past the numbers: "honor" of "for honor ps4". */
+const searchWords = (query: string) =>
+  tokens(query).filter((w) => /^[a-z]{3,}$/.test(w) && w !== "for");
+
 /**
  * True when a title offers one of those things: it's named before "for", or anywhere in a title
  * that names nothing before it ("For iPhone 15 Clear Case", "2 Pack For …"). Not "Screws for iPhone
- * 15 case".
+ * 15 case". A search that starts with "for" also means every title with all its words, whatever
+ * comes before them: "Ubisoft For Honor PS4" in "for honor ps4", not "Screen protector for iPhone
+ * 15" in "for iphone 15 case".
  */
-export function offersThing(title: string, things: ReadonlySet<string>): boolean {
+export function offersThing(title: string, things: ReadonlySet<string>, query = ""): boolean {
   if (things.size === 0) return false;
   const t = forTokens(title);
+  if (tokens(query)[0] === "for") {
+    const has = new Set(t.map(singular));
+    if (searchWords(query).every((w) => has.has(singular(w)))) return true;
+  }
   const at = forWordAt(t, 0) ? 0 : forAfterStart(t);
   const before = t.slice(0, Math.max(0, at));
   const named = before.every((w) => OPENING.test(w)) ? t : before;

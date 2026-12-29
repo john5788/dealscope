@@ -243,6 +243,10 @@ describe("isModelTokenMismatch", () => {
     const kind = (q: string, t: string) => modelCheck(q, t).mismatch?.kind ?? null;
     expect(kind("milwaukee 48-11-1850", "Milwaukee M18 5.0 Battery 48-11-1840")).toBe("number");
     expect(kind("48-11-1850", "Milwaukee 48111840 battery")).toBe("number");
+    // A letter after it is a version of it.
+    const q = "milwaukee 48-11-1850 battery";
+    expect(kind(q, "Genuine Milwaukee 48-11-1850R M18 XC5.0 Resistant Battery")).toBeNull();
+    expect(kind(q, "Milwaukee 48-11-1840R M18 Battery")).toBe("number");
     expect(kind("bosch 0601912460", "Bosch 0601912461 drill")).toBe("number");
     // Named among others, or a number of another kind.
     expect(kind("48-11-1850", "Milwaukee battery 48-11-1840 48-11-1850")).toBeNull();
@@ -284,6 +288,8 @@ describe("a model code of letters and several digits, compared whole", () => {
     all("dewalt dcd771", ["DEWALT DCD771C2 Drill Kit", "DeWalt DCD771B (Bare)", "DCD 771"], "same");
     all("kitchenaid ksm150", ["KitchenAid Artisan KSM150PSER Mixer"], "same");
     all("samsung un55tu7000", ["Samsung UN55TU7000FXZA 55 inch TV"], "same");
+    // A digit in front of a maker's prefix is its region.
+    all("kitchenaid ksm150", ["KitchenAid 5KSM150PSER Mixer", "Red Mixer 5KSM150 220V"], "same");
     all("lg oled55c3", ["LG OLED55C3PUA 55-Inch evo TV"], "same");
   });
 
@@ -299,6 +305,7 @@ describe("a model code of letters and several digits, compared whole", () => {
       "number",
     );
     all("dewalt dcd771", ["DEWALT DCD794 20V MAX"], "number");
+    all("kitchenaid ksm150", ["KitchenAid 5KSM175PSER Mixer"], "number");
     all("lg oled55c3", ["LG OLED55C2PUA TV", "LG OLED65C3PUA TV"], "number");
     all("samsung un55tu7000", ["Samsung UN55TU8000"], "number");
   });
@@ -461,7 +468,7 @@ describe("forTheSearched: uses, ages and names", () => {
 
 describe('a search with its own "for"', () => {
   const offers = (query: string, title: string) =>
-    offersThing(title, thingsSearchedFor(query, [title]));
+    offersThing(title, thingsSearchedFor(query, [title]), query);
   test('says what it\'s for: the word before "for", however few titles come back', () => {
     expect([...thingsSearchedFor("case for iphone 15", [])]).toEqual(["case"]);
     expect(offers("case for iphone 15", "Clear Case for Apple iPhone 15")).toBe(true);
@@ -480,7 +487,14 @@ describe('a search with its own "for"', () => {
     expect(offers("need for speed", "Steering wheel for Need for Speed PS3")).toBe(false);
   });
   test("or how it starts: then any of its words is what's searched for", () => {
-    for (const title of ["For Honor PS4", "For Honor - PlayStation 4"])
+    for (const title of [
+      "For Honor PS4",
+      "For Honor - PlayStation 4",
+      // Whatever comes before it, when the title has every word.
+      "Ubisoft For Honor PS4 NTSC-U/C 2017 Action & Adventure Video Game",
+      "SONY PS4 FOR HONOR (EPJ033395)",
+      "FREE SHIPPING!!! For Honor (Sony PlayStation 4, 2017)",
+    ])
       expect([title, offers("for honor ps4", title)]).toEqual([title, true]);
     expect(offers("for honor ps4", "Controller skin for PS4")).toBe(false);
     expect(offers("for iphone 15 case", "Clear Case for iPhone 15")).toBe(true);

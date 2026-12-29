@@ -21,6 +21,8 @@ import {
   titleTokens,
   trimFiller,
   unitOf,
+  versionOf,
+  versionsIn,
 } from "./normalize.ts";
 import {
   FOR_REACH,
@@ -37,7 +39,7 @@ import {
  * differently or read its condition differently: at startup, listings classified under older rules
  * are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 24;
+export const CLASSIFY_RULES = 25;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -121,6 +123,18 @@ interface IndexedProduct {
    * its name has besides may be the items'. Null for anything else.
    */
   kit: { words: ReadonlySet<string>; units: ReadonlySet<string> } | null;
+  /**
+   * What its line's kits are told from the items on their own by ("charger", "starter"), which no
+   * item's name has: a title that calls something a "Charger Kit" isn't of one item.
+   */
+  kitWords: ReadonlySet<string>;
+  /** Every word of its names, the brand's and the line's too; and of all its brand's products'. */
+  named: ReadonlySet<string>;
+  brandNamed: ReadonlySet<string>;
+  /** For a kit, how many its names say are in it: 2 for a "Dual XC5.0 Kit", else 1. */
+  contents: number;
+  /** For a kit, that a sibling of the same sizes says how many are in it: a title's count says which. */
+  counted: boolean;
   /** How many it is: 2 when its name says "2-Pack", else 1. */
   pack: number;
   /** The units its line's names write decimals with: "4.0Ah" says the "XC4.0" where they're "ah". */
@@ -173,6 +187,24 @@ function findLine(
 function generationAfter(tokens: readonly string[], span: { end: number }): string | null {
   const next = tokens[span.end];
   return next !== undefined && GENERATION.test(next) ? next : null;
+}
+
+/**
+ * The title gives a version after a model number of the product's that none of its names have: "R6
+ * Mark II" isn't the R6, nor "QuietComfort 35 Series II" the QuietComfort 35,
+ * whether or not the catalog knows the later one. A want keeps such a listing as
+ * a likely one, after its matches, since titleRulesOut doesn't turn it down.
+ */
+function laterVersion(
+  tokens: readonly string[],
+  versions: ReadonlySet<string>,
+  p: IndexedProduct,
+): boolean {
+  if (versions.size === 0 || p.generation) return false;
+  return tokens.some((t, i) => {
+    const next = versionOf(tokens[tokens[i + 1] === "series" ? i + 2 : i + 1] ?? "");
+    return /\d/.test(t) && versions.has(next) && p.named.has(t) && !p.named.has(next);
+  });
 }
 
 /**
@@ -300,6 +332,7 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
   }
   const brands = new Set(catalog.models.flatMap((m) => m.brand.split(" ").filter(Boolean)));
   const products: IndexedProduct[] = [];
+  const brandNamed = new Map<string, Set<string>>();
   const lineTokens = new Map<string, string[]>();
   for (const m of catalog.models) {
     const lt = m.line ? lineWords(m.line, m.brand) : [];
@@ -331,6 +364,11 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     const generation = at ? generationAfter(nameTokens, at) : null;
     const codes = [...(codeShapes.get(m.id)?.values() ?? [])].flat();
     const stems = new Set(codes.map(codeStem));
+    const named = new Set([m.displayName, ...m.aliases].flatMap(titleTokens).map(canonical));
+    for (const w of m.brand.split(" ")) named.add(canonical(w));
+    const ofBrand = brandNamed.get(m.brand) ?? new Set<string>();
+    for (const w of named) ofBrand.add(w);
+    brandNamed.set(m.brand, ofBrand);
     products.push({
       model: m,
       lineTokens: lt,
@@ -353,6 +391,11 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
       usual: new Set(),
       varies: new Set(),
       kit: null,
+      kitWords: new Set(),
+      named,
+      brandNamed: ofBrand,
+      contents: Math.max(...[m.displayName, ...m.aliases].map((n) => contentsOf(n, named))),
+      counted: false,
       pack: unitCount(m.displayName),
       decimalUnits: new Set(),
       codes: new Set(codes),
@@ -392,6 +435,13 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     for (const p of siblings)
       if (!singles.includes(p))
         p.kit = singles.length ? kitSigns(p, singles) : { words: new Set(), units: new Set() };
+    const kitWords = new Set(siblings.flatMap((p) => [...(p.kit?.words ?? [])]));
+    const size = (p: IndexedProduct) => [...p.decimals].sort().join(" ");
+    for (const p of siblings) {
+      p.kitWords = kitWords;
+      p.counted =
+        p.kit !== null && siblings.some((x) => x.kit && x.contents > 1 && size(x) === size(p));
+    }
     for (const p of siblings) p.words = p.words.filter((w) => (df.get(w) ?? 0) < siblings.length);
     const vocabulary = new Set(siblings.flatMap((p) => p.words));
     const editions = new Set<string>();
@@ -556,9 +606,12 @@ function withAnotherItem(title: string, p: IndexedProduct): boolean {
   );
 }
 
-/** What joins another item to the one a title names: "with charger", "w/ 2 lenses", "+ bag", "& case". */
+/**
+ * What joins another item to the one a title names: "with charger", "w/ 2 lenses", "+ bag", "&
+ * case", past its size or model ("w/ 2.0Ah Battery", "with 24-105mm lens").
+ */
 const JOINED =
-  /(?:\b(?:with|plus|and)\b|\bw\/|[+&])\s*(?:(?:an?|the|two|extra|\d+\s*x?)\s+)*([a-z]{3,})/gi;
+  /(?:\b(?:with|plus|and)\b|\bw\/|(?<=\s)\+|\+(?=\S)|&)\s*(?:(?:an?|the|one|two|extra|\(?\d[\d.,-]*\)?\s*(?:[a-z]{1,3}\b)?|[a-z]{1,4}\d[\d.]*)\s+)*([a-z]{3,})/gi;
 /** What any item comes with, not another item: "with box and papers". */
 const COMES_WITH =
   /^(?:original|box(?:es)?|packaging|tags?|papers?|paperwork|manuals?|instructions?|receipts?|warranty|free|shipping)$/;
@@ -567,16 +620,104 @@ const COMES_WITH =
  * The title is of a kit with something else in it, for a product that isn't one: "XC5.0 Battery
  * with Charger Starter Kit" isn't the battery, whether or not the kit is known. Both must be said:
  * many things are called a kit ("Model Kit"), and most come with something ("camera with strap").
- * Not when the product's own name says it's a kit or names what comes with it.
+ * Not when the product's own name says it's a kit or names what comes with it. A kit "with" the
+ * product is no more it than one with something else ("Impact Driver Kit w/ 2.0Ah Battery"), nor is
+ * one called after another item ("Hammer Drill Driver Kit 2.0").
  */
 function inAKit(title: string, tokens: readonly string[], p: IndexedProduct): boolean {
-  if (!saysKit(tokens) || p.kit || p.phrases.some(saysKit)) return false;
+  if (!saysKit(tokens)) return false;
+  if (p.kit || p.phrases.some(saysKit)) return anothersKit(tokens, p, p.brandNamed);
+  const kit = title.search(/\bkits?\b/i);
   const own = new Set(titleTokens(`${p.model.brand} ${p.model.displayName}`).map(canonical));
-  const joins = (text: string) =>
-    [...text.matchAll(JOINED)]
-      .map((m) => canonical((m[1] as string).toLowerCase()))
-      .filter((w) => !COMES_WITH.test(w));
-  return joins(p.model.displayName).length === 0 && joins(title).some((w) => !own.has(w));
+  // A name that says what comes with it ("Camera with 24-105mm Lens") is a kit with that.
+  const single = joins(p.model.displayName).length === 0;
+  return (
+    joins(title).some((j) => !own.has(j.word) || (single && kit >= 0 && j.at > kit)) ||
+    namesAKit(tokens, p) ||
+    anothersKit(tokens, p, p.named)
+  );
+}
+
+function joins(text: string): { at: number; word: string }[] {
+  return [...text.matchAll(JOINED)]
+    .map((m) => ({ at: m.index, word: canonical((m[1] as string).toLowerCase()) }))
+    .filter((j) => !(COMES_WITH.test(j.word) || KIT_WORDS.has(j.word) || /^[ivx]+$/.test(j.word)));
+}
+
+/** What sort of kit, not what's in it: "Starter Kit", "Model Kit". General English. */
+const SORT_OF_KIT = /^(?:starter|value|complete|full|model|building|construction|craft|hobby|diy)$/;
+
+/**
+ * The words right before "kit", nearest first, without the brand and the line: what a title calls the
+ * kit, "charger" and "battery" of a "Battery & Charger Kit".
+ */
+function kitName(tokens: readonly string[], p: IndexedProduct): string[] {
+  const at = tokens.findIndex((t) => canonical(t) === "kit");
+  const line = new Set([...p.model.brand.split(" "), ...p.lineTokens, ...KIT_WORDS]);
+  return tokens
+    .slice(0, Math.max(0, at))
+    .filter((t) => /^[a-z]{3,}$/.test(t) && !NOT_PRODUCT_WORDS.has(t) && !line.has(t))
+    .map(canonical)
+    .reverse()
+    .slice(0, 3);
+}
+
+/**
+ * The title calls it a kit of something the line's kits have and its single items don't: "Battery
+ * (48-11-2420) & Charger Kit" isn't the battery, even by its own part number. Not when it's called a
+ * kit of the product itself: that's what a "Drill Driver Kit with Charger" is sold as.
+ */
+function namesAKit(tokens: readonly string[], p: IndexedProduct): boolean {
+  if (p.kit || p.phrases.some(saysKit)) return false;
+  for (const w of kitName(tokens, p)) {
+    if (p.named.has(w)) return false;
+    if (p.kitWords.has(w)) return true;
+  }
+  return false;
+}
+
+/**
+ * The title gives another item's part number, written unlike the product's, and doesn't call the kit
+ * after the product: "Inflator 2848-20 Kit … Battery Charger 48-59-1852B" isn't the 48-59-1852B.
+ */
+function inAnothersKit(title: string, tokens: readonly string[], p: IndexedProduct): boolean {
+  const own = new Set([...p.codes].map(digitShape));
+  if (own.size === 0 || kitName(tokens, p).some((w) => p.named.has(w))) return false;
+  return otherDashedCodes(title, p.codes).some((c) => !own.has(digitShape(c)));
+}
+
+/** The title is of a kit of something else: none of the words right before "kit" are in `named`. */
+function anothersKit(
+  tokens: readonly string[],
+  p: IndexedProduct,
+  named: ReadonlySet<string>,
+): boolean {
+  const words = kitName(tokens, p);
+  if (words.length === 0 || SORT_OF_KIT.test(words[0] as string)) return false;
+  return !words.some((w) => named.has(w) || p.usual.has(w) || joinedOf(w, [...named]));
+}
+
+/** Two of something, for what a kit has in it: "Dual XC5.0", "2 Batteries", "Two 5.0Ah Batteries", "2-Pack". */
+function contentsOf(text: string, named: ReadonlySet<string>): number {
+  if (/\b(?:dual|twin|double)\b/i.test(text)) return 2;
+  // "2 Batteries", "2-Battery": a number, maybe a size, and a thing the product's names have.
+  for (const m of joinDecimals(text).matchAll(
+    /(?<![\w.])(\d|two|three|four)[\s-]+(?:[a-z]{0,4}\d+(?:\.\d+)?\s*[a-z]{0,2}\s+)?([a-z]{4,})/gi,
+  )) {
+    const n = NUMBERS[(m[1] as string).toLowerCase()] ?? Number(m[1]);
+    if (n > 1 && named.has(canonical((m[2] as string).toLowerCase()))) return n;
+  }
+  return unitCount(text);
+}
+const NUMBERS: Record<string, number> = { two: 2, three: 3, four: 4 };
+
+/**
+ * A title of a kit with two of its item in, for a kit that doesn't say so while a sibling of the same
+ * size does: "XC5.0 Kit 2 Batteries + Charger" is the "Dual XC5.0 Kit". Without such a sibling
+ * it may well be this one, whose name just leaves the count out.
+ */
+function otherContents(title: string, p: IndexedProduct): boolean {
+  return p.counted && p.contents === 1 && contentsOf(title, p.brandNamed) > 1;
 }
 
 /** A line's own words: its name without the brand ("m18", "fenix 8"). */
@@ -973,9 +1114,16 @@ export function classify(
     ...codesIn(listing.title),
     ...codesIn(listing.description),
   ];
+  // Unless the title is of a kit with it in: "Battery (48-11-2420) & Charger Kit", or "Inflator
+  // 2848-20 Kit … Battery Charger 48-59-1852B", with another item's number too.
+  const kit = saysKit(tokens);
+  const ofAKit = (id: number) => {
+    const p = index.products.find((x) => x.model.id === id);
+    return p !== undefined && (namesAKit(tokens, p) || inAnothersKit(listing.title, tokens, p));
+  };
   for (const c of codes) {
     const id = index.catalog.codes.get(c);
-    if (id !== undefined && index.byId.has(id)) {
+    if (id !== undefined && index.byId.has(id) && !(kit && ofAKit(id))) {
       modelId = id;
       confidence = 0.95;
       matched = c;
@@ -989,6 +1137,7 @@ export function classify(
       (c) => !c.startsWith("G"),
     );
     const numbers = titleNumbers(listing.title, tokens);
+    const versions = versionsIn(listing.title);
     let scored: {
       p: IndexedProduct;
       score: number;
@@ -1001,6 +1150,7 @@ export function classify(
       loose: boolean;
     }[] = [];
     for (const p of index.products) {
+      if (laterVersion(tokens, versions, p)) continue;
       let at = -1;
       let unsaid = false;
       let next: string | null = null;
@@ -1017,6 +1167,7 @@ export function classify(
         at = span.start;
       }
       if (contradicted(tokens, numbers, p) || otherCode(stated, p)) continue;
+      if (kit && otherContents(listing.title, p)) continue;
       // How much of its own words the title has. Without a line, one of its names must be there,
       // every word of it.
       const has = wordsIn(tokens, numbers, p);
@@ -1071,7 +1222,7 @@ export function classify(
     // with the title's ("6.0" in "Milwaukee M18 6.0 battery") are the candidates.
     if (scored.length === 0 && numbers.all.size) {
       for (const p of index.products) {
-        if (!p.lineTokens.length) continue;
+        if (!p.lineTokens.length || laterVersion(tokens, versions, p)) continue;
         const span = findLine(tokens, p.lineTokens);
         if (!span) continue;
         const gen = generationAfter(tokens, span);
