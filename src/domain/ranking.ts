@@ -118,6 +118,8 @@ export interface RankInput {
   outlier: boolean;
   /** An accessory, and just what was searched for: a case in a search for "iphone 15 case". */
   searchedFor?: boolean;
+  /** Who makes what was searched for, as the results' titles tell (see makersSearchedFor). */
+  makers?: ReadonlySet<string>;
   /** Classification flags in your view (accessory, …). */
   flags: readonly string[];
   /** Condition signals on the listing. */
@@ -422,7 +424,7 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     capBy(w.accessoryPenalty, w.accessoryCap, why);
     reasons.push(why);
   }
-  const check = input.query ? modelCheck(input.query, input.title) : null;
+  const check = input.query ? modelCheck(input.query, input.title, input.makers) : null;
   const mismatch = check?.mismatch ?? null;
   if (check && !mismatch) {
     // It may be the right one, but a title that says so ranks above one that doesn't.

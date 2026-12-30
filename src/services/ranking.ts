@@ -14,7 +14,13 @@ import { friendWarnings } from "../domain/feedback.ts";
 import { pricedToGo, scamWarnings } from "../domain/market.ts";
 import type { MatchLevel } from "../domain/matching.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
-import { forTheSearched, offersThing, searchesForAds, thingsSearchedFor } from "../domain/text.ts";
+import {
+  forTheSearched,
+  makersSearchedFor,
+  offersThing,
+  searchesForAds,
+  thingsSearchedFor,
+} from "../domain/text.ts";
 import {
   askedByOthers,
   type Comparables,
@@ -75,12 +81,9 @@ export function scoreListings(
     auction.set(id, Number.isNaN(end) ? null : (end - Date.parse(ctx.now)) / 3_600_000);
   }
   // A search for "iphone 15 case" is for the case: there, one "for iPhone 15" is no accessory.
-  const things = ctx.query
-    ? thingsSearchedFor(
-        ctx.query,
-        [...listings.values()].map((l) => l.title),
-      )
-    : new Set<string>();
+  const titles = [...listings.values()].map((l) => l.title);
+  const things = ctx.query ? thingsSearchedFor(ctx.query, titles) : new Set<string>();
+  const makers = ctx.query ? makersSearchedFor(ctx.query, titles) : new Set<string>();
   const searchedFor = (id: number) =>
     offersThing(listings.get(id)?.title ?? "", things, ctx.query ?? "");
   // In a search for "azzaro wanted", "wanted" is part of the name.
@@ -204,6 +207,7 @@ export function scoreListings(
       rank(
         {
           query: ctx.query,
+          makers,
           title: l.title,
           price,
           shipping: prices.get(id)?.shipping ?? null,

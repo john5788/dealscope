@@ -77,6 +77,8 @@ const titles = [
     "Milwaukee M18 FUEL Hammer Drill Driver Kit w/ 6.0Ah Battery",
     "Board Game for Date Night & Romance (2-4 PLAYERS)",
     "Garmin Fenix 8 Mark II 47mm AMOLED",
+    "Garmin Fenix 8pro 51mm",
+    "Milwaukee M18 Charger + XC6.0 Battery Kit 48-11-1865",
   ]),
 ].sort();
 
@@ -92,8 +94,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 25,
-      answers: "be1fc56eab8dbcde",
+      rules: 26,
+      answers: "c18286cbf91e8a9e",
     });
   });
 });

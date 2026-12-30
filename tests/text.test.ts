@@ -7,6 +7,7 @@ import {
   forTheSearched,
   isModelTokenMismatch,
   isWantedAd,
+  makersSearchedFor,
   modelCheck,
   modelMismatch,
   normalizeText,
@@ -256,6 +257,92 @@ describe("isModelTokenMismatch", () => {
   });
   test("tokens split by punctuation still match", () => {
     expect(isModelTokenMismatch("wh-1000xm5", "Sony WH 1000XM5")).toBe(false);
+  });
+});
+
+describe("a line's name the title leaves out or writes another way", () => {
+  const says = (query: string, title: string, results: string[] = []) => {
+    const c = modelCheck(query, title, makersSearchedFor(query, results));
+    return c.mismatch?.kind ?? (c.unstated.model ? "not stated" : "same");
+  };
+
+  test("the maker and a code with letters say enough", () => {
+    for (const [query, title] of [
+      ["canon eos r6", "Canon R6 mirrorless camera"],
+      ["canon eos 5d", "Canon 5D Mark IV"],
+      ["samsung galaxy s24", "Samsung S24 Plus Black"],
+      ["dyson cyclone v10", "Dyson V10 Cordless Stick Vacuum"],
+    ] as const)
+      expect([title, says(query, title)]).toEqual([title, "same"]);
+    // Its version is still compared.
+    expect(says("canon eos r6 mark ii", "Canon R6 Mark III body")).toBe("number");
+    expect(says("canon eos r6", "Canon EOS R5 body")).toBe("number");
+  });
+  test("not another code, another maker's, or one with something else named between", () => {
+    for (const [query, title] of [
+      ["canon eos r6", "Canon R5 body"],
+      ["canon eos r6", "Yamaha R6 2008"],
+      ["canon eos r6", "R6 body, barely used"],
+      ["apple ipad m4", "Apple MacBook Air M4 16GB"],
+      ["garmin fenix 47mm", "Garmin 47mm watch"],
+      // A bare number says nothing on its own.
+      ["garmin fenix 8", "Garmin 8 watch"],
+    ] as const)
+      expect([title, says(query, title)]).toEqual([title, "name"]);
+  });
+  test("a search without the maker learns it from its results", () => {
+    const phones = ["128GB", "256GB", "Ultra", "Plus", "FE"].map((x) => `Samsung Galaxy S24 ${x}`);
+    expect([...makersSearchedFor("galaxy s24", phones)]).toEqual(["samsung"]);
+    expect(says("galaxy s24", "Samsung S24 Ultra 256GB", phones)).toBe("same");
+    // Too few results say nothing, and a line that is the maker has none.
+    expect(says("galaxy s24", "Samsung S24 Ultra 256GB", phones.slice(1))).toBe("name");
+    const cars = [
+      "2015 Audi S4",
+      "2018 Audi S4 quattro",
+      "Black Audi S4",
+      "Audi S4 B8",
+      "My Audi S4",
+    ];
+    expect(
+      makersSearchedFor("audi s4", [...cars, "Wheel for Audi S4", "Mat for Audi S4"]).size,
+    ).toBe(0);
+    expect(says("audi s4", "Samsung Galaxy S4 16GB", cars)).toBe("name");
+  });
+  test("the name written apart or run together is the name", () => {
+    expect(says("quietcomfort 35", "Bose Quiet Comfort 35 II")).toBe("same");
+    expect(says("quietcomfort 35", "Bose Quiet Comfort 25")).toBe("number");
+    expect(says("play station 5", "Sony PlayStation 5 console")).toBe("same");
+    expect(says("play station 5", "Sony PlayStation 4 console")).toBe("number");
+    expect(says("bose qc35", "Bose QC 35 headphones")).toBe("same");
+    expect(says("toyota 4runner", "2004 Toyota 4 Runner")).toBe("same");
+  });
+});
+
+describe("a model number with the next word written onto it", () => {
+  test("is that number and the word", () => {
+    for (const [query, title, other] of [
+      ["iphone 15", "iPhone 15pro max silver", "iPhone 14pro max silver"],
+      ["iphone 15", "iphone15pro max", "iphone14pro max"],
+      ["galaxy s23", "Samsung Galaxy S23ultra", "Samsung Galaxy S22ultra"],
+      ["gopro hero 12", "GoPro Hero12black", "GoPro Hero11black"],
+    ] as const) {
+      expect([title, modelCheck(query, title)]).toEqual([
+        title,
+        { mismatch: null, unstated: { model: false, size: false } },
+      ]);
+      expect([other, modelMismatch(query, other)]).toEqual([other, { kind: "number" }]);
+      expect(titleSimilarity(query, title)).toBe(1);
+    }
+    expect(isModelTokenMismatch("iphone 15pro", "iPhone 15 Pro 128GB")).toBe(false);
+  });
+  test("a letter or two, or a numeral, is still another model", () => {
+    for (const [query, title] of [
+      ["iphone 15", "iPhone 15e"],
+      ["rtx 3080", "RTX 3080ti"],
+      ["sony a7", "Sony A7Riii"],
+      ["iphone 15", "iPhone 18 Pro Max"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, { kind: "number" }]);
   });
 });
 

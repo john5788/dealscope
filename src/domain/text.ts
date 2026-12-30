@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Price parsing and generic text helpers (reference notes §7). Pure, no I/O.
 
-import { FILLER_WORDS, titleTokens, unitOf } from "./normalize.ts";
+import { FILLER_WORDS, findPhrase, gluedWord, titleTokens, unitOf } from "./normalize.ts";
 
 /** Lowercase, strip accents, turn anything but a-z and 0-9 into spaces, collapse spaces. */
 export function normalizeText(text: string): string {
@@ -76,7 +76,7 @@ export function titleSimilarity(query: string, title: string): number {
   const t = normalizeText(title);
   if (!q || !t) return 0;
   const qTokens = new Set(q.split(" "));
-  const tTokens = new Set(t.split(" "));
+  const tTokens = new Set(t.split(" ").flatMap((w) => [w, ...unglued(w, qTokens)]));
   let shared = 0;
   for (const tok of qTokens) if (tTokens.has(tok)) shared++;
   return Math.max(shared / qTokens.size, sequenceRatio(q, t) * 0.8);
@@ -91,6 +91,18 @@ export function modelTokens(query: string): string[] {
 function splitNumbered(tok: string): string[] {
   const m = /^([a-z]{3,})(\d+[a-z]?)$/.exec(tok);
   return m ? [m[1] as string, m[2] as string] : [tok];
+}
+
+/**
+ * A title's word as the query writes its model number: for "iphone 15", "15pro" is "15 pro" and
+ * "14pro" is "14 pro"; for "gopro hero 12", "hero12black" is "hero 12 black".
+ */
+function unglued(word: string, query: ReadonlySet<string>): string[] {
+  const g = gluedWord(word);
+  if (!g) return [word];
+  const shapes = new Set([...query].map(shapeOf));
+  if (shapes.has(shapeOf(g.code))) return [g.code, g.next];
+  return query.has(g.name) && shapes.has("#") ? [g.name, g.number, g.next] : [word];
 }
 
 /** A model number following a name: "5", "7s", "5x", "10"; not a year or a long part number. */
@@ -238,6 +250,9 @@ function decimalStates(title: readonly string[], n: number): boolean {
  *   - The word right before a model number ("fenix" in "fenix 8") is its product line: a title
  *     without it is a different product. Only a word of three or more letters counts ("wh" in
  *     "wh 1000xm5" doesn't). Queries without a model number ("garmin watch") never mismatch.
+ *     Sellers leave a line's name out when its maker and a code with letters say enough: "Canon R6"
+ *     is the "canon eos r6". Only right after one of its `makers` (see makersSearchedFor): "Apple
+ *     MacBook Air M4" isn't the "apple ipad m4", nor "Galaxy S4" the "audi s4".
  *   - A model token of two or more characters ("4p", "m18", "1000xm5") conflicts when the title
  *     has a code of the same shape ("m12" for "m18", "1000xm4" for "1000xm5"), the same code with
  *     letters after it ("x100f" for "x100", "a7r" or "a7r3" for "a7"), or, for one that
@@ -254,7 +269,11 @@ function decimalStates(title: readonly string[], n: number): boolean {
  *     decimal ("3.0"): the same number with a unit ("3.0Ah") or on a code ("CP3.0") states it,
  *     another decimal ("2.0Ah") conflicts.
  */
-export function modelCheck(query: string, title: string): ModelCheck {
+export function modelCheck(
+  query: string,
+  title: string,
+  makers: ReadonlySet<string> = makersSearchedFor(query, []),
+): ModelCheck {
   if (otherPartNumber(query, title))
     return { mismatch: { kind: "number" }, unstated: { model: false, size: false } };
   const unstated: Unstated = { model: false, size: false };
@@ -274,9 +293,15 @@ export function modelCheck(query: string, title: string): ModelCheck {
   for (const raw of dashedCodes(rest))
     if (/\d$/.test(raw) && given.has(raw.replaceAll("-", ""))) rest = rest.replace(raw, " x ");
   // The catalog's tokens: sizes written "51 mm", "51MM" or "solar51mm" all read as "51mm".
-  const t = titleTokens(title).flatMap(splitNumbered);
-  const tSet = new Set(t);
   const q = titleTokens(rest).flatMap(splitNumbered);
+  const asked = new Set(q);
+  const t = spelledAs(
+    q,
+    titleTokens(title)
+      .flatMap((w) => unglued(w, asked))
+      .flatMap(splitNumbered),
+  );
+  const tSet = new Set(t);
   const done = (mismatch: ModelMismatch | null): ModelCheck => ({ mismatch, unstated });
   /** What the title puts right after the name, besides this token. */
   const afterName = (name: string, tok: string) => {
@@ -295,8 +320,12 @@ export function modelCheck(query: string, title: string): ModelCheck {
     if (!/\d/.test(tok)) continue;
     const name = q[i - 1];
     const named = name !== undefined && /^[a-z]{3,}$/.test(name);
-    if (named && !tSet.has(name)) return done({ kind: "name", name });
     const size = unitOf(tok);
+    if (named && !tSet.has(name)) {
+      const byMaker = t.some((w, j) => w === tok && makers.has(t[j - 1] ?? ""));
+      if (byMaker && !size && /[a-z]/.test(tok)) continue;
+      return done({ kind: "name", name });
+    }
     if (size) {
       if (tSet.has(tok) || decimalStates(t, size.number)) continue;
       const other = t.find((x) => unitOf(x)?.unit === size.unit);
@@ -304,7 +333,8 @@ export function modelCheck(query: string, title: string): ModelCheck {
       unstated.size = true;
       continue;
     }
-    if (tSet.has(tok)) continue;
+    // "4runner" is "4 Runner", "15pro" is "15 Pro".
+    if (tSet.has(tok) || findPhrase(t, [tok])) continue;
     // A bare decimal ("3.0") is a capacity or a size without its unit, never a model number: the
     // title states it with a unit ("3.0Ah", "3.0 Ah") or on a code ("CP3.0"), or leaves the size out.
     if (/^\d+\.\d+$/.test(tok)) {
@@ -348,6 +378,57 @@ export function modelCheck(query: string, title: string): ModelCheck {
     unstated.model = true;
   }
   return done(null);
+}
+
+/** A title's words with the names before the query's numbers in its spelling: "Quiet Comfort 35" for "quietcomfort 35", "PlayStation 5" for "play station 5". */
+function spelledAs(query: readonly string[], title: readonly string[]): string[] {
+  let t = [...title];
+  for (let i = 1; i < query.length; i++) {
+    const name = query[i - 1] as string;
+    if (!/\d/.test(query[i] as string) || !/^[a-z]{3,}$/.test(name) || t.includes(name)) continue;
+    const apart = findPhrase(t, [name]);
+    if (apart) t.splice(apart.start, apart.end - apart.start, name);
+    const before = query[i - 2];
+    if (before && /^[a-z]+$/.test(before))
+      t = t.flatMap((w) => (w === before + name ? [before, name] : [w]));
+  }
+  return t;
+}
+
+/** Fewer titles with a line's name in them than this say nothing about who makes it. */
+const MAKER_MIN_TITLES = 5;
+/**
+ * The share of them that must have the maker right before the line's name. In 20 live searches
+ * it's 53% and up for a maker, and at most 11% for any word before a name that is one ("bmw x5").
+ */
+const MAKER_SHARE = 0.4;
+
+/**
+ * Who makes what a search names by its line and a code: the search's own words before the line
+ * ("canon" in "canon eos r6"), and the word the results' titles mostly have there ("Samsung" in
+ * a search for "galaxy s24"). A line that is the maker ("audi s4") has none.
+ */
+export function makersSearchedFor(query: string, titles: Iterable<string>): ReadonlySet<string> {
+  const word = (w: string | undefined): w is string =>
+    w !== undefined && /^[a-z]{3,}$/.test(w) && !FILLER_WORDS.has(w);
+  const q = titleTokens(query).flatMap(splitNumbered);
+  const at = q.findIndex((w, i) => /\d/.test(w) && /[a-z]/.test(w) && !unitOf(w) && word(q[i - 1]));
+  if (at < 0) return new Set();
+  const line = q[at - 1] as string;
+  const makers = new Set(q.slice(0, at - 1).filter(word));
+  const before = new Map<string, number>();
+  let count = 0;
+  for (const title of titles) {
+    const t = titleTokens(title);
+    const i = t.indexOf(line);
+    if (i < 0) continue;
+    count++;
+    const w = t[i - 1];
+    if (word(w)) before.set(w, (before.get(w) ?? 0) + 1);
+  }
+  if (count >= MAKER_MIN_TITLES)
+    for (const [w, n] of before) if (n / count >= MAKER_SHARE) makers.add(w);
+  return makers;
 }
 
 /** Part numbers of digits with dashes, and the letter a version of one ends in: "48-11-1850R". */

@@ -174,6 +174,22 @@ describe("a search for an accessory", () => {
   });
 });
 
+describe("a search by a line's name and a code", () => {
+  test("keeps titles with the maker and no line, as its other results name the maker", async () => {
+    const ids = await observe(me, [
+      ...["128GB", "256GB", "Ultra", "Plus", "FE"].map((x) =>
+        fenix(500, `Samsung Galaxy S24 ${x}`),
+      ),
+      fenix(500, "Samsung S24 Ultra 256GB"),
+      fenix(500, "Insta360 S24 mount"),
+    ]);
+    const scores = scoreListings(db, me, ids, { query: "galaxy s24", now: NOW });
+    const why = (i: number) => scores.get(ids[i] as number)?.reasons.join("; ");
+    expect(why(5)).not.toContain("a different product");
+    expect(why(6)).toContain("a different product: the title doesn't say “galaxy”");
+  });
+});
+
 describe("eBay asking prices and the estimate", () => {
   test("a summary for the product, never listings, for at most six hours", async () => {
     await refreshAsking(askingDeps(), target);

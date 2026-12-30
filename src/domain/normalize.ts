@@ -163,6 +163,18 @@ export function titleTokens(text: string): string[] {
   return out;
 }
 
+/**
+ * A model number with the next word written onto it: "15pro" is "15" and "pro", "s24ultra" is "s24"
+ * and "ultra", "hero12black" is "hero", "12" and "black". Only a word of three or more letters:
+ * "15e", "3080ti" and "x100vi" are other models. titleTokens has read the numerals ("a7iii").
+ */
+export function gluedWord(
+  token: string,
+): { code: string; name: string; number: string; next: string } | null {
+  const m = /^(([a-z]*)(\d+))([a-z]{3,})$/.exec(token);
+  return m && { code: m[1] ?? "", name: m[2] ?? "", number: m[3] ?? "", next: m[4] ?? "" };
+}
+
 export function normalizeTitle(text: string): string {
   return titleTokens(text).join(" ");
 }

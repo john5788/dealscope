@@ -13,6 +13,7 @@ import {
   ENDS_IN_UNIT,
   FILLER_WORDS,
   findPhrase,
+  gluedWord,
   isUnitToken,
   isUsableAlias,
   joinDecimals,
@@ -39,7 +40,7 @@ import {
  * differently or read its condition differently: at startup, listings classified under older rules
  * are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 25;
+export const CLASSIFY_RULES = 26;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -236,6 +237,8 @@ export interface CatalogIndex {
   families: Set<string>;
   /** Brand words of the catalog's products ("garmin", "sony"). */
   brands: Set<string>;
+  /** Lines' model numbers, also written onto the word before: "15" and "iphone15", "m18". */
+  numbers: Set<string>;
 }
 
 export type ClassificationFlag = "provisional" | "ambiguous" | "accessory" | "wanted_ad";
@@ -308,7 +311,7 @@ export function codesIn(text: string | null | undefined): string[] {
  * leaving out a real listing costs one price, letting in a kit inflates the estimate.
  */
 export function otherDashedCodes(title: string, own: ReadonlySet<string>): string[] {
-  const words = title.match(/[A-Za-z0-9]*\d+-\d+[A-Za-z0-9-]*/g) ?? [];
+  const words = title.match(/[A-Za-z0-9]*\d-\d[A-Za-z0-9-]*/g) ?? [];
   return words
     .filter((w) => !/^(?:19|20)\d\d-(?:19|20)\d\d$/.test(w))
     .flatMap((w) => codesIn(w))
@@ -499,7 +502,20 @@ export function indexCatalog(catalog: Catalog): CatalogIndex {
     const first = l.tokens[0];
     if (first && /^[a-z]{3,}$/.test(first)) families.add(first);
   }
-  return { catalog, byId, products, lines, families, brands };
+  const numbers = new Set(
+    lines.flatMap((l) =>
+      l.tokens.flatMap((t, i) => (/\d/.test(t) ? [t, `${l.tokens[i - 1] ?? ""}${t}`] : [])),
+    ),
+  );
+  return { catalog, byId, products, lines, families, brands, numbers };
+}
+
+/** A title's words, with a word written onto a line's model number apart: "15pro" is "15 pro". */
+function wordsOfTitle(title: string, index: CatalogIndex): string[] {
+  return titleTokens(title).flatMap((t) => {
+    const g = gluedWord(t);
+    return g && index.numbers.has(g.code) ? [g.code, g.next] : [t];
+  });
 }
 
 /** The sizes and capacities a product's name states, each with its unit; decimals have "." for one. */
@@ -633,7 +649,7 @@ function inAKit(title: string, tokens: readonly string[], p: IndexedProduct): bo
   const single = joins(p.model.displayName).length === 0;
   return (
     joins(title).some((j) => !own.has(j.word) || (single && kit >= 0 && j.at > kit)) ||
-    namesAKit(tokens, p) ||
+    namesAKit(title, tokens, p) ||
     anothersKit(tokens, p, p.named)
   );
 }
@@ -662,13 +678,31 @@ function kitName(tokens: readonly string[], p: IndexedProduct): string[] {
     .slice(0, 3);
 }
 
+/** The item before what joins it to another: "charger" in "Charger 48-59-2401 + 2.0Ah Battery". */
+const JOINED_TO =
+  /(?<![a-z])([a-z]{3,})\s*(?:(?<=\s)[^\s\d]*\d\S*\s+)*(?:\b(?:with|plus|and)\b|\bw\/|\+|&)/gi;
+/** Two part numbers joined, of two items: "48-59-2401 + 48-11-2420". */
+const TWO_NUMBERS =
+  /(\d{2,}(?:-\d{2,})+)[a-z]?\)?\s*(?:\b(?:with|plus|and)\b|\bw\/|\+|&)\s*\(?(?=(\d{2,}(?:-\d{2,})+))/gi;
+
 /**
  * The title calls it a kit of something the line's kits have and its single items don't: "Battery
  * (48-11-2420) & Charger Kit" isn't the battery, even by its own part number. Not when it's called a
- * kit of the product itself: that's what a "Drill Driver Kit with Charger" is sold as.
+ * kit of the product itself: that's what a "Drill Driver Kit with Charger" is sold as. Unless it
+ * names the other item first: "Charger + 48-11-2420 Battery Kit", "48-59-2401 & 48-11-2420 Kit".
+ * "Drill Kit with 2 Batteries & Charger" names the drill first.
  */
-function namesAKit(tokens: readonly string[], p: IndexedProduct): boolean {
+function namesAKit(title: string, tokens: readonly string[], p: IndexedProduct): boolean {
   if (p.kit || p.phrases.some(saysKit)) return false;
+  const own = (code = "") => p.codes.has(code.replaceAll("-", ""));
+  if ([...title.matchAll(TWO_NUMBERS)].some((m) => !own(m[1]) && own(m[2]))) return true;
+  const line = new Set([...p.model.brand.split(" "), ...p.lineTokens, ...p.usual]);
+  const names = (w: string) => /^[a-z]{3,}$/.test(w) && p.named.has(w) && !line.has(w);
+  for (const m of title.matchAll(JOINED_TO)) {
+    const w = canonical((m[1] as string).toLowerCase());
+    if (titleTokens(title.slice(0, m.index)).some((t) => names(canonical(t)))) break;
+    if (p.kitWords.has(w) && !p.named.has(w) && !COMES_WITH.test(w)) return true;
+  }
   for (const w of kitName(tokens, p)) {
     if (p.named.has(w)) return false;
     if (p.kitWords.has(w)) return true;
@@ -1100,7 +1134,7 @@ export function classify(
       matched: null,
     };
   }
-  const tokens = titleTokens(withoutPricesOrAges(listing.title));
+  const tokens = wordsOfTitle(withoutPricesOrAges(listing.title), index);
   const flags = new Set<ClassificationFlag>();
   let modelId: number | null = null;
   let candidates: number[] = [];
@@ -1119,7 +1153,10 @@ export function classify(
   const kit = saysKit(tokens);
   const ofAKit = (id: number) => {
     const p = index.products.find((x) => x.model.id === id);
-    return p !== undefined && (namesAKit(tokens, p) || inAnothersKit(listing.title, tokens, p));
+    return (
+      p !== undefined &&
+      (namesAKit(listing.title, tokens, p) || inAnothersKit(listing.title, tokens, p))
+    );
   };
   for (const c of codes) {
     const id = index.catalog.codes.get(c);
@@ -1331,7 +1368,7 @@ export function titleRulesOut(
 ): boolean {
   const p = index.products.find((x) => x.model.id === productId);
   if (!p) return false;
-  const tokens = titleTokens(listing.title);
+  const tokens = wordsOfTitle(listing.title, index);
   const numbers = titleNumbers(listing.title, tokens);
   if (p.lineTokens.length) {
     const span = findLine(tokens, p.lineTokens);

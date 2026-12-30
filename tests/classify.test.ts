@@ -674,6 +674,10 @@ describe("learning more of a line doesn't loosen what's known", () => {
       "Milwaukee M12 12V 2.0Ah Battery & Charger Kit (48-11-2420)",
       "Milwaukee M12 CP2.0 2.0Ah Battery (48-11-2420) Charger Charging Kit w/ FUEL Bag",
       "Milwaukee M12 CP2.0 Battery Starter Kit 48-11-2420",
+      // The other item first, by name or by its number alone.
+      "Milwaukee M12 Charger 48-59-2401 + 48-11-2420 2.0Ah Battery Kit CP2.0 12V Tested",
+      "Milwaukee M12 Charger & CP2.0 2.0Ah Battery Kit 48-11-2420",
+      "Milwaukee M12 48-59-2401 + 48-11-2420 Battery Kit",
       // Another item's number too, by the kit's own.
       "Milwaukee M12 Inflator 2475-20 Kit XC6.0 Battery Charger 48-59-2462",
     ])
@@ -940,6 +944,30 @@ describe("words written run together or apart", () => {
     expect(id("M12 REDLITHIUM 2.0 Compact Battery")).toBe(1);
     expect(id("Milwaukee M12 Red Lithium CP2.0 battery")).toBe(1);
     expect(id("Milwaukee M12 Red Lithium 3.0 battery")).toBe(3);
+  });
+
+  test("a word run onto the line's number is the next word", () => {
+    const phone = (n: number, displayName: string, name: string): CatalogModel => ({
+      ...model(n, displayName, []),
+      brand: name.split(" ")[0]?.toLowerCase() ?? "",
+      line: { key: name.toLowerCase(), name },
+    });
+    const phones = indexCatalog({
+      version: 1,
+      models: [
+        phone(1, "Apple iPhone 15 Pro Max 256GB", "Apple iPhone 15"),
+        phone(2, "Apple iPhone 15 128GB", "Apple iPhone 15"),
+        phone(3, "Samsung Galaxy S24 Ultra 256GB", "Samsung Galaxy S24"),
+      ],
+      codes: new Map(),
+    });
+    const of = (title: string) =>
+      classify({ title, description: null, mpn: null, condition: null }, phones).modelId;
+    expect(of("iPhone 15pro max 256GB silver")).toBe(1);
+    expect(of("iphone15pro max 256GB")).toBe(1);
+    expect(of("Samsung Galaxy S24ultra 256GB")).toBe(3);
+    expect(of("iPhone 14pro max 256GB")).toBeNull();
+    expect(of("iPhone 15e 128GB")).toBeNull();
   });
 });
 
