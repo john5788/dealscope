@@ -47,7 +47,7 @@ const ROMAN_BY_LENGTH = Object.keys(ROMAN).sort((a, b) => b.length - a.length);
 const hasDigit = (t: string) => /\d/.test(t);
 
 const VERSION =
-  /(?:\b(?:mark|mk)[\s.-]*([2-9]|[ivx]+)|(?:\b(?!v\b)|(?<=[a-z]\d+\s*))([ivx]{1,4})|(?<=[a-z]\d+)m([2-9]))(?![a-z0-9])/g;
+  /(?:\b(?:mark|mk)[\s.-]*([2-9]|[ivx]+)|(?:\b(?!v\b)|(?<=[a-z]\d+\s*)|(?<=\d)(?=[ivx]{2}))([ivx]{1,4})|(?<=[a-z]\d+)m([2-9]))(?![a-z0-9])/g;
 
 /** A numeral as its digit, where a word before it kept it from being read as one: "Series II". */
 export const versionOf = (token: string): string => ROMAN[token] ?? token;
@@ -116,14 +116,18 @@ function baseTokens(text: string): string[] {
   return out;
 }
 
-/** "a7ii" → ["a7", "2"], "a7m2" → ["a7", "2"], "x100v" → ["x100", "5"]; otherwise null. */
+/**
+ * "a7ii" → ["a7", "2"], "a7m2" → ["a7", "2"], "x100v" → ["x100", "5"]; otherwise null. A number
+ * alone needs two letters of numeral: "35ii" → ["35", "2"], while "5v" is volts.
+ */
 function splitGlued(t: string): [string, string] | null {
   const m = /^([a-z]*\d+[a-z]?)m(\d)$/.exec(t);
   if (m && !UNIT_TOKEN.test(t)) return [m[1] as string, m[2] as string];
   for (const r of ROMAN_BY_LENGTH) {
     if (t.length > r.length && t.endsWith(r)) {
       const prefix = t.slice(0, -r.length);
-      if (/^[a-z]+\d+[a-z]?$/.test(prefix)) return [prefix, ROMAN[r] as string];
+      if (/^[a-z]+\d+[a-z]?$/.test(prefix) || (r.length > 1 && /^\d+$/.test(prefix)))
+        return [prefix, ROMAN[r] as string];
     }
   }
   const mk = /^(?:mark|mk)(\d|ii|iii|iv|v|vi|vii|viii|ix)$/.exec(t);

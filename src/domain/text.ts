@@ -178,6 +178,9 @@ function modelCodes(text: string): ModelCode[] {
     );
 }
 
+/** Its version with any numbers: "xm\d+" for "xm5". */
+const versionShape = (code: ModelCode) => code.version.replace(/\d+/g, "\\d+");
+
 /** From three letters, a code's letters are a maker's prefix ("dcd"): what follows its number is a version. */
 const PREFIX = 3;
 
@@ -189,7 +192,17 @@ const PREFIX = 3;
  * Another number after the same letters ("DCD794" for "dcd771c2"), other letters before the same
  * number ("WF-1000XM5") or another generation ("WH-1000XM6") is another model.
  */
-function codeInTitle(code: ModelCode, title: string): "same" | "other" | null {
+function codeInTitle(code: ModelCode, whole: string): "same" | "other" | null {
+  // A version written apart, when the one searched for has its own number: "WH-1000 XM5", "DCD771 C2".
+  const title = /^[a-z]+\d/.test(code.version)
+    ? plainCodes(whole).replace(
+        new RegExp(
+          `(?<=(?<![a-z0-9])[a-z]+-?\\d{3,})[ -](?=${versionShape(code)}(?![a-z0-9]))`,
+          "g",
+        ),
+        "",
+      )
+    : whole;
   const t = plainCodes(title);
   const words = new Set(t.split(/[^a-z0-9]+/));
   const apart = [
@@ -223,7 +236,7 @@ function codeInTitle(code: ModelCode, title: string): "same" | "other" | null {
   )
     return "same";
   // Its version with other numbers: "xm6" for "xm5", "c2pua" for "c3". Not "u1" for "u".
-  const generation = new RegExp(`^${code.version.replace(/\d+/g, "\\d+")}`);
+  const generation = new RegExp(`^${versionShape(code)}`);
   if (own.length)
     return /\d/.test(code.version) && own.every((c) => generation.test(c.version)) ? "other" : null;
   return theirs.some(
@@ -395,6 +408,114 @@ function spelledAs(query: readonly string[], title: readonly string[]): string[]
   return t;
 }
 
+/** A name before a number and its short form: "playstation" and "ps" before 5. */
+export interface ShortName {
+  /** The name's words, as the search or the titles write them. */
+  long: readonly string[];
+  short: string;
+  number: string;
+}
+
+/** Fewer titles with a name and its number than this don't teach its short form. */
+const SHORT_MIN_TITLES = 5;
+/**
+ * The share of them that must also give the short form. In 33 live searches it's 47% to 84% for
+ * "PS5", "PS4" and "QC35", and at most 5% for anything else.
+ */
+const SHORT_SHARE = 0.2;
+
+/** "ps" for "playstation", "qc" for "quietcomfort", "gta" for "grandtheftauto": its letters, in order. */
+function shortens(short: string, long: string): boolean {
+  if (short[0] !== long[0] || short.length * 2 > long.length) return false;
+  if (long.startsWith(short) || long.endsWith(short)) return false;
+  let at = 0;
+  for (const c of long) if (c === short[at]) at++;
+  return at === short.length;
+}
+
+/** The names of one to three words before t[i], nearest word last, and the short form before or on it. */
+function namesAt(
+  t: readonly string[],
+  i: number,
+): { number: string; long: string[][]; short: string[] } {
+  const on = /^([a-z]{2,4})(\d{1,4})$/.exec(t[i] as string);
+  if (on) return { number: on[2] as string, long: [], short: [on[1] as string] };
+  if (!/^\d{1,4}$/.test(t[i] as string)) return { number: "", long: [], short: [] };
+  const long: string[][] = [];
+  for (let n = 1; n <= 3 && /^[a-z]+$/.test(t[i - n] ?? ""); n++) long.push(t.slice(i - n, i));
+  const before = t[i - 1] ?? "";
+  return { number: t[i] as string, long, short: /^[a-z]{2,4}$/.test(before) ? [before] : [] };
+}
+
+/**
+ * The short form sellers use of a name in the search, or the name of a short form in it, as the
+ * search's own results teach: titles that say "PlayStation 5" often say "PS5" too. No list of names:
+ * the letters must be the name's own, before the same number.
+ */
+export function shortNameSearched(query: string, titles: Iterable<string>): ShortName | null {
+  const words = (text: string) => titleTokens(text).flatMap(splitNumbered);
+  const q = words(query);
+  const asked = q.map((_, i) => namesAt(q, i)).filter((x) => x.number !== "");
+  if (asked.length === 0) return null;
+  const isAsked = (number: string, name: string, kind: "long" | "short") =>
+    asked.some(
+      (x) =>
+        x.number === number &&
+        (kind === "long" ? x.long.some((l) => l.join("") === name) : x.short.includes(name)),
+    );
+  const named = new Map<string, number>();
+  const both = new Map<string, { n: number; name: ShortName }>();
+  for (const title of titles) {
+    const t = words(title);
+    const longs = new Map<string, { number: string; words: string[] }>();
+    const shorts = new Set<string>();
+    for (let i = 0; i < t.length; i++) {
+      const at = namesAt(t, i);
+      for (const l of at.long)
+        longs.set(`${l.join("")} ${at.number}`, { number: at.number, words: l });
+      for (const s of at.short) shorts.add(`${s} ${at.number}`);
+    }
+    for (const [key, l] of longs) {
+      named.set(key, (named.get(key) ?? 0) + 1);
+      const long = l.words.join("");
+      for (const s of shorts) {
+        const [short, number] = s.split(" ") as [string, string];
+        if (number !== l.number || !shortens(short, long)) continue;
+        if (!isAsked(number, long, "long") && !isAsked(number, short, "short")) continue;
+        const had = both.get(`${key} ${short}`);
+        if (had) had.n++;
+        else both.set(`${key} ${short}`, { n: 1, name: { long: l.words, short, number } });
+      }
+    }
+  }
+  const [best] = [...both]
+    .filter(([key, b]) => {
+      const of = named.get(key.slice(0, key.lastIndexOf(" "))) ?? 0;
+      return of >= SHORT_MIN_TITLES && b.n / of >= SHORT_SHARE;
+    })
+    .map(([, b]) => b)
+    .sort((a, b) => b.n - a.n || a.name.long.length - b.name.long.length);
+  if (!best) return null;
+  // The search's own spelling of it: "play station" as well as "playstation".
+  const own = asked.flatMap((x) => x.long).find((l) => l.join("") === best.name.long.join(""));
+  return own ? { ...best.name, long: own } : best.name;
+}
+
+/**
+ * A title with a name it gives in one form in both: "PS5 Slim" reads "PS5 playstation 5 Slim". What
+ * follows stays after the number: "QC35 II" is still the second version.
+ */
+export function withShortName(title: string, name: ShortName | null): string {
+  if (!name) return title;
+  const { long, short, number } = name;
+  const find = (words: string) => new RegExp(`(?<![a-z0-9])${words}[\\s-]*${number}(?![0-9])`, "i");
+  const longAt = find([...long.join("")].join("[\\s-]?"));
+  const shortAt = find(short);
+  if (longAt.test(title))
+    return shortAt.test(title) ? title : title.replace(longAt, `$& ${short}${number}`);
+  return title.replace(shortAt, `$& ${long.join(" ")} ${number}`);
+}
+
 /** Fewer titles with a line's name in them than this say nothing about who makes it. */
 const MAKER_MIN_TITLES = 5;
 /**
@@ -431,13 +552,16 @@ export function makersSearchedFor(query: string, titles: Iterable<string>): Read
   return makers;
 }
 
-/** Part numbers of digits with dashes, and the letter a version of one ends in: "48-11-1850R". */
+/**
+ * Part numbers of digits with dashes, and the letter a version of one ends in: "48-11-1850R". A dot
+ * ends one ("48-11-1830...", where a title was cut off) unless it's a decimal's.
+ */
 const dashedCodes = (text: string) =>
-  text.match(/(?<![\w.-])\d{2,}(?:-\d{2,})+[a-z]?(?![\w.-])/gi) ?? [];
+  text.match(/(?<![\w.-])\d{2,}(?:-\d{2,})+[a-z]?(?![\w-]|\.\d)/gi) ?? [];
 
 /** Part numbers written in digits alone, without their dashes or last letter: "48-11-1850", "0601912460". */
 const digitCodes = (text: string) =>
-  [...(text.match(/(?<![\w.])\d{2,}(?:-\d{2,})*(?![\w.])/g) ?? []), ...dashedCodes(text)]
+  [...(text.match(/(?<![\w.])\d{2,}(?:-\d{2,})*(?!\w|\.\d)/g) ?? []), ...dashedCodes(text)]
     .map((c) => c.replace(/\D/g, ""))
     .filter((c) => c.length >= 6);
 

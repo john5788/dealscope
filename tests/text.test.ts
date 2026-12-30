@@ -15,9 +15,11 @@ import {
   offersThing,
   parsePrice,
   searchesForAds,
+  shortNameSearched,
   thingsSearchedFor,
   titleSimilarity,
   unitCount,
+  withShortName,
 } from "../src/domain/text.ts";
 
 describe("parsePrice", () => {
@@ -243,6 +245,9 @@ describe("isModelTokenMismatch", () => {
   test("another part number of the same series, in digits alone, is another product", () => {
     const kind = (q: string, t: string) => modelCheck(q, t).mismatch?.kind ?? null;
     expect(kind("milwaukee 48-11-1850", "Milwaukee M18 5.0 Battery 48-11-1840")).toBe("number");
+    // Where the title was cut off.
+    expect(kind("milwaukee 48-11-1850", "Battery for Milwaukee M18 48-11-1830...")).toBe("number");
+    expect(kind("milwaukee 48-11-1850", "Milwaukee M18 Battery 48-11-1850...")).toBeNull();
     expect(kind("48-11-1850", "Milwaukee 48111840 battery")).toBe("number");
     // A letter after it is a version of it.
     const q = "milwaukee 48-11-1850 battery";
@@ -311,10 +316,69 @@ describe("a line's name the title leaves out or writes another way", () => {
   test("the name written apart or run together is the name", () => {
     expect(says("quietcomfort 35", "Bose Quiet Comfort 35 II")).toBe("same");
     expect(says("quietcomfort 35", "Bose Quiet Comfort 25")).toBe("number");
+    // With its version written onto the number.
+    expect(says("quietcomfort 35", "BOSE Quiet Comfort 35ii With Accessories")).toBe("same");
+    expect(says("quietcomfort 35", "Bose Quiet Comfort 25ii")).toBe("number");
     expect(says("play station 5", "Sony PlayStation 5 console")).toBe("same");
     expect(says("play station 5", "Sony PlayStation 4 console")).toBe("number");
     expect(says("bose qc35", "Bose QC 35 headphones")).toBe("same");
     expect(says("toyota 4runner", "2004 Toyota 4 Runner")).toBe("same");
+  });
+});
+
+describe("a name's short form, as the results write it", () => {
+  const consoles = [
+    "Sony PlayStation 5 PS5 Slim 1TB",
+    "PlayStation 5 PS5 Disc Edition",
+    "Sony PS5 PlayStation 5 Digital",
+    "Sony PlayStation 5 Slim",
+    "Sony PlayStation 5 Console",
+  ];
+  test("is learned from titles that give both, whichever was searched", () => {
+    const ps5 = { long: ["playstation"], short: "ps", number: "5" };
+    for (const query of ["playstation 5", "sony playstation ps5", "ps5"])
+      expect(shortNameSearched(query, consoles)).toEqual(ps5);
+    // The search's own spelling is kept.
+    expect(shortNameSearched("play station 5", consoles)).toEqual({
+      ...ps5,
+      long: ["play", "station"],
+    });
+    const phones = Array.from({ length: 5 }, () => "Bose Quiet Comfort 35 QC35 II");
+    expect(shortNameSearched("bose quietcomfort 35", phones)).toEqual({
+      long: ["quietcomfort"],
+      short: "qc",
+      number: "35",
+    });
+  });
+  test("not from a few titles, another number, or a code of something else", () => {
+    expect(shortNameSearched("playstation 5", consoles.slice(1))).toBeNull();
+    expect(shortNameSearched("playstation 4", consoles)).toBeNull();
+    const drones = Array.from({ length: 30 }, () => "DJI Mavic 3 drone");
+    expect(shortNameSearched("dji mavic 3", [...drones, "DJI Mavic 3 M3 Pro"])).toBeNull();
+    const phones = Array.from({ length: 5 }, () => "Samsung Galaxy S24 Ultra");
+    expect(shortNameSearched("galaxy s24", phones)).toBeNull();
+  });
+  test("a title that gives one is read with both", () => {
+    const name = shortNameSearched("playstation 5", consoles);
+    const read = (title: string) => withShortName(title, name);
+    for (const title of ["PS5 Disc Edition", "Brand New PS5 Disc Slim 1TB", "Sony PS 5 Slim"]) {
+      expect(modelMismatch("playstation 5", title)).toEqual({ kind: "name", name: "playstation" });
+      expect([title, modelMismatch("playstation 5", read(title))]).toEqual([title, null]);
+      expect(titleSimilarity("playstation 5", read(title))).toBe(1);
+    }
+    expect(modelCheck("ps5", read("Sony PlayStation 5 Slim"))).toEqual({
+      mismatch: null,
+      unstated: { model: false, size: false },
+    });
+    // What's for one is still for one, another number is still another, and both stay as they are.
+    expect(forTheSearched("playstation 5", read("Charging dock for PS5 controller"))).toBe(
+      "playstation",
+    );
+    expect(read("Sony PS4 Slim")).toBe("Sony PS4 Slim");
+    expect(read(consoles[0] as string)).toBe(consoles[0] as string);
+    // Its version stays after the number.
+    const qc = { long: ["quietcomfort"], short: "qc", number: "35" };
+    expect(modelMismatch("quietcomfort 35 ii", withShortName("Bose QC35 II", qc))).toBeNull();
   });
 });
 
@@ -367,12 +431,15 @@ describe("a model code of letters and several digits, compared whole", () => {
         "Sony 1000XM5 headphones",
         "Sony WH-1000XM5SA Wireless Headphones",
         "Sony WF-1000XM5 earbuds and WH-1000XM5 headphones",
+        "Sony WH-1000 XM5 Headphones",
+        "Sony WH1000 XM5",
       ],
       "same",
     );
     all("sony wh1000xm5", ["Sony WH-1000XM5"], "same");
     all("sony wh 1000xm5", ["SONY WH1000XM5"], "same");
     all("dewalt dcd771", ["DEWALT DCD771C2 Drill Kit", "DeWalt DCD771B (Bare)", "DCD 771"], "same");
+    all("dewalt dcd771c2", ["DeWalt DCD771 C2 Drill Kit"], "same");
     all("kitchenaid ksm150", ["KitchenAid Artisan KSM150PSER Mixer"], "same");
     all("samsung un55tu7000", ["Samsung UN55TU7000FXZA 55 inch TV"], "same");
     // A digit in front of a maker's prefix is its region.
@@ -383,7 +450,14 @@ describe("a model code of letters and several digits, compared whole", () => {
   test("another number, other letters or another generation is another model", () => {
     all(
       "sony wh-1000xm5",
-      ["New Sony WF-1000XM5 Earbuds Black", "Sony WF 1000XM5", "SONY WH1000XM6", "Sony WH-900N"],
+      [
+        "New Sony WF-1000XM5 Earbuds Black",
+        "Sony WF 1000XM5",
+        "SONY WH1000XM6",
+        "Sony WH-900N",
+        "Sony WH-1000 XM4",
+        "Sony WF-1000 XM5",
+      ],
       "number",
     );
     all(

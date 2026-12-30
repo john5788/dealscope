@@ -55,6 +55,9 @@ describe("titles", () => {
     for (const t of ["Canon R6 Mark II", "R6 mk 2", "Sony a7II", "a7 ii", "A7M2", "R6 Mark.II"])
       expect([t, of(t)]).toEqual([t, ["2"]]);
     expect(of("RX100 VII")).toEqual(["7"]);
+    expect(of("Quiet Comfort 35ii")).toEqual(["2"]);
+    expect(titleTokens("Quiet Comfort 35ii")).toEqual(["quiet", "comfort", "35", "2"]);
+    expect(titleTokens("5v adapter")).toEqual(["5v", "adapter"]);
     for (const t of [
       "Canon R6 2 batteries",
       "Canon R6 Mark I",

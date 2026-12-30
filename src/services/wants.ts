@@ -39,13 +39,21 @@ import {
   wantMatchNoted,
   wantObservedListings,
 } from "../db/repo/wants.ts";
-import { type Catalog, classify, indexCatalog, titleRulesOut } from "../domain/classify.ts";
+import {
+  type Catalog,
+  classify,
+  indexCatalog,
+  saysLaterVersion,
+  titleRulesOut,
+} from "../domain/classify.ts";
 import {
   generateQueries,
   isTemporary,
   type ListingView,
+  type Match,
   type MatchLevel,
   matchLevel,
+  matchOrder,
   scopeLines,
   scopeModels,
   type WantSpec,
@@ -387,13 +395,12 @@ function judge(catalog: Catalog) {
       lines,
       (id) => titleRulesOut({ title: v.title, mpn: null }, id, index),
       lineOf,
+      (id) => saysLaterVersion(v.title, id, index),
     );
 }
 
-export interface WantMatch {
+export interface WantMatch extends Match {
   listingId: number;
-  level: MatchLevel;
-  reasons: string[];
 }
 
 function poolFor(
@@ -459,7 +466,6 @@ export function wantMatches(db: Database, userId: number, wantId: number): WantM
   const scope = scopeModels(spec, catalog.models);
   const lines = scopeLines(spec, catalog.models);
   const views = viewsFor(db, userId, poolFor(db, want, spec, scope), catalog);
-  const order: Record<MatchLevel, number> = { match: 0, likely: 1, mismatch: 2 };
   const out: WantMatch[] = [];
   const level = judge(catalog);
   for (const v of views.values()) {
@@ -472,7 +478,7 @@ export function wantMatches(db: Database, userId: number, wantId: number): WantM
   return out
     .filter((m) => m.level !== "mismatch" || own.has(m.listingId))
     .filter((m) => !overMax(db, want, m.listingId))
-    .sort((a, b) => order[a.level] - order[b.level] || a.listingId - b.listingId);
+    .sort((a, b) => matchOrder(a) - matchOrder(b) || a.listingId - b.listingId);
 }
 
 export interface WantResult extends WantMatch {
@@ -527,7 +533,6 @@ export function wantResults(
       ...(weights ? { weights } : {}),
     },
   );
-  const order: Record<MatchLevel, number> = { match: 0, likely: 1, mismatch: 2 };
   return matches
     .map((m) => {
       const s = scores.get(m.listingId);
@@ -543,7 +548,7 @@ export function wantResults(
     })
     .sort(
       (a, b) =>
-        order[a.level] - order[b.level] ||
+        matchOrder(a) - matchOrder(b) ||
         b.score - a.score ||
         byExactScore(a, b) ||
         a.listingId - b.listingId,

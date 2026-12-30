@@ -78,6 +78,7 @@ const titles = [
     "Board Game for Date Night & Romance (2-4 PLAYERS)",
     "Garmin Fenix 8 Mark II 47mm AMOLED",
     "Garmin Fenix 8pro 51mm",
+    "Garmin Fenix 8ii 47mm AMOLED",
     "Milwaukee M18 Charger + XC6.0 Battery Kit 48-11-1865",
   ]),
 ].sort();
@@ -94,8 +95,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 26,
-      answers: "c18286cbf91e8a9e",
+      rules: 27,
+      answers: "ff7a3968e2a58fad",
     });
   });
 });

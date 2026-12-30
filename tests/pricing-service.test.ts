@@ -188,6 +188,33 @@ describe("a search by a line's name and a code", () => {
     expect(why(5)).not.toContain("a different product");
     expect(why(6)).toContain("a different product: the title doesn't say “galaxy”");
   });
+
+  test("keeps titles with only the name's short form, as its other results give both", async () => {
+    const ids = await observe(me, [
+      ...["Slim", "Digital", "Disc", "Pro", "Console"].map((x) =>
+        fenix(400, `Sony PlayStation 5 PS5 ${x}`),
+      ),
+      fenix(400, "PS5 Slim 1TB"),
+      fenix(400, "PlayStation 5 Slim 1TB"),
+      fenix(400, "PS4 Slim 1TB"),
+      fenix(20, "Charging dock for PS5"),
+    ]);
+    const why = (query: string, i: number) =>
+      scoreListings(db, me, ids, { query, now: NOW })
+        .get(ids[i] as number)
+        ?.reasons.join("; ");
+    for (const query of ["playstation 5", "ps5"]) {
+      for (const i of [5, 6]) {
+        expect([query, i, why(query, i)]).not.toEqual([
+          query,
+          i,
+          expect.stringMatching(/a different|not stated/),
+        ]);
+      }
+      expect([query, why(query, 7)]).toEqual([query, expect.stringContaining("a different")]);
+      expect([query, why(query, 8)]).toEqual([query, expect.stringContaining("accessory")]);
+    }
+  });
 });
 
 describe("eBay asking prices and the estimate", () => {

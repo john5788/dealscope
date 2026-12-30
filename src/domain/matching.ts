@@ -10,6 +10,17 @@ import { normalizeText } from "./text.ts";
 
 export type MatchLevel = "match" | "likely" | "mismatch";
 
+export interface Match {
+  level: MatchLevel;
+  reasons: string[];
+  /** A later version of what's wanted: listed after the other likely ones. */
+  later?: boolean;
+}
+
+/** A want's listings in order: matches, likely ones, later versions, then mismatches. */
+export const matchOrder = (m: { level: string | null; later?: boolean | undefined }): number =>
+  m.level === "mismatch" ? 3 : m.level === "likely" ? (m.later ? 2 : 1) : 0;
+
 export interface WantSpec {
   /** The products it wants. Empty for a line want, or a temporary want. */
   productIds: readonly number[];
@@ -167,7 +178,9 @@ export function matchLevel(
   ruledOut: (productId: number) => boolean = () => false,
   /** Each wanted product's line, for the products in the listing's line. */
   lineOf: (productId: number) => string | null = () => null,
-): { level: MatchLevel; reasons: string[] } {
+  /** Whether the listing's title gives a later version than a product's (saysLaterVersion). */
+  later: (productId: number) => boolean = () => false,
+): Match {
   if (view.flags.includes("wanted_ad"))
     return { level: "mismatch", reasons: ["a wanted ad: someone buying, not selling"] };
   if (isTemporary(want)) {
@@ -204,6 +217,11 @@ export function matchLevel(
         reasons: ["the title rules out the wanted products (another size, edition or part number)"],
       };
   }
+
+  // "R6 Mark II" when the R6 is wanted: worth a look, after every listing that may be the R6.
+  const inWanted = [...scope].filter((id) => lineOf(id) === view.line);
+  if (unknown && want.line === null && inWanted.length > 0 && inWanted.every((id) => later(id)))
+    return { level: "likely", reasons: ["a later version of the product"], later: true };
 
   const doubts: string[] = [];
   if (view.modelId === null) {

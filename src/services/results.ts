@@ -10,6 +10,7 @@ import { hiddenListings, wrongInSearch } from "../db/repo/searches.ts";
 import { getWant } from "../db/repo/wants.ts";
 import { type Buying, buyingOf } from "../domain/buying.ts";
 import { priceState, targetMet } from "../domain/derive.ts";
+import { matchOrder } from "../domain/matching.ts";
 import { byExactScore, type RankingWeights, type ScorePart } from "../domain/ranking.ts";
 import { distancesFor } from "./distance.ts";
 import { viewsFor } from "./listing-facts.ts";
@@ -179,10 +180,12 @@ function base(
     throw new ServiceError(
       "This want is archived, so it has no results now; its snapshot says what it had found. Restore it with restore_want.",
     );
+  const matches = wantResults(db, userId, wantId, now, weights, { includeGone: true });
   return {
     latestRun: null,
     runId: undefined,
-    rows: wantResults(db, userId, wantId, now, weights, { includeGone: true }).map((w) => ({
+    later: new Set(matches.filter((w) => w.later).map((w) => w.listingId)),
+    rows: matches.map((w) => ({
       listingId: w.listingId,
       seen: false,
       new: false,
@@ -288,7 +291,7 @@ export function results(
   };
   // A want's results keep their level order (matches first) under the chosen sort.
   const levelOrder = (i: ResultItem) =>
-    ({ match: 0, likely: 1, mismatch: 2 })[i.level ?? "match"] ?? 0;
+    matchOrder({ level: i.level, later: b.later?.has(i.listingId) });
   const sort = sorts[q.sort ?? "score"];
   // Listings marked the wrong product for this search come after every one that isn't, under any
   // sort: their score is capped at 0, but unmarked mismatches can be at 0 too (design §7.5).

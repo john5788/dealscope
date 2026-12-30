@@ -40,7 +40,7 @@ import {
  * differently or read its condition differently: at startup, listings classified under older rules
  * are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 26;
+export const CLASSIFY_RULES = 27;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -194,7 +194,7 @@ function generationAfter(tokens: readonly string[], span: { end: number }): stri
  * The title gives a version after a model number of the product's that none of its names have: "R6
  * Mark II" isn't the R6, nor "QuietComfort 35 Series II" the QuietComfort 35,
  * whether or not the catalog knows the later one. A want keeps such a listing as
- * a likely one, after its matches, since titleRulesOut doesn't turn it down.
+ * a likely one, after the others (saysLaterVersion), since titleRulesOut doesn't turn it down.
  */
 function laterVersion(
   tokens: readonly string[],
@@ -1389,6 +1389,12 @@ export function titleRulesOut(
   // A lot may name another item's part number (a charger's) beside the product's own capacity.
   if (otherSeries(tokens, p)) return true;
   return statesNoneOf(tokens, numbers, p) || (otherCode(stated, p) && !statesOwnMeasure(tokens, p));
+}
+
+/** Whether a title gives a later version of a product than its names do: "R6 Mark II" for the R6. */
+export function saysLaterVersion(title: string, productId: number, index: CatalogIndex): boolean {
+  const p = index.products.find((x) => x.model.id === productId);
+  return !!p && laterVersion(wordsOfTitle(title, index), versionsIn(title), p);
 }
 
 /** Where a product's name starts in a title: its line, else its own name. */

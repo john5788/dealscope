@@ -246,8 +246,40 @@ describe("matches", () => {
     for (const id of [later, exact]) sight(db, { runId: run.id, listingId: id, price: 500 });
     expect(wantMatches(db, me, w.wantId)).toEqual([
       { listingId: exact, level: "match", reasons: [] },
-      { listingId: later, level: "likely", reasons: ["the product isn't known"] },
+      {
+        listingId: later,
+        level: "likely",
+        reasons: ["a later version of the product"],
+        later: true,
+      },
     ]);
+  });
+
+  test("and after the likely ones, when the product is still provisional", () => {
+    db.run("UPDATE catalog_models SET status = 'provisional' WHERE id = ?", [f47]);
+    // The later version is closer to the want's words and cheaper, so it scores higher.
+    const later = listing("Garmin Fenix 8 Mark II 47mm AMOLED GPS Watch");
+    const plain = listing("Garmin Fenix 8 47mm AMOLED");
+    const w = createWant(db, me, { productIds: [f47], createdBy: "user" }, T0);
+    const [search] = listSearches(db, me, { wantId: w.wantId });
+    const run = startRun(db, search?.id ?? 0, "ui", T0);
+    sight(db, { runId: run.id, listingId: later, price: 300 });
+    sight(db, { runId: run.id, listingId: plain, price: 700 });
+    expect(wantMatches(db, me, w.wantId).map((m) => [m.listingId, m.level])).toEqual([
+      [plain, "likely"],
+      [later, "likely"],
+    ]);
+    const scored = wantResults(db, me, w.wantId, T0);
+    expect(scored.map((m) => m.listingId)).toEqual([plain, later]);
+    expect(scored[1]?.score).toBeGreaterThan(scored[0]?.score as number);
+    for (const sort of ["score", "price_asc", "price_desc"] as const)
+      expect([
+        sort,
+        results(db, me, { wantId: w.wantId, sort }, T0).items.map((i) => i.listingId),
+      ]).toEqual([sort, [plain, later]]);
+    // A want for the whole line takes both alike.
+    const line = createWant(db, me, { line: "garmin|fenix 8", createdBy: "user" }, T0);
+    expect(wantMatches(db, me, line.wantId).some((m) => m.later)).toBe(false);
   });
 
   test("levels over the shared pool, matches first; new matches are noted once", () => {

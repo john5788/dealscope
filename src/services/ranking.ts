@@ -19,7 +19,9 @@ import {
   makersSearchedFor,
   offersThing,
   searchesForAds,
+  shortNameSearched,
   thingsSearchedFor,
+  withShortName,
 } from "../domain/text.ts";
 import {
   askedByOthers,
@@ -81,11 +83,14 @@ export function scoreListings(
     auction.set(id, Number.isNaN(end) ? null : (end - Date.parse(ctx.now)) / 3_600_000);
   }
   // A search for "iphone 15 case" is for the case: there, one "for iPhone 15" is no accessory.
-  const titles = [...listings.values()].map((l) => l.title);
+  // "PS5" in a search for "playstation 5" is read with both names, as its results write them.
+  const given = [...listings.values()].map((l) => l.title);
+  const short = ctx.query ? shortNameSearched(ctx.query, given) : null;
+  const titles = given.map((t) => withShortName(t, short));
+  const titleOf = (id: number) => withShortName(listings.get(id)?.title ?? "", short);
   const things = ctx.query ? thingsSearchedFor(ctx.query, titles) : new Set<string>();
   const makers = ctx.query ? makersSearchedFor(ctx.query, titles) : new Set<string>();
-  const searchedFor = (id: number) =>
-    offersThing(listings.get(id)?.title ?? "", things, ctx.query ?? "");
+  const searchedFor = (id: number) => offersThing(titleOf(id), things, ctx.query ?? "");
   // In a search for "azzaro wanted", "wanted" is part of the name.
   const adsSearched = !!ctx.query && searchesForAds(ctx.query);
   const wantedAd = (id: number) => !adsSearched && !!views.get(id)?.flags.includes("wanted_ad");
@@ -94,7 +99,7 @@ export function scoreListings(
   const accessory = (id: number) =>
     !searchedFor(id) &&
     (!!views.get(id)?.flags.includes("accessory") ||
-      (!!ctx.query && forTheSearched(ctx.query, listings.get(id)?.title ?? "") !== null));
+      (!!ctx.query && forTheSearched(ctx.query, titleOf(id)) !== null));
   const peerPrices = listingIds
     .filter((id) => !accessory(id) && !wantedAd(id) && !auction.has(id))
     .map((id) => prices.get(id)?.current)
@@ -208,7 +213,7 @@ export function scoreListings(
         {
           query: ctx.query,
           makers,
-          title: l.title,
+          title: titleOf(id),
           price,
           shipping: prices.get(id)?.shipping ?? null,
           condition: l.condition,
