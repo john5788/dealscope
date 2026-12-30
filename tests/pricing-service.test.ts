@@ -247,6 +247,31 @@ describe("a search by a line's name and a code", () => {
     expect(why("garmin fenix 8 box")).not.toContain("an accessory");
   });
 
+  test("a copy for the part number searched for is an accessory, however many there are", async () => {
+    const ids = await observe(me, [
+      ...["4.0", "5.0", "6.0", "8.0", "9.0", "12.0"].map((x) =>
+        fenix(30, `${x}Ah Battery for Milwaukee M18 48-11-1850`),
+      ),
+      fenix(90, "Milwaukee 48-11-1850 M18 XC5.0 Battery"),
+    ]);
+    const query = "milwaukee 48-11-1850 battery";
+    const scores = scoreListings(db, me, ids, { query, now: NOW });
+    const why = (i: number) => scores.get(ids[i] as number)?.reasons.join("; ");
+    for (const i of [0, 5]) expect(why(i)).toContain("an accessory");
+    expect(why(6)).not.toContain("an accessory");
+  });
+
+  test("the searched item is no accessory, whatever it's for", async () => {
+    const ids = await observe(me, [
+      fenix(90, "Canon EOS EF 50mm f/1.8 II PRIME lens for EOS 650 A2"),
+      fenix(9, "Lens hood for Canon EF 50mm lens"),
+    ]);
+    const scores = scoreListings(db, me, ids, { query: "canon 50mm lens", now: NOW });
+    const why = (i: number) => scores.get(ids[i] as number)?.reasons.join("; ");
+    expect(why(0)).not.toContain("an accessory");
+    expect(why(1)).toContain("an accessory");
+  });
+
   test("another product's edition isn't the name's second word", async () => {
     const ids = await observe(me, [
       ...["M1", "M2", "M3", "M4", "2021"].map((x) => fenix(900, `Apple MacBook Pro 14" ${x}`)),

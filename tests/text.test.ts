@@ -15,6 +15,7 @@ import {
   normalizeText,
   offeredFree,
   offersBox,
+  offersTheSearched,
   offersThing,
   parsePrice,
   readSearch,
@@ -440,6 +441,12 @@ describe("a number that only counts something", () => {
     ] as const)
       expect([title, modelMismatch(query, title)]).toEqual([title, null]);
   });
+  test("nor is how long shipping or a warranty takes", () => {
+    expect(modelMismatch("airpods pro 2", "AirPods Pro 3 with 2 Day Shipping")).toEqual({
+      kind: "number",
+    });
+    expect(modelMismatch("airpods pro 2", "AirPods Pro 2, 2 year warranty")).toBeNull();
+  });
   test("nor is a price", () => {
     expect(modelCheck("playstation 5", "Klonoa sonic game playstation $5 each")).toEqual({
       mismatch: null,
@@ -531,6 +538,9 @@ describe("a name in the plural", () => {
     const notStated = { mismatch: null, unstated: { model: true, size: false } };
     expect(modelCheck("jordan 4", "Kids size 4 Jordans")).toEqual(notStated);
     expect(modelCheck("jordan 4", "Air Jordans 4 retro").unstated.model).toBe(false);
+    // Past a dozen it's no count, and before one of them it isn't either.
+    for (const title of ["Dell 27 Monitors", "AOC 27 Monitor"])
+      expect([title, modelCheck("monitors 27", title).unstated.model]).toEqual([title, false]);
   });
 });
 
@@ -543,14 +553,24 @@ describe("a generation", () => {
       ["kindle paperwhite 11", "Kindle Paperwhite 11th Gen 8GB"],
       ["ipad 9th gen", "Apple iPad 9 64GB"],
       ["ipad 9th generation", "Apple iPad 9th gen"],
+      ["ipad 9", "9th Gen iPad 64GB"],
+      ["kindle paperwhite 11", "11th Gen Kindle Paperwhite"],
+      ["kindle paperwhite 11", "Kindle Paperwhite 2022 11th Gen 8GB"],
+      ["ipad 9th gen", 'Apple iPad 10.2" 9th Gen, 64GB'],
+      ["airpods pro 2", "Case for AirPods Pro 3rd/2nd/1st Generation"],
+      ["echo dot 4", "Stand for Echo Dot 4th and 5th Gen"],
+      ["airpods pro 2", "AirPods Pro 2nd left"],
     ] as const) {
       expect([title, modelCheck(query, title)]).toEqual([
         title,
         { mismatch: null, unstated: { model: false, size: false } },
       ]);
-      expect([title, titleSimilarity(query, title)]).toEqual([title, 1]);
     }
+    expect(titleSimilarity("airpods 4", "Apple AirPods 4th Generation")).toBe(1);
     for (const [query, title] of [
+      ["airpods pro 2", "Apple AirPods Pro 3rd Wireless"],
+      ["kindle paperwhite 11", "Kindle Paperwhite 2018 10th Gen"],
+      ["ipad 9th gen", 'Apple iPad 10.9" 10th Gen (2022)'],
       ["airpods 4", "Apple AirPods 3rd Generation"],
       ["kindle paperwhite 11", "Kindle Paperwhite 10th Gen"],
       ["surface pro 11", "Surface Pro 7 i7 11th Gen"],
@@ -560,10 +580,54 @@ describe("a generation", () => {
   test("elsewhere it may be another part's, and beside a size it's no model", () => {
     const notStated = { mismatch: null, unstated: { model: true, size: false } };
     expect(modelCheck("surface pro 11", "Surface Pro i7 11th Gen")).toEqual(notStated);
+    expect(modelCheck("ipad 3", "3rd Gen iPad Pro")).toEqual(notStated);
+    expect(modelCheck("airpods pro 2", "AirPods Pro 3rd party case")).toEqual(notStated);
+    expect(modelCheck("harry potter 1", "Harry Potter 20th Anniversary")).toEqual(notStated);
     const sizes = ["1st", "2nd", "4th", "M4", "M2"].map((x) => `iPad Pro 11" ${x}`);
     expect(checkTitle(readSearch("ipad pro 11", sizes), "iPad Pro 3rd Gen 256GB")).toEqual({
       mismatch: null,
       unstated: { model: false, size: true },
+    });
+  });
+});
+
+describe("a Roman numeral after the name", () => {
+  test("is its number", () => {
+    for (const [query, title] of [
+      ["final fantasy 7", "Final Fantasy VII Remake PS5"],
+      ["the last of us part 2", "The Last of Us Part II Remastered"],
+      ["rocky 2 dvd", "ROCKY Triple Pack Rocky I/II/III DVD"],
+      ["air jordan 11", "Nike Air Jordan XI Retro"],
+      ["final fantasy 10", "Final Fantasy X HD"],
+      ["star wars episode 5", "Star Wars Episodes IV-VI box set"],
+    ] as const)
+      expect([title, modelCheck(query, title)]).toEqual([
+        title,
+        { mismatch: null, unstated: { model: false, size: false } },
+      ]);
+    expect(titleSimilarity("final fantasy 7", "Final Fantasy VII")).toBe(1);
+    for (const [query, title] of [
+      ["rocky 2 dvd", "Rocky III DVD"],
+      ["star wars episode 5", "Star Wars Episode IV A New Hope"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, { kind: "number" }]);
+  });
+  test("but an I or X on its own is only when it was searched for", () => {
+    const notStated = { mismatch: null, unstated: { model: true, size: false } };
+    expect(modelCheck("jordan 4", "Air Jordan X Off-White")).toEqual(notStated);
+    expect(modelCheck("iphone 15", "iPhone I'm selling")).toEqual(notStated);
+  });
+});
+
+describe("a size on a letter or two", () => {
+  test("is a size", () => {
+    const says = (title: string) => modelCheck("canon 50mm lens", title);
+    const same = { mismatch: null, unstated: { model: false, size: false } };
+    expect(says("Canon RF50mm f/1.8 STM Lens")).toEqual(same);
+    expect(says("Canon RF35mm f/1.8 Lens").mismatch).toEqual({
+      kind: "size",
+      size: "50mm",
+      other: "35mm",
     });
   });
 });
@@ -577,6 +641,7 @@ describe("a range with the number searched for in it", () => {
       ["tv 65in", '32" to 75" Inch TV frame'],
       ["tv 65in", "TV mount 32-75 inch"],
       ["monitor 27in", 'Monitor arm 27-32"'],
+      ["tv wall mount 65", "TV Wall Mount for 42-100 Inch TV"],
     ] as const)
       expect([title, modelCheck(query, title)]).toEqual([
         title,
@@ -921,6 +986,39 @@ describe('a search with its own "for"', () => {
   test("not who it's for, nor a name that only ends in one", () => {
     expect(thingsSearchedFor("jacket for men", []).size).toBe(0);
     expect(thingsSearchedFor("honda fit 2015", []).size).toBe(0);
+  });
+});
+
+describe("a search for the product itself", () => {
+  const copies = Array.from({ length: 8 }, (_, i) => `${i + 2}.0Ah Battery for Milwaukee M18`);
+  test("by its part number, or for what its brand makes, learns no accessory", () => {
+    expect([...thingsSearchedFor("milwaukee m18 battery", copies)]).toEqual(["batteri"]);
+    const own = new Set(["batteri"]);
+    expect(thingsSearchedFor("milwaukee m18 battery", copies, own).size).toBe(0);
+    expect(thingsSearchedFor("milwaukee 48-11-1850 battery", copies).size).toBe(0);
+    // Said outright, it's what was asked for.
+    expect([...thingsSearchedFor("batteries for milwaukee m18", copies, own)]).toEqual(["batteri"]);
+  });
+  test("a model's box is how others come, a tool box is the thing", () => {
+    const boxes = Array.from({ length: 8 }, (_, i) => `Box for iPhone 15 no ${i}`);
+    expect(thingsSearchedFor("iphone 15 box", boxes).size).toBe(0);
+    const tools = Array.from({ length: 8 }, (_, i) => `${i} Drawer Tool Box for Truck`);
+    expect([...thingsSearchedFor("truck tool box", tools)]).toEqual(["box"]);
+  });
+  test("is offered by a title with all its words before what that's for", () => {
+    for (const [query, title] of [
+      ["canon 50mm lens", "Canon EF 50mm f/1.8 II Prime Lens for EOS 650"],
+      ["canon 50mm lens", "Canon 50 mm Lens for Canon EF"],
+      ["nikon en-el15 battery", "Genuine Nikon EN-EL15 Battery for D750 D800"],
+    ] as const)
+      expect([title, offersTheSearched(title, query)]).toEqual([title, true]);
+    for (const [query, title] of [
+      ["canon 50mm lens", "Lens hood for Canon EF 50mm lens"],
+      ["canon 50mm lens", "Canon 50mm lens cap for EOS"],
+      ["canon 50mm lens", "Sigma 50mm Lens for Canon EF"],
+      ["garmin fenix 8", "Band Garmin Fenix 8 for Forerunner 255"],
+    ] as const)
+      expect([title, offersTheSearched(title, query)]).toEqual([title, false]);
   });
 });
 

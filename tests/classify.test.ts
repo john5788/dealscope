@@ -11,6 +11,7 @@ import {
   codesIn,
   indexCatalog,
   otherDashedCodes,
+  ownThings,
   titleRulesOut,
 } from "../src/domain/classify.ts";
 import { batterySample, garminSample, sonySample } from "./fixtures/catalog/samples.ts";
@@ -50,6 +51,39 @@ const HO = "48111865";
 const XC = "48111860";
 const TWO = "48111862";
 const KIT = "48591862S";
+
+describe("ownThings: what the catalog knows a search's brand for", () => {
+  const made = (brand: string, line: string, names: string[]): Catalog => ({
+    version: 1,
+    models: names.map((displayName, i) => ({
+      id: i + 1,
+      key: `k${i}`,
+      brand,
+      line: { key: `${brand}|${line.toLowerCase()}`, name: line },
+      displayName,
+      status: "provisional",
+      aliases: [],
+    })),
+    codes: new Map(),
+  });
+  const tools = made("acme", "Acme Z18", ["Z18 5.0 Battery", "Z18 Battery Pack", "Z18 Drill"]);
+  test("most of its products are that, named by the brand or the line", () => {
+    expect(ownThings("acme z18 battery", tools).has("batteri")).toBe(true);
+    expect(ownThings("z18 batteries", tools).has("batteri")).toBe(true);
+    expect(ownThings("acme drill", tools).has("drill")).toBe(false);
+    expect(ownThings("other battery", tools).size).toBe(0);
+  });
+  test("not what they come with, nor from a product or two", () => {
+    const watches = made("acme", "Acme Run 8", [
+      "Run 8 47mm with Black Band",
+      "Run 8 51mm w/ Band",
+      "Run 8 43mm with Band",
+    ]);
+    expect(ownThings("acme run 8 band", watches).has("band")).toBe(false);
+    const two = made("acme", "Acme Z18", ["Z18 5.0 Battery", "Z18 Battery Pack"]);
+    expect(ownThings("acme z18 battery", two).size).toBe(0);
+  });
+});
 
 describe("batteries (the acceptance cases)", () => {
   test("a part number in the title is exactly that product", () => {

@@ -31,6 +31,7 @@ import {
   isBoxOnly,
   isWantedAd,
   namedAfterFor,
+  singular,
   unitCount,
   withoutPricesOrAges,
 } from "./text.ts";
@@ -1431,6 +1432,40 @@ function isAccessory(tokens: readonly string[], product: { start: number } | nul
   if (!product) return false;
   for (let i = 0; i < product.start; i++) if (forWordAt(tokens, i)) return true;
   return false;
+}
+
+/** Fewer products of a brand than this don't say what it makes. */
+const OWN_MIN_PRODUCTS = 3;
+
+/**
+ * The kinds of thing the catalog knows a search's brand for: "battery" in "milwaukee m18 battery", when
+ * at least half the catalog's Milwaukee products are batteries. There, one "for Milwaukee" is a copy.
+ * What a product comes "with" isn't what it is: "Fenix 8 with Black Band".
+ */
+export function ownThings(query: string, catalog: Catalog): ReadonlySet<string> {
+  const q = titleTokens(query);
+  const brands = new Set(
+    catalog.models
+      .filter(
+        (m) =>
+          findPhrase(q, m.brand.split(" ").filter(Boolean)) !== null ||
+          titleTokens(m.line?.name ?? "").some((w) => /^[a-z]+\d/.test(w) && q.includes(w)),
+      )
+      .map((m) => m.brand),
+  );
+  const out = new Set<string>();
+  for (const brand of brands) {
+    const names = catalog.models
+      .filter((m) => m.brand === brand)
+      .map((m) =>
+        titleTokens(m.displayName.replace(/\b(?:with|w\/|for)(?!\w).*$/i, "")).map(singular),
+      );
+    if (names.length < OWN_MIN_PRODUCTS) continue;
+    for (const w of q.map(singular))
+      if (/^[a-z]{3,}$/.test(w) && names.filter((n) => n.includes(w)).length * 2 >= names.length)
+        out.add(w);
+  }
+  return out;
 }
 
 /** The title names the brand first right after a "for". */

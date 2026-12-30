@@ -9,6 +9,7 @@ import { visibleModelNotes, visibleObservations } from "../db/repo/market.ts";
 import { getMarks } from "../db/repo/marks.ts";
 import { acceptedRules } from "../db/repo/preferences.ts";
 import { buyingOf, isAuctionOnly } from "../domain/buying.ts";
+import { ownThings } from "../domain/classify.ts";
 import { isOutlier, pricedLikeOthers } from "../domain/estimate.ts";
 import { friendWarnings } from "../domain/feedback.ts";
 import { pricedToGo, scamWarnings } from "../domain/market.ts";
@@ -17,6 +18,7 @@ import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domai
 import {
   forTheSearched,
   offersBox,
+  offersTheSearched,
   offersThing,
   readSearch,
   searchesForAds,
@@ -89,11 +91,15 @@ export function scoreListings(
   const short = search?.short ?? null;
   const titles = given.map((t) => withShortName(t, short));
   const titleOf = (id: number) => withShortName(listings.get(id)?.title ?? "", short);
-  const things = ctx.query ? thingsSearchedFor(ctx.query, titles) : new Set<string>();
+  const things = ctx.query
+    ? thingsSearchedFor(ctx.query, titles, ownThings(ctx.query, catalog))
+    : new Set<string>();
   // And one for a "sneaker box" is for boxes.
   const boxes = /\bbox(?:es)?\b/i.test(ctx.query ?? "");
   const searchedFor = (id: number) =>
-    offersThing(titleOf(id), things, ctx.query ?? "") || (boxes && offersBox(titleOf(id)));
+    offersThing(titleOf(id), things, ctx.query ?? "") ||
+    offersTheSearched(titleOf(id), search?.full ?? "") ||
+    (boxes && offersBox(titleOf(id)));
   // In a search for "azzaro wanted", "wanted" is part of the name.
   const adsSearched = !!ctx.query && searchesForAds(ctx.query);
   const wantedAd = (id: number) => !adsSearched && !!views.get(id)?.flags.includes("wanted_ad");

@@ -76,7 +76,9 @@ export function titleSimilarity(query: string, title: string): number {
   const t = normalizeText(title).replace(GENERATION, "$1$2");
   if (!q || !t) return 0;
   const qTokens = new Set(q.split(" "));
-  const tTokens = new Set(t.split(" ").flatMap((w) => [w, ...unglued(w, qTokens)]));
+  const tTokens = new Set(
+    t.split(" ").flatMap((w) => [w, ...unglued(w, qTokens), String(numeral(w))]),
+  );
   let shared = 0;
   const things = new Set([...tTokens].filter((w) => A_WORD.test(w)).map(singular));
   for (const tok of qTokens)
@@ -90,30 +92,81 @@ const A_WORD = /^[a-z]{3,}$/;
 const GENERATION =
   /\b(\d{1,2})(?:st|nd|rd|th) gen(?:eration)?\b|\bgen(?:eration)? (\d{1,2})(?![\w.])/g;
 
+/** A Roman numeral's number up to 39, or 0: "vii" is 7. */
+function numeral(word: string): number {
+  const m = /^(x{0,3})(ix|iv|v?i{0,3})$/.exec(word);
+  if (!m || word === "") return 0;
+  const ones = ["", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"].indexOf(m[2] as string);
+  return (m[1] as string).length * 10 + ones;
+}
+
 /**
- * Words with a generation right after a name as its number: "AirPods 4th Generation" is the AirPods
- * 4. Only after one of `names`, when given: in "Surface Pro 7 i7 11th Gen" it's the processor's.
+ * Words with the numerals after one of `names` as numbers: "Final Fantasy VII", "Rocky I/II/III". An
+ * "I" or "X" on its own is one only when that number was `asked` for: "Air Jordan X Off-White", "iPhone
+ * I'm selling".
+ */
+function byNumeral(
+  words: readonly string[],
+  names: ReadonlySet<string>,
+  asked: ReadonlySet<string>,
+): string[] {
+  const t = [...words];
+  for (let i = 0; i < t.length; i++) {
+    if (!names.has(t[i] as string)) continue;
+    let end = i + 1;
+    while (numeral(t[end] ?? "") > 0) end++;
+    const said = t.slice(i + 1, end).map((w) => String(numeral(w)));
+    const alone = said.length === 1 && /^[ix]$/.test(t[i + 1] as string);
+    if (!alone || asked.has(said[0] as string)) t.splice(i + 1, said.length, ...said);
+  }
+  return t;
+}
+
+const AN_ORDINAL = /^(\d{1,2})(?:st|nd|rd|th)$/;
+const A_GENERATION = /^gen(?:eration)?s?$/;
+/** After an ordinal, what isn't a generation: "20th Anniversary", "3rd Party", "1st Edition". */
+const NOT_A_GENERATION = /^(?:anniversary|birthday|century|edition|hand|party|place)$/;
+
+/**
+ * Words with a generation after a name as its number: "AirPods 4th Generation" is the AirPods 4, and
+ * "Paperwhite 12th/11th Gen" the 12 and the 11. Only after one of `names`, when given, or after its
+ * year or size ("Paperwhite 2022 11th Gen", 'iPad 10.2" 9th Gen'): in "Surface Pro 7 i7 11th Gen"
+ * it's the processor's. "9th Gen iPad" has it first, unless more of the name follows ("3rd Gen iPad
+ * Pro").
  */
 function byGeneration(words: readonly string[], names?: ReadonlySet<string>): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < words.length; i++) {
-    const before = out.at(-1) ?? "";
-    const said = `${words[i]} ${words[i + 1] ?? ""}`;
-    if (names ? names.has(before) : A_WORD.test(before)) {
-      const number = said.replace(GENERATION, "$1$2");
-      if (/^\d+$/.test(number) && number !== said) {
-        out.push(number);
-        i++;
-        continue;
-      }
+  const t = [...words];
+  const isTheName = (w = "") => (names ? names.has(w) : A_WORD.test(w));
+  for (let i = 0; i < t.length; i++) {
+    const first = AN_ORDINAL.exec(t[i] as string);
+    if (first && A_GENERATION.test(t[i + 1] ?? "")) {
+      const at = t.findIndex((w, j) => j > i + 1 && !(A_WORD.test(w) && !isTheName(w)));
+      const near = at > 0 && at <= i + 3 && isTheName(t[at]) && !/^[a-z]/.test(t[at + 1] ?? "");
+      if (near) t.splice(i, at - i + 1, ...t.slice(i + 2, at + 1), first[1] as string);
     }
-    out.push(words[i] as string);
+    if (!isTheName(t[i])) continue;
+    let from = i + 1;
+    while (from < i + 3 && (isYear(t[from]) || unitOf(t[from] ?? ""))) from++;
+    const apart = t.slice(i + 1, from);
+    const numbers: string[] = [];
+    let end = from;
+    for (; AN_ORDINAL.test(t[end] ?? "") || (numbers.length > 0 && t[end] === "and"); end++) {
+      const n = AN_ORDINAL.exec(t[end] as string);
+      if (n) numbers.push(n[1] as string);
+    }
+    const said = A_GENERATION.test(t[end] ?? "");
+    if (numbers.length > 0 && (said || apart.length === 0)) {
+      if (NOT_A_GENERATION.test(t[end] ?? "")) continue;
+      t.splice(i + 1, end + (said ? 1 : 0) - i - 1, ...numbers, ...apart);
+    } else if (said && /^\d{1,2}$/.test(t[end + 1] ?? "")) {
+      t.splice(i + 1, end + 1 - i, t[end + 1] as string, ...apart);
+    }
   }
-  return out;
+  return t;
 }
 
 /** "Cases" and "case", "batteries" and "battery" are the same thing. */
-const singular = (word: string) =>
+export const singular = (word: string) =>
   word.replace(/(?<=..(?:ch|sh|x))es$|(?<=..)s$/, "").replace(/(?<=..)(?:ie|y)$/, "i");
 
 /** Model tokens: query tokens of two or more characters that contain a digit ("4p", "1000xm5"). */
@@ -285,12 +338,16 @@ function codeInTitle(code: ModelCode, whole: string): "same" | "other" | null {
     : null;
 }
 
+/** A word's size, also on one or two letters: "50mm" and "RF50mm". Not "x100v", whose unit is a letter. */
+const sizeOf = (word: string) =>
+  unitOf(word) ?? unitOf(word.replace(/^[a-z]{1,2}(?=\d+(?:\.\d+)?[a-z]{2,}$)/, ""));
+
 /**
  * Whether a word is a size of this number. Screens are sold by whole inches: 14.2" is a 14", 54.6" a
  * 55". From ten: a 4.5" grinder isn't a 5".
  */
 function isSize(word: string, n: number): boolean {
-  const u = unitOf(word);
+  const u = sizeOf(word);
   if (!u) return false;
   if (u.number === n) return true;
   const whole = u.unit === "in" && Number.isInteger(n) && n >= 10;
@@ -306,12 +363,16 @@ const TO = "(?:-|\\s+(?:to|thru|through)\\s+)";
 function modelRange(title: string, name: string | undefined, tok: string): boolean {
   const [, letters = "", number = ""] = /^([a-z]{0,2})(\d{1,3})$/.exec(tok) ?? [];
   if (!number || (letters === "" && !name)) return false;
-  const [first, second] = letters ? [letters, letters] : [`${name} *`, `(?:${name} *)?`];
+  const [first, second] = letters ? [letters, letters] : [`${name}s? *`, `(?:${name} *)?`];
   const range = new RegExp(
     `(?<![\\w-])${first}(\\d{1,3})${TO}${second}(\\d{1,3})(?![\\w%]|[-.]\\d)`,
     "g",
   );
-  return [...plainCodes(title).matchAll(range)].some(
+  // "Episodes IV-VI" too.
+  const text = plainCodes(title).replace(/\b([ivx]+)-([ivx]+)\b/g, (said, a: string, b: string) =>
+    numeral(a) && numeral(b) ? `${numeral(a)}-${numeral(b)}` : said,
+  );
+  return [...text.matchAll(range)].some(
     (m) => Number(m[1]) < Number(number) && Number(number) < Number(m[2]),
   );
 }
@@ -389,16 +450,11 @@ export function modelCheck(
   // The catalog's tokens: sizes written "51 mm", "51MM" or "solar51mm" all read as "51mm".
   const q = byGeneration(titleTokens(rest).flatMap(splitNumbered));
   const asked = new Set(q);
-  const names = new Set(q.filter((_, i) => /\d/.test(q[i + 1] ?? "")));
-  const t = byGeneration(
-    spelledAs(
-      q,
-      titleTokens(title)
-        .flatMap((w) => unglued(w, asked))
-        .flatMap(splitNumbered),
-    ),
-    names,
-  );
+  const names = new Set(q.filter((_, i) => /^\d{1,2}$/.test(q[i + 1] ?? "")));
+  const words = titleTokens(title)
+    .flatMap((w) => unglued(w, asked))
+    .flatMap(splitNumbered);
+  const t = byGeneration(byNumeral(spelledAs(q, words), names, asked), names);
   const tSet = new Set(t);
   const done = (mismatch: ModelMismatch | null): ModelCheck => ({ mismatch, unstated });
   /** What the title puts right after the name, besides this token. */
@@ -429,10 +485,10 @@ export function modelCheck(
     }
     if (size) {
       if (decimalStates(t, size.number)) continue;
-      if (t.some((x) => unitOf(x)?.unit === size.unit && isSize(x, size.number))) continue;
+      if (t.some((x) => sizeOf(x)?.unit === size.unit && isSize(x, size.number))) continue;
       if (sizeRange(title, size)) continue;
-      const other = t.find((x) => unitOf(x)?.unit === size.unit);
-      if (other) return done({ kind: "size", size: tok, other });
+      const other = t.map(sizeOf).find((x) => x?.unit === size.unit);
+      if (other) return done({ kind: "size", size: tok, other: `${other.number}${other.unit}` });
       unstated.size = true;
       continue;
     }
@@ -443,7 +499,10 @@ export function modelCheck(
     if (modelRange(title, named ? name : undefined, tok)) continue;
     // A size without its unit: 'MacBook Air 13"' for "macbook air 13" (see withUnits). Not rounded:
     // a 10.2" iPad isn't the "ipad 10".
-    if (/^\d{2,}$/.test(tok) && ["in", "mm", "cm"].some((unit) => tSet.has(tok + unit))) continue;
+    if (/^\d{2,}$/.test(tok)) {
+      if (["in", "mm", "cm"].some((unit) => tSet.has(tok + unit))) continue;
+      if (sizeRange(title, { number: Number(tok), unit: "in" })) continue;
+    }
     // A bare decimal ("3.0") is a capacity or a size without its unit, never a model number: the
     // title states it with a unit ("3.0Ah", "3.0 Ah") or on a code ("CP3.0"), or leaves the size out.
     if (/^\d+\.\d+$/.test(tok)) {
@@ -494,8 +553,9 @@ export function modelCheck(
   return done(null);
 }
 
-/** A plural after a number is what it counts: "5 Games", "3 Batteries"; not "15 Plus". */
-const COUNTED = /^(?!plus$)[a-z]{3,}[^s]s$/;
+/** A plural after a number is what it counts: "5 Games", "3 Batteries", "2 Day"; not "15 Plus". */
+const COUNTED =
+  /^(?:(?!plus$)[a-z]{3,}[^s]s|days?|hours?|hrs?|weeks?|months?|years?|yrs?|pack|pk|pc|piece)$/;
 
 /** At least this many words from the name, a number before a plural counts something. */
 const COUNT_APART = 4;
@@ -528,7 +588,8 @@ function onlyCounts(t: readonly string[], name: string, number: string): boolean
 /**
  * A title's words with the names before the query's numbers in its spelling: "Quiet Comfort 35" for
  * "quietcomfort 35", "PlayStation 5" for "play station 5", "Monitors" for "monitor 27". A number
- * right before a plural is how many, or whose size: "2 Monitors", "Size 4 Jordans".
+ * right before a plural is how many, or whose size: "2 Monitors", "Size 4 Jordans"; not past a
+ * dozen ("Dell 27 Monitors").
  */
 function spelledAs(query: readonly string[], title: readonly string[]): string[] {
   let t = [...title];
@@ -540,7 +601,15 @@ function spelledAs(query: readonly string[], title: readonly string[]): string[]
     else {
       const same = (w = "") => A_WORD.test(w) && singular(w) === singular(name);
       t = t
-        .filter((w, j) => !(/^\d{1,2}$/.test(w) && same(t[j + 1])))
+        .filter(
+          (w, j) =>
+            !(
+              /^\d{1,2}$/.test(w) &&
+              Number(w) <= A_DOZEN &&
+              same(t[j + 1]) &&
+              /s$/.test(t[j + 1] ?? "")
+            ),
+        )
         .map((w) => (same(w) ? name : w));
     }
     const before = query[i - 2];
@@ -1134,8 +1203,16 @@ const forAfterStart = (t: readonly string[]) => t.findIndex((_, i) => i > 0 && f
  * for BOB", an organizer: strollers were searched for, and it's an accessory. A search with its own
  * "for" says it outright, whatever comes back: "case for iphone 15", and "need for speed", where
  * it's how the name starts. One that starts with it ("for honor ps4") is for any of its words.
+ * Nothing is learned for a search by part number ("milwaukee 48-11-1850 battery"), which is for that
+ * product, nor for what the brand itself makes (`itsOwn`, see ownThings): a battery "for Milwaukee"
+ * is a copy. How many of the results name it isn't enough: in 4 live searches for a Milwaukee or
+ * DeWalt battery it's 29% to 42%, on both sides of the share.
  */
-export function thingsSearchedFor(query: string, titles: Iterable<string>): ReadonlySet<string> {
+export function thingsSearchedFor(
+  query: string,
+  titles: Iterable<string>,
+  itsOwn: ReadonlySet<string> = new Set(),
+): ReadonlySet<string> {
   const asked = tokens(query);
   const at = asked.findIndex(
     (w, i) => i > 0 && i < asked.length - 1 && w === "for" && forWordAt(asked, i),
@@ -1144,6 +1221,15 @@ export function thingsSearchedFor(query: string, titles: Iterable<string>): Read
   if (/^[a-z]{3,}$/.test(said)) return new Set([said]);
   const words = new Set(searchWords(query).map(singular));
   if (asked[0] === "for") return words;
+  if (digitCodes(query).length > 0) return new Set();
+  for (const w of itsOwn) words.delete(w);
+  // In "iphone 15 box" a box is what a model comes in, and how others come: "Open Box - Case for iPhone
+  // 15" (see offersBox). In "truck tool box" it's the thing.
+  const box = asked.findIndex((w) => singular(w) === "box");
+  if (
+    titleTokens(asked.slice(0, Math.max(0, box)).join(" ")).some((w) => /\d/.test(w) && !unitOf(w))
+  )
+    words.delete("box");
   const named = new Map<string, number>();
   let count = 0;
   for (const title of titles) {
@@ -1179,6 +1265,24 @@ export function offersThing(title: string, things: ReadonlySet<string>, query = 
   const before = t.slice(0, Math.max(0, at));
   const named = before.every((w) => OPENING.test(w)) ? t : before;
   return named.some((w) => things.has(singular(w)));
+}
+
+/**
+ * Whether a title offers what was searched for, whatever that's for: "Canon EF 50mm Prime Lens for EOS
+ * 650" in "canon 50mm lens". All the search's words come before "for", and its last one right before.
+ * A search that ends in a number doesn't say what the item is: "Band Garmin Fenix 8 for Men".
+ */
+export function offersTheSearched(title: string, query: string): boolean {
+  const q = titleTokens(query);
+  const t = forTokens(title);
+  const at = forAfterStart(t);
+  const last = q.at(-1) ?? "";
+  if (q.length < 2 || at < 0 || !A_WORD.test(last) || itemBefore(t, at) !== singular(last))
+    return false;
+  // forTokens keeps "50 mm" apart; the catalog's tokens join it.
+  const before = titleTokens(t.slice(0, at).join(" "));
+  const has = new Set(before.map((w) => (A_WORD.test(w) ? singular(w) : w)));
+  return q.every((w) => has.has(A_WORD.test(w) ? singular(w) : w));
 }
 
 /** Words before "box" that say it comes with the item, or how the item is: "in box", "+ box only". */
