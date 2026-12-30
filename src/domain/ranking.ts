@@ -10,7 +10,14 @@ import {
   warningTexts,
 } from "./feedback.ts";
 import type { MatchLevel } from "./matching.ts";
-import { forTheSearched, modelCheck, offeredFree, titleSimilarity } from "./text.ts";
+import {
+  checkTitle,
+  forTheSearched,
+  offeredFree,
+  readSearch,
+  type SearchReading,
+  titleSimilarity,
+} from "./text.ts";
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
@@ -94,8 +101,6 @@ export interface FeedbackView {
 export interface RankInput {
   /** The search's words; null in a want's view. */
   query: string | null;
-  /** The search as typed, when `query` has a short name in it written out: "ps5" for "playstation 5". */
-  typed?: string | null;
   title: string;
   price: number | null;
   shipping: number | null;
@@ -120,8 +125,8 @@ export interface RankInput {
   outlier: boolean;
   /** An accessory, and just what was searched for: a case in a search for "iphone 15 case". */
   searchedFor?: boolean;
-  /** Who makes what was searched for, as the results' titles tell (see makersSearchedFor). */
-  makers?: ReadonlySet<string>;
+  /** What the search is for, as the results' titles teach (see readSearch). */
+  search?: SearchReading | null;
   /** Classification flags in your view (accessory, …). */
   flags: readonly string[];
   /** Condition signals on the listing. */
@@ -426,12 +431,9 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     capBy(w.accessoryPenalty, w.accessoryCap, why);
     reasons.push(why);
   }
-  let check = input.query ? modelCheck(input.query, input.title, input.makers) : null;
-  // "PS4" in a search for "ps5" is another number, which says more than that it lacks "playstation".
-  if (check?.mismatch?.kind === "name" && input.typed) {
-    const typed = modelCheck(input.typed, input.title, input.makers);
-    if (typed.mismatch?.kind === "number") check = typed;
-  }
+  const check = input.query
+    ? checkTitle(input.search ?? readSearch(input.query, []), input.title)
+    : null;
   const mismatch = check?.mismatch ?? null;
   if (check && !mismatch) {
     // It may be the right one, but a title that says so ranks above one that doesn't.

@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { isUsableAlias, trimFiller } from "../src/domain/normalize.ts";
 import {
+  checkTitle,
   conditionFromTitle,
   forTheSearched,
   isBoxOnly,
@@ -13,8 +14,10 @@ import {
   modelMismatch,
   normalizeText,
   offeredFree,
+  offersBox,
   offersThing,
   parsePrice,
+  readSearch,
   searchesForAds,
   shortNameSearched,
   thingsSearchedFor,
@@ -22,6 +25,7 @@ import {
   unitCount,
   withFullName,
   withShortName,
+  withUnits,
 } from "../src/domain/text.ts";
 
 describe("parsePrice", () => {
@@ -340,6 +344,9 @@ describe("a name's short form, as the results write it", () => {
     const ps5 = { long: ["playstation"], short: "ps", number: "5" };
     for (const query of ["playstation 5", "sony playstation ps5", "ps5"])
       expect(shortNameSearched(query, consoles)).toEqual(ps5);
+    // Of two spellings, the one most titles have, whichever comes first.
+    const spelled = ["Sony Play Station 5 PS5", ...consoles];
+    expect(shortNameSearched("ps5", spelled)).toEqual(ps5);
     // The search's own spelling is kept.
     expect(shortNameSearched("play station 5", consoles)).toEqual({
       ...ps5,
@@ -419,11 +426,76 @@ describe("a number that only counts something", () => {
     ] as const)
       expect([title, modelMismatch(query, title)]).toEqual([title, null]);
   });
+  test("or when it's far from the name", () => {
+    const notStated = { mismatch: null, unstated: { model: true, size: false } };
+    for (const [query, title] of [
+      ["dji mavic 3", "DJI Mavic Pro 4K Drone Fly More Combo 3 Batteries Case"],
+      ["nintendo switch 2", "Nintendo Switch Console Neon Blue Joy-Con Grip, 2 Games"],
+    ] as const)
+      expect([title, modelCheck(query, title)]).toEqual([title, notStated]);
+    // Near the name it may be the model.
+    for (const [query, title] of [
+      ["jordan 4", "Air Jordan Retro 4 Shoes Size 10"],
+      ["dji mavic 3", "DJI Mavic 3 Drone Fly More Combo 3 Batteries"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, null]);
+  });
   test("nor is a price", () => {
     expect(modelCheck("playstation 5", "Klonoa sonic game playstation $5 each")).toEqual({
       mismatch: null,
       unstated: { model: true, size: false },
     });
+  });
+});
+
+describe("a size in a search without its unit", () => {
+  const laptops = ["M1", "M2", "2017", "2019", "2020", "i5"].map((x) => `MacBook Air 13" ${x}`);
+  const monitors = ["LG", "Dell", "Acer", "Asus", "HP"].map((x) => `${x} 27" Monitor`);
+  test("gets the unit its results give it", () => {
+    expect(withUnits("macbook air 13", laptops)).toBe("macbook air 13in");
+    expect(withUnits("Monitor 27 curved", monitors)).toBe("Monitor 27in curved");
+    expect(withUnits("monitor 27", monitors.slice(1))).toBe("monitor 27");
+    expect(withUnits("monitor 27", [])).toBe("monitor 27");
+  });
+  test("but a model number and a part number stay as they are", () => {
+    const cameras = ["Black", "White", "Combo", "Bundle", "New"].map(
+      (x) => `GoPro Hero 12 ${x} 27MP, 12MP mode`,
+    );
+    expect(withUnits("gopro hero 12", cameras)).toBe("gopro hero 12");
+    const packs = ["A", "B", "C", "D", "E"].map((x) => `Battery 48-11-1850 ${x} 11" 48mm`);
+    expect(withUnits("battery 48-11-1850", packs)).toBe("battery 48-11-1850");
+  });
+  test("matches that size and tells the others apart", () => {
+    const air = readSearch("macbook air 13", laptops);
+    const same = { mismatch: null, unstated: { model: false, size: false } };
+    for (const title of [
+      'Apple MacBook Air 13" M2 256GB',
+      "Apple MacBook Air 13.3-inch 2017",
+      "13 Inch MacBook Air A2179",
+      "MacBook Air 13 M3 512GB",
+    ])
+      expect([title, checkTitle(air, title)]).toEqual([title, same]);
+    for (const title of ['MacBook Air 11" i5', 'MacBook Air 15" M3 13 hours battery'])
+      expect([title, checkTitle(air, title).mismatch?.kind]).toEqual([title, "size"]);
+    expect(checkTitle(air, "Apple MacBook Air silver")).toEqual({
+      mismatch: null,
+      unstated: { model: false, size: true },
+    });
+    const ten = readSearch("ipad 10", ["iPad 10 64GB", "iPad 10th Gen", 'iPad 9 10.2"']);
+    expect(checkTitle(ten, 'Apple iPad 9 10.2" 64GB').mismatch).toEqual({ kind: "number" });
+    // Small sizes aren't rounded.
+    expect(modelMismatch('angle grinder 5"', 'Angle Grinder 4.5"')?.kind).toBe("size");
+  });
+});
+
+describe("a short model number with a letter after it", () => {
+  test("is another model, unless it's the letter of a word", () => {
+    expect(modelMismatch("canon eos r6", "Canon EOS R5C body")).toEqual({ kind: "number" });
+    expect(modelMismatch("garmin 255", "Garmin nuvi 255W GPS")).toEqual({ kind: "number" });
+    expect(modelMismatch("garmin fenix 8", "Garmin Fenix 8 w/ box")).toBeNull();
+    expect(modelMismatch("garmin fenix 8", "Garmin Fenix 7 w/ box")).toEqual({ kind: "number" });
+    expect(modelMismatch("grand theft auto 5", "Grand Theft Auto 5 V Xbox One")).toBeNull();
+    expect(modelMismatch("jordan 4", 'Jordan 4 "Black Cat" Retro')).toBeNull();
   });
 });
 
@@ -435,6 +507,7 @@ describe("isBoxOnly", () => {
       "*Lot of 5* Phone *Empty Boxes*",
       "Sneaker 350 V2 Empty Shoe Box Only Plain",
       "EMPTY BOX tablet pro",
+      "iPhone 15 Plus BOX ONLY",
     ])
       expect([title, isBoxOnly(title)]).toEqual([title, true]);
     for (const title of [
@@ -447,6 +520,12 @@ describe("isBoxOnly", () => {
       "Phone and empty box",
     ])
       expect([title, isBoxOnly(title)]).toEqual([title, false]);
+  });
+  test("a search for a box is offered one for the item too", () => {
+    for (const title of ["Original Box for Apple iPhone 15 Pro", "iPhone 15 Box Only"])
+      expect([title, offersBox(title)]).toEqual([title, true]);
+    for (const title of ["Case for iPhone 15 in box", "iPhone 15 in box"])
+      expect([title, offersBox(title)]).toEqual([title, false]);
   });
 });
 

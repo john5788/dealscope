@@ -236,6 +236,29 @@ describe("a search by a line's name and a code", () => {
     expect(why("sneaker 350")).toContain("an accessory");
     expect(why("sneaker 350 box")).not.toContain("an accessory");
   });
+
+  test("a box for the item is what a search for its box is for", async () => {
+    const ids = await observe(me, [fenix(10, "Original Box for Garmin Fenix 8 with manual")]);
+    const why = (query: string) =>
+      scoreListings(db, me, ids, { query, now: NOW })
+        .get(ids[0] as number)
+        ?.reasons.join("; ");
+    expect(why("garmin fenix 8")).toContain("an accessory");
+    expect(why("garmin fenix 8 box")).not.toContain("an accessory");
+  });
+
+  test("a size without its unit is read as the results give it", async () => {
+    const ids = await observe(me, [
+      ...["LG", "Dell", "Acer", "Asus", "HP"].map((x) => fenix(100, `${x} 27" Monitor`)),
+      fenix(100, 'Samsung 32" Monitor'),
+      fenix(100, "Samsung curved Monitor"),
+    ]);
+    const scores = scoreListings(db, me, ids, { query: "monitor 27", now: NOW });
+    const why = (i: number) => scores.get(ids[i] as number)?.reasons.join("; ");
+    expect(why(0)).not.toMatch(/a different|not stated/);
+    expect(why(5)).toContain("a different size: 32in, not 27in");
+    expect(why(6)).toContain("size not stated");
+  });
 });
 
 describe("eBay asking prices and the estimate", () => {

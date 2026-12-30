@@ -79,8 +79,11 @@ function baseTokens(text: string): string[] {
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
     .toLowerCase()
-    // 13" and 13'' are inches.
-    .replace(/(\d)\s*(?:"|''|”|″)/g, "$1 inch ")
+    // "8 w/ box" is with its box, not 8 watts.
+    .replace(/(\d)\s+w\/o\b/g, "$1 without")
+    .replace(/(\d)\s+w\//g, "$1 with ")
+    // 13" and 13'' are inches. A quote before a word opens one: 4 "Black Cat".
+    .replace(/(\d)(?!\s+(?:"|''|”|″)[a-z])\s*(?:"|''|”|″)/g, "$1 inch ")
     // Number formats: "1,000mAh" is a thousand; "7,0 Ah" (a decimal comma) is 7.0 before a unit.
     .replace(/(\d),(\d{3})(?!\d)/g, "$1$2")
     .replace(new RegExp(`(\\d),(\\d{1,2})(?=\\s*(?:${UNIT_WORDS})\\b)`, "g"), "$1.$2")

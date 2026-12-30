@@ -16,13 +16,11 @@ import type { MatchLevel } from "../domain/matching.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
 import {
   forTheSearched,
-  isBoxOnly,
-  makersSearchedFor,
+  offersBox,
   offersThing,
+  readSearch,
   searchesForAds,
-  shortNameSearched,
   thingsSearchedFor,
-  withFullName,
   withShortName,
 } from "../domain/text.ts";
 import {
@@ -87,16 +85,15 @@ export function scoreListings(
   // A search for "iphone 15 case" is for the case: there, one "for iPhone 15" is no accessory.
   // "PS5" in a search for "playstation 5" is read with both names, as its results write them.
   const given = [...listings.values()].map((l) => l.title);
-  const short = ctx.query ? shortNameSearched(ctx.query, given) : null;
+  const search = ctx.query ? readSearch(ctx.query, given) : null;
+  const short = search?.short ?? null;
   const titles = given.map((t) => withShortName(t, short));
   const titleOf = (id: number) => withShortName(listings.get(id)?.title ?? "", short);
   const things = ctx.query ? thingsSearchedFor(ctx.query, titles) : new Set<string>();
-  const named = ctx.query ? withFullName(ctx.query, short) : null;
-  const makers = named ? makersSearchedFor(named, titles) : new Set<string>();
   // And one for a "sneaker box" is for boxes.
   const boxes = /\bbox(?:es)?\b/i.test(ctx.query ?? "");
   const searchedFor = (id: number) =>
-    offersThing(titleOf(id), things, ctx.query ?? "") || (boxes && isBoxOnly(titleOf(id)));
+    offersThing(titleOf(id), things, ctx.query ?? "") || (boxes && offersBox(titleOf(id)));
   // In a search for "azzaro wanted", "wanted" is part of the name.
   const adsSearched = !!ctx.query && searchesForAds(ctx.query);
   const wantedAd = (id: number) => !adsSearched && !!views.get(id)?.flags.includes("wanted_ad");
@@ -217,9 +214,8 @@ export function scoreListings(
       id,
       rank(
         {
-          query: named,
-          typed: ctx.query,
-          makers,
+          query: search?.full ?? null,
+          search,
           title: titleOf(id),
           price,
           shipping: prices.get(id)?.shipping ?? null,

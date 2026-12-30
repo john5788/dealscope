@@ -30,6 +30,16 @@ describe("titles", () => {
     expect(normalizeTitle("Fenix 8 in box")).toBe("fenix 8 in box");
   });
 
+  test("'w/' after a number is 'with', not watts, and a quote before a word opens one", () => {
+    expect(normalizeTitle("Fenix 8 w/ box")).toBe("fenix 8 with box");
+    expect(normalizeTitle("iPhone 15 W/Case")).toBe("iphone 15 with case");
+    expect(normalizeTitle("Fenix 8 w/o charger")).toBe("fenix 8 without charger");
+    expect(normalizeTitle("Charger 20 W, 65W")).toBe("charger 20w 65w");
+    expect(normalizeTitle('Jordan 4 "Black Cat" 2020')).toBe("jordan 4 black cat 2020");
+    expect(normalizeTitle("Air Max 90 “Bacon”")).toBe("air max 90 bacon");
+    expect(normalizeTitle('Monitor 27" curved, 32 " flat')).toBe("monitor 27in curved 32in flat");
+  });
+
   test("generation markers all become the same digit", () => {
     const two = [
       "Sony a7 II",

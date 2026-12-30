@@ -251,6 +251,18 @@ function codeInTitle(code: ModelCode, whole: string): "same" | "other" | null {
     : null;
 }
 
+/**
+ * Whether a word is a size of this number. Screens are sold by whole inches: 14.2" is a 14", 54.6" a
+ * 55". From ten: a 4.5" grinder isn't a 5".
+ */
+function isSize(word: string, n: number): boolean {
+  const u = unitOf(word);
+  if (!u) return false;
+  if (u.number === n) return true;
+  const whole = u.unit === "in" && Number.isInteger(n) && n >= 10;
+  return whole && (Math.floor(u.number) === n || Math.round(u.number) === n);
+}
+
 /** The title gives this size's number as a decimal: "6.0" or "xc6.0" for "6ah" (units get left off). */
 function decimalStates(title: readonly string[], n: number): boolean {
   return title.some((x) => {
@@ -278,10 +290,11 @@ function decimalStates(title: readonly string[], n: number): boolean {
  *     for "a7 IV", "1000x 5" for "1000xm5"): the title conflicts when it gives that another number
  *     ("Fenix 5", "Fenix 7s", "a7 III", "1000XM4"), and leaves it unstated when it gives none
  *     ("Garmin Fenix", "Garmin Fenix E").
- *   - A count isn't a model number when the name has its own: "PlayStation 4 + 5 Games" isn't a
- *     "playstation 5" (see onlyCounts). Nor is a price: "$5".
+ *   - A count isn't a model number: "PlayStation 4 + 5 Games" isn't a "playstation 5" (see
+ *     onlyCounts). Nor is a price: "$5".
  *   - A size ("51mm") isn't a model number: another size of its unit conflicts ("47mm"); none is
- *     unstated. Its number as a decimal states it ("6.0" or "xc6.0" for "6ah"). Nor is a bare
+ *     unstated. Its number as a decimal states it ("6.0" or "xc6.0" for "6ah"), and so do the inches
+ *     it's rounded from (14.2" for "14 inch"). Nor is a bare
  *     decimal ("3.0"): the same number with a unit ("3.0Ah") or on a code ("CP3.0") states it,
  *     another decimal ("2.0Ah") conflicts.
  */
@@ -333,6 +346,9 @@ export function modelCheck(
     }
     return { same, others };
   };
+  /** "8 w box" and "5 V" read as watts and volts, but no short model number is written so. */
+  const withLetter = (name: string, tok: string) =>
+    /^\d{1,2}$/.test(tok) && ["w", "v"].some((unit) => afterName(name, tok + unit).same);
   for (let i = 0; i < q.length; i++) {
     const tok = q[i] as string;
     if (!/\d/.test(tok)) continue;
@@ -345,15 +361,20 @@ export function modelCheck(
       return done({ kind: "name", name });
     }
     if (size) {
-      if (tSet.has(tok) || decimalStates(t, size.number)) continue;
+      if (decimalStates(t, size.number)) continue;
+      if (t.some((x) => unitOf(x)?.unit === size.unit && isSize(x, size.number))) continue;
       const other = t.find((x) => unitOf(x)?.unit === size.unit);
       if (other) return done({ kind: "size", size: tok, other });
       unstated.size = true;
       continue;
     }
-    if (named && /^\d{1,2}$/.test(tok) && onlyCounts(t, name, tok)) return done({ kind: "number" });
     // "4runner" is "4 Runner", "15pro" is "15 Pro".
-    if (tSet.has(tok) || findPhrase(t, [tok])) continue;
+    const counts = named && /^\d{1,2}$/.test(tok) && onlyCounts(t, name, tok);
+    if (!counts && (tSet.has(tok) || findPhrase(t, [tok]))) continue;
+    if (named && withLetter(name, tok)) continue;
+    // A size without its unit: 'MacBook Air 13"' for "macbook air 13" (see withUnits). Not rounded:
+    // a 10.2" iPad isn't the "ipad 10".
+    if (/^\d{2,}$/.test(tok) && ["in", "mm", "cm"].some((unit) => tSet.has(tok + unit))) continue;
     // A bare decimal ("3.0") is a capacity or a size without its unit, never a model number: the
     // title states it with a unit ("3.0Ah", "3.0 Ah") or on a code ("CP3.0"), or leaves the size out.
     if (/^\d+\.\d+$/.test(tok)) {
@@ -379,9 +400,12 @@ export function modelCheck(
       // A sibling: the same code with letters after it, and maybe its own number ("x100f" for
       // "x100", "a7r" or "a7r3" for "a7").
       const sibling = (x: string) => x.startsWith(tok) && /^[a-z]+\d*$/.test(x.slice(tok.length));
+      // Another number, with letters of its own or not: "R5" and "R5C" for "r6".
+      const other = (x: string) =>
+        /\d/.test(x) && shapeOf(x).replace(/#[a-z]{1,2}$/, "#") === shape;
       const conflict =
         next.some((x) => SHORT_NUMBER.test(x)) ||
-        (shape !== "#" && t.some((x) => /\d/.test(x) && shapeOf(x) === shape)) ||
+        (shape !== "#" && t.some(other)) ||
         t.some(sibling);
       if (conflict) return done({ kind: "number" });
       unstated.model = true;
@@ -393,7 +417,8 @@ export function modelCheck(
     if (anchor === undefined) continue;
     const after = afterName(anchor, tok);
     if (after.same) continue;
-    if (after.others.some((x) => SHORT_NUMBER.test(x))) return done({ kind: "number" });
+    if (after.others.some((x) => SHORT_NUMBER.test(x) && !unitOf(x)))
+      return done({ kind: "number" });
     unstated.model = true;
   }
   return done(null);
@@ -402,20 +427,30 @@ export function modelCheck(
 /** A plural after a number is what it counts: "5 Games", "3 Batteries"; not "15 Plus". */
 const COUNTED = /^(?!plus$)[a-z]{3,}[^s]s$/;
 
+/** At least this many words from the name, a number before a plural counts something. */
+const COUNT_APART = 4;
+
 /**
- * Whether a title's own number for a name is another one, and `number` only counts something:
- * "PlayStation 4 + 2 Controllers + 5 Games" for "playstation 5". Many models in a title are often a
- * list ("iPhone 18 Pro Max 17 16 15 Case"), so any other `number` in it may be the model.
+ * Whether `number` only counts something in a title: "Mavic Pro 4K Drone Combo 3 Batteries" for "mavic
+ * 3". Near the name it may be the model ("Jordan Retro 4 Shoes"), unless the name has its own: "Mavic
+ * 2, 3 Batteries". Many models in a title are often a list ("iPhone 18 Pro Max 17 16 15 Case"), so any
+ * other `number` in it may be the model.
  */
 function onlyCounts(t: readonly string[], name: string, number: string): boolean {
-  const own = t[t.indexOf(name) + 1] ?? "";
-  if (own === number || !SHORT_NUMBER.test(own) || unitOf(own)) return false;
+  const names = t.flatMap((w, i) => (w === name ? [i] : []));
+  const own = t[(names[0] ?? -1) + 1] ?? "";
+  const another = names.length > 0 && own !== number && SHORT_NUMBER.test(own) && !unitOf(own);
   const at = t.flatMap((w, i) => (w === number ? [i] : []));
   return (
     at.length > 0 &&
     at.every((i) => {
       const before = t[i - 1] ?? "";
-      return COUNTED.test(t[i + 1] ?? "") && before !== name && !SHORT_NUMBER.test(before);
+      return (
+        COUNTED.test(t[i + 1] ?? "") &&
+        before !== name &&
+        !SHORT_NUMBER.test(before) &&
+        (another || names.every((j) => Math.abs(i - j) >= COUNT_APART))
+      );
     })
   );
 }
@@ -492,6 +527,8 @@ export function shortNameSearched(query: string, titles: Iterable<string>): Shor
     );
   const named = new Map<string, number>();
   const both = new Map<string, { n: number; name: ShortName }>();
+  /** How often each way of writing a name comes: "playstation", "play station". */
+  const written = new Map<string, number>();
   for (const title of titles) {
     const t = words(title);
     const longs = new Map<string, { number: string; words: string[] }>();
@@ -504,14 +541,19 @@ export function shortNameSearched(query: string, titles: Iterable<string>): Shor
     }
     for (const [key, l] of longs) {
       named.set(key, (named.get(key) ?? 0) + 1);
+      const as = l.words.join(" ");
+      written.set(as, (written.get(as) ?? 0) + 1);
       const long = l.words.join("");
       for (const s of shorts) {
         const [short, number] = s.split(" ") as [string, string];
         if (number !== l.number || !shortens(short, long)) continue;
         if (!isAsked(number, long, "long") && !isAsked(number, short, "short")) continue;
         const had = both.get(`${key} ${short}`);
-        if (had) had.n++;
-        else both.set(`${key} ${short}`, { n: 1, name: { long: l.words, short, number } });
+        if (had) {
+          had.n++;
+          const most = written.get(had.name.long.join(" ")) ?? 0;
+          if ((written.get(as) ?? 0) > most) had.name = { ...had.name, long: l.words };
+        } else both.set(`${key} ${short}`, { n: 1, name: { long: l.words, short, number } });
       }
     }
   }
@@ -563,6 +605,91 @@ export function withFullName(query: string, name: ShortName | null): string {
   if (!name) return query;
   const at = pattern(`(?:${spelled(name)}[\\s-]+)?${name.short}`, name.number);
   return query.replace(at, `${name.long.join(" ")} $1`);
+}
+
+/** Fewer titles with a number and its unit than this don't say it's a size. */
+const SIZE_MIN_TITLES = 5;
+/**
+ * How many times more titles must give the number with a unit than alone. In 65 live searches it's
+ * over 3 times for sizes ("macbook pro 14", "monitor 27"), and at most 1.3 for a model that a size
+ * happens to match (the 27MP of a "gopro hero 12" has a 12MP mode).
+ */
+const SIZE_SHARE = 2;
+
+/**
+ * A search with the unit its results give a size in it: "monitor 27" is "monitor 27in", since most
+ * titles say 27". Then a 32" one is another size, as it is in a search that says inches.
+ */
+export function withUnits(query: string, titles: Iterable<string>): string {
+  const q = titleTokens(query);
+  const sizes = new Set(
+    q.filter((w, i) => i > 0 && /^\d{2,3}$/.test(w) && !/\d/.test(q[i - 1] ?? "")),
+  );
+  if (sizes.size === 0) return query;
+  const alone = new Map<string, number>();
+  const inUnit = new Map<string, Map<string, number>>();
+  for (const title of titles) {
+    const t = new Set(titleTokens(title));
+    for (const n of sizes) {
+      if (t.has(n)) alone.set(n, (alone.get(n) ?? 0) + 1);
+      const units = inUnit.get(n) ?? new Map<string, number>();
+      for (const w of t) {
+        const u = unitOf(w);
+        if (u && u.number === Number(n)) units.set(u.unit, (units.get(u.unit) ?? 0) + 1);
+      }
+      inUnit.set(n, units);
+    }
+  }
+  // Not a piece of a part number or a decimal: "48-11-1850", "27.5".
+  return query.replace(/(?<![\w.-])\d{2,3}(?![\w.-])/g, (n) => {
+    const [best] = [...(inUnit.get(n) ?? [])].sort((a, b) => b[1] - a[1]);
+    if (!best || best[1] < SIZE_MIN_TITLES) return n;
+    return best[1] >= SIZE_SHARE * (alone.get(n) ?? 0) ? `${n}${best[0]}` : n;
+  });
+}
+
+/** What a search is for, as its own results' titles teach. */
+export interface SearchReading {
+  /** As typed. */
+  typed: string;
+  /** With a short name in it written out: "playstation 5" for "ps5". */
+  full: string;
+  /** And with the units of its sizes: "monitor 27in" for "monitor 27". */
+  sized: string;
+  short: ShortName | null;
+  makers: ReadonlySet<string>;
+}
+
+export function readSearch(query: string, titles: Iterable<string>): SearchReading {
+  const given = [...titles];
+  const short = shortNameSearched(query, given);
+  const full = withFullName(query, short);
+  const read = given.map((t) => withShortName(t, short));
+  return {
+    typed: query,
+    full,
+    sized: withUnits(full, read),
+    short,
+    makers: makersSearchedFor(full, read),
+  };
+}
+
+/** modelCheck for a title read with the search's short name (withShortName). */
+export function checkTitle(search: SearchReading, title: string): ModelCheck {
+  const { typed, full, sized, makers } = search;
+  const check = modelCheck(full, title, makers);
+  if (sized !== full) {
+    // A 16" with a "14-core" chip is a 16". "MacBook Pro 14 M3" says 14, though not that it's inches.
+    const bySize = modelCheck(sized, title, makers);
+    if (bySize.mismatch || !bySize.unstated.size) return bySize;
+    return !check.mismatch && check.unstated.model && !bySize.unstated.model ? bySize : check;
+  }
+  // "PS4" in a search for "ps5" is another number, which says more than that it lacks "playstation".
+  if (check.mismatch?.kind === "name" && typed !== full) {
+    const asTyped = modelCheck(typed, title, makers);
+    if (asTyped.mismatch?.kind === "number") return asTyped;
+  }
+  return check;
 }
 
 /** Fewer titles with a line's name in them than this say nothing about who makes it. */
@@ -910,7 +1037,7 @@ export function offersThing(title: string, things: ReadonlySet<string>, query = 
 
 /** Words before "box" that say it comes with the item, or how the item is: "in box", "+ box only". */
 const WITH_ITS_BOX =
-  /(?:\b(?:in|open|with|and|no|plus|includes)|\bw\/?|[&+,])\s*(?:the |its |original |orig )?$/i;
+  /(?:\b(?:in|open|with|and|no|includes)|\bw\/?|[&+,])\s*(?:the |its |original |orig )?$/i;
 
 /**
  * Whether a title is of an item's box and nothing else: "iPhone 15 BOX ONLY", "Empty box for …". Not
@@ -920,6 +1047,12 @@ export function isBoxOnly(title: string): boolean {
   const said =
     /(?<![a-z])(?:empty (?:[a-z]+ )?box(?:es)?(?![a-z])|box(?:es)? only(?=\s*(?:$|[^\w\s$]|(?:no|not|without)\b)))/gi;
   return [...title.matchAll(said)].some((m) => !WITH_ITS_BOX.test(title.slice(0, m.index)));
+}
+
+/** Whether a title offers a box in a search for one: the box alone, or a "Box for iPhone 15". */
+export function offersBox(title: string): boolean {
+  const t = forTokens(title);
+  return isBoxOnly(title) || itemBefore(t, forAfterStart(t)) === "box";
 }
 
 const NUMBER_WORDS: Record<string, number> = {
