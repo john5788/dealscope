@@ -198,6 +198,8 @@ describe("a search by a line's name and a code", () => {
       fenix(400, "PlayStation 5 Slim 1TB"),
       fenix(400, "PS4 Slim 1TB"),
       fenix(20, "Charging dock for PS5"),
+      fenix(60, "Starter Motor Power Select"),
+      fenix(300, "PlayStation 4 Slim 1TB"),
     ]);
     const why = (query: string, i: number) =>
       scoreListings(db, me, ids, { query, now: NOW })
@@ -213,7 +215,26 @@ describe("a search by a line's name and a code", () => {
       }
       expect([query, why(query, 7)]).toEqual([query, expect.stringContaining("a different")]);
       expect([query, why(query, 8)]).toEqual([query, expect.stringContaining("accessory")]);
+      expect([query, why(query, 9)]).toEqual([
+        query,
+        expect.stringContaining("a different product"),
+      ]);
+      expect([query, why(query, 10)]).toEqual([
+        query,
+        expect.stringContaining("a different model number"),
+      ]);
     }
+    expect(why("ps5", 7)).toContain("a different model number");
+  });
+
+  test("the box alone is an accessory, but not in a search for boxes", async () => {
+    const ids = await observe(me, [fenix(20, "Sneaker 350 Box Only"), fenix(200, "Sneaker 350")]);
+    const why = (query: string) =>
+      scoreListings(db, me, ids, { query, now: NOW })
+        .get(ids[0] as number)
+        ?.reasons.join("; ");
+    expect(why("sneaker 350")).toContain("an accessory");
+    expect(why("sneaker 350 box")).not.toContain("an accessory");
   });
 });
 

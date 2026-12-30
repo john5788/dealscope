@@ -193,11 +193,12 @@ const PREFIX = 3;
  * number ("WF-1000XM5") or another generation ("WH-1000XM6") is another model.
  */
 function codeInTitle(code: ModelCode, whole: string): "same" | "other" | null {
-  // A version written apart, when the one searched for has its own number: "WH-1000 XM5", "DCD771 C2".
+  // A version written apart, when the one searched for has its own number: "WH-1000 XM5", "DCD771
+  // C2", "(DCD771) C2".
   const title = /^[a-z]+\d/.test(code.version)
     ? plainCodes(whole).replace(
         new RegExp(
-          `(?<=(?<![a-z0-9])[a-z]+-?\\d{3,})[ -](?=${versionShape(code)}(?![a-z0-9]))`,
+          `(?<=(?<![a-z0-9])[a-z]+-?\\d{3,})[^a-z0-9]{1,3}(?=${versionShape(code)}(?![a-z0-9]))`,
           "g",
         ),
         "",
@@ -277,6 +278,8 @@ function decimalStates(title: readonly string[], n: number): boolean {
  *     for "a7 IV", "1000x 5" for "1000xm5"): the title conflicts when it gives that another number
  *     ("Fenix 5", "Fenix 7s", "a7 III", "1000XM4"), and leaves it unstated when it gives none
  *     ("Garmin Fenix", "Garmin Fenix E").
+ *   - A count isn't a model number when the name has its own: "PlayStation 4 + 5 Games" isn't a
+ *     "playstation 5" (see onlyCounts). Nor is a price: "$5".
  *   - A size ("51mm") isn't a model number: another size of its unit conflicts ("47mm"); none is
  *     unstated. Its number as a decimal states it ("6.0" or "xc6.0" for "6ah"). Nor is a bare
  *     decimal ("3.0"): the same number with a unit ("3.0Ah") or on a code ("CP3.0") states it,
@@ -284,9 +287,10 @@ function decimalStates(title: readonly string[], n: number): boolean {
  */
 export function modelCheck(
   query: string,
-  title: string,
+  given: string,
   makers: ReadonlySet<string> = makersSearchedFor(query, []),
 ): ModelCheck {
+  const title = given.replace(/\$\s*\d[\d,.]*/g, " ");
   if (otherPartNumber(query, title))
     return { mismatch: { kind: "number" }, unstated: { model: false, size: false } };
   const unstated: Unstated = { model: false, size: false };
@@ -302,9 +306,10 @@ export function modelCheck(
     rest = rest.replace(code.raw, " x ");
   }
   // Nor are the pieces of a part number the title gives, whatever letter it adds: "48-11-1850R".
-  const given = new Set(digitCodes(title));
+  const partNumbers = new Set(digitCodes(title));
   for (const raw of dashedCodes(rest))
-    if (/\d$/.test(raw) && given.has(raw.replaceAll("-", ""))) rest = rest.replace(raw, " x ");
+    if (/\d$/.test(raw) && partNumbers.has(raw.replaceAll("-", "")))
+      rest = rest.replace(raw, " x ");
   // The catalog's tokens: sizes written "51 mm", "51MM" or "solar51mm" all read as "51mm".
   const q = titleTokens(rest).flatMap(splitNumbered);
   const asked = new Set(q);
@@ -346,6 +351,7 @@ export function modelCheck(
       unstated.size = true;
       continue;
     }
+    if (named && /^\d{1,2}$/.test(tok) && onlyCounts(t, name, tok)) return done({ kind: "number" });
     // "4runner" is "4 Runner", "15pro" is "15 Pro".
     if (tSet.has(tok) || findPhrase(t, [tok])) continue;
     // A bare decimal ("3.0") is a capacity or a size without its unit, never a model number: the
@@ -391,6 +397,27 @@ export function modelCheck(
     unstated.model = true;
   }
   return done(null);
+}
+
+/** A plural after a number is what it counts: "5 Games", "3 Batteries"; not "15 Plus". */
+const COUNTED = /^(?!plus$)[a-z]{3,}[^s]s$/;
+
+/**
+ * Whether a title's own number for a name is another one, and `number` only counts something:
+ * "PlayStation 4 + 2 Controllers + 5 Games" for "playstation 5". Many models in a title are often a
+ * list ("iPhone 18 Pro Max 17 16 15 Case"), so any other `number` in it may be the model.
+ */
+function onlyCounts(t: readonly string[], name: string, number: string): boolean {
+  const own = t[t.indexOf(name) + 1] ?? "";
+  if (own === number || !SHORT_NUMBER.test(own) || unitOf(own)) return false;
+  const at = t.flatMap((w, i) => (w === number ? [i] : []));
+  return (
+    at.length > 0 &&
+    at.every((i) => {
+      const before = t[i - 1] ?? "";
+      return COUNTED.test(t[i + 1] ?? "") && before !== name && !SHORT_NUMBER.test(before);
+    })
+  );
 }
 
 /** A title's words with the names before the query's numbers in its spelling: "Quiet Comfort 35" for "quietcomfort 35", "PlayStation 5" for "play station 5". */
@@ -501,19 +528,41 @@ export function shortNameSearched(query: string, titles: Iterable<string>): Shor
   return own ? { ...best.name, long: own } : best.name;
 }
 
+const pattern = (words: string, digits: string) =>
+  new RegExp(`(?<![a-z0-9])${words}[\\s-]*(${digits})(?![0-9])`, "gi");
+/** A name's words, together or apart: "playstation" and "play station". */
+const spelled = (name: ShortName) => [...name.long.join("")].join("[\\s-]?");
+
 /**
  * A title with a name it gives in one form in both: "PS5 Slim" reads "PS5 playstation 5 Slim". What
- * follows stays after the number: "QC35 II" is still the second version.
+ * follows stays after the full name's number: "QC35 II" is still the second version, and
+ * "PlayStation 4 or 5" both. With another number than the one searched for, the full name gets the
+ * number of the short one beside it: "Sony PlayStation PS4" is a "playstation 4".
  */
 export function withShortName(title: string, name: ShortName | null): string {
   if (!name) return title;
   const { long, short, number } = name;
-  const find = (words: string) => new RegExp(`(?<![a-z0-9])${words}[\\s-]*${number}(?![0-9])`, "i");
-  const longAt = find([...long.join("")].join("[\\s-]?"));
-  const shortAt = find(short);
-  if (longAt.test(title))
-    return shortAt.test(title) ? title : title.replace(longAt, `$& ${short}${number}`);
-  return title.replace(shortAt, `$& ${long.join(" ")} ${number}`);
+  const full = `${long.join(" ")} `;
+  const longAt = pattern(spelled(name), number);
+  const shortAt = pattern(short, number);
+  const inShort = title.search(shortAt) >= 0;
+  if (title.search(longAt) >= 0) return inShort ? title : title.replace(longAt, `${short}$1 $&`);
+  if (inShort) return title.replace(shortAt, `$& ${full}$1`);
+  const digits = `\\d{1,${Math.max(2, number.length)}}`;
+  const named = title.search(new RegExp(`(?<![a-z0-9])${spelled(name)}(?![a-z0-9])`, "i")) >= 0;
+  return named && title.search(pattern(spelled(name), digits)) < 0
+    ? title.replace(pattern(short, digits), `$& ${full}$1`)
+    : title;
+}
+
+/**
+ * A search by a name's short form with the full name instead, as the titles are read: in "ps5", a
+ * title with neither is a different product, as it is in "playstation 5". So is "playstation ps5".
+ */
+export function withFullName(query: string, name: ShortName | null): string {
+  if (!name) return query;
+  const at = pattern(`(?:${spelled(name)}[\\s-]+)?${name.short}`, name.number);
+  return query.replace(at, `${name.long.join(" ")} $1`);
 }
 
 /** Fewer titles with a line's name in them than this say nothing about who makes it. */
@@ -857,6 +906,20 @@ export function offersThing(title: string, things: ReadonlySet<string>, query = 
   const before = t.slice(0, Math.max(0, at));
   const named = before.every((w) => OPENING.test(w)) ? t : before;
   return named.some((w) => things.has(singular(w)));
+}
+
+/** Words before "box" that say it comes with the item, or how the item is: "in box", "+ box only". */
+const WITH_ITS_BOX =
+  /(?:\b(?:in|open|with|and|no|plus|includes)|\bw\/?|[&+,])\s*(?:the |its |original |orig )?$/i;
+
+/**
+ * Whether a title is of an item's box and nothing else: "iPhone 15 BOX ONLY", "Empty box for …". Not
+ * one that has it too: "New in box only used once", "Console with box only, no manual".
+ */
+export function isBoxOnly(title: string): boolean {
+  const said =
+    /(?<![a-z])(?:empty (?:[a-z]+ )?box(?:es)?(?![a-z])|box(?:es)? only(?=\s*(?:$|[^\w\s$]|(?:no|not|without)\b)))/gi;
+  return [...title.matchAll(said)].some((m) => !WITH_ITS_BOX.test(title.slice(0, m.index)));
 }
 
 const NUMBER_WORDS: Record<string, number> = {

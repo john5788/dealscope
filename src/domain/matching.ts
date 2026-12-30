@@ -280,8 +280,8 @@ function wholeLineQuery(name: string, brand: string): string {
 /**
  * The queries a want runs (design §7.3): each wanted product's search, or the line's name, then
  * each product's part number as sellers write it ("48-11-2430": many titles give it and not the
- * name), plus the first search with its line written without spaces ("fenix8 47mm amoled"), as
- * many sellers do. At most five, to stay polite.
+ * name), plus the first search with a line that ends in a number written without spaces ("fenix8
+ * 47mm amoled"), as many sellers do. At most five, to stay polite.
  */
 export function generateQueries(
   want: WantSpec,
@@ -308,9 +308,11 @@ export function generateQueries(
   }
   const first = out[0];
   let compact: string | null = null;
-  if (first?.line?.includes(" ") && first.q.startsWith(first.line))
+  // Sellers run a name into its number ("fenix8"), never into a code ("eosr6").
+  if (first?.line && /^[a-z ]+ \d+[a-z]?$/.test(first.line) && first.q.startsWith(first.line))
     compact = first.line.replaceAll(" ", "") + first.q.slice(first.line.length);
-  else if (first && !first.line && first.q.includes(" ")) compact = first.q.replaceAll(" ", "");
+  else if (first && !first.line)
+    compact = first.q.replace(/(?<![a-z0-9])([a-z]{3,}) (\d+[a-z]?)(?![^ ])/, "$1$2");
   const unique = [...new Set(out.map((x) => x.q).filter(Boolean))].slice(
     0,
     compact ? MAX_QUERIES - 1 : MAX_QUERIES,

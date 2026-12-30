@@ -28,6 +28,7 @@ import {
 import {
   FOR_REACH,
   forWordAt,
+  isBoxOnly,
   isWantedAd,
   namedAfterFor,
   unitCount,
@@ -40,7 +41,7 @@ import {
  * differently or read its condition differently: at startup, listings classified under older rules
  * are classified again, so an upgrade applies new rules without a manual re-check.
  */
-export const CLASSIFY_RULES = 27;
+export const CLASSIFY_RULES = 28;
 
 /** A product's line: "Milwaukee M18", "Garmin Fenix 8". Key: normalized brand and line words. */
 export interface ProductLine {
@@ -172,16 +173,26 @@ const GENERATION = /^\d{1,2}$/;
 /**
  * Where a line's name is in a title. Sellers often drop a line's leading words ("Alpha" in "Sony
  * Alpha a7"), so when its model number has letters ("a7", "m18") the title only needs it from
- * there; "fenix 8" needs both words, since a bare "8" says nothing.
+ * there; "fenix 8" needs both words, since a bare "8" says nothing. Other makers use the same
+ * codes ("Yamaha R6"), so a title that leaves words out must have the `brand` or one of the words:
+ * "Canon R6", "EOS mirrorless R6". A product's own name needs neither.
  */
 function findLine(
   tokens: readonly string[],
   line: readonly string[],
+  brand: string | null = null,
 ): { start: number; end: number } | null {
   const full = findPhrase(tokens, line);
   if (full) return full;
   const core = line.findIndex((t) => /[a-z]/.test(t) && /\d/.test(t));
-  return core > 0 ? findPhrase(tokens, line.slice(core)) : null;
+  if (core <= 0) return null;
+  if (
+    brand !== null &&
+    !line.slice(0, core).some((w) => tokens.includes(w)) &&
+    !findPhrase(tokens, brand.split(" ").filter(Boolean))
+  )
+    return null;
+  return findPhrase(tokens, line.slice(core));
 }
 
 /** The generation right after a line in a title, if any. */
@@ -1192,7 +1203,7 @@ export function classify(
       let unsaid = false;
       let next: string | null = null;
       if (p.lineTokens.length) {
-        const span = findLine(tokens, p.lineTokens);
+        const span = findLine(tokens, p.lineTokens, p.model.brand);
         if (!span) continue;
         // "a7 III" isn't the a7 IV.
         const gen = generationAfter(tokens, span);
@@ -1260,7 +1271,7 @@ export function classify(
     if (scored.length === 0 && numbers.all.size) {
       for (const p of index.products) {
         if (!p.lineTokens.length || laterVersion(tokens, versions, p)) continue;
-        const span = findLine(tokens, p.lineTokens);
+        const span = findLine(tokens, p.lineTokens, p.model.brand);
         if (!span) continue;
         const gen = generationAfter(tokens, span);
         if (p.generation && gen && gen !== p.generation) continue;
@@ -1324,7 +1335,7 @@ export function classify(
   }
   if (!line) {
     for (const l of index.lines) {
-      const span = findLine(tokens, l.tokens);
+      const span = findLine(tokens, l.tokens, l.key.split("|")[0]);
       if (span) {
         line = l.key;
         product ??= { start: span.start };
@@ -1335,6 +1346,7 @@ export function classify(
   if (model && !product) product = productStart(tokens, model);
 
   if (isAccessory(tokens, product ?? forProduct(tokens, index))) flags.add("accessory");
+  if (isBoxOnly(listing.title)) flags.add("accessory");
   // Its brand is named only as what it's for: "M12 3.0Ah Battery for Milwaukee 48-11-2411" is
   // another maker's, whatever part numbers it stands in for.
   if (line && forTheBrand(tokens, line.split("|")[0] ?? "")) flags.add("accessory");
@@ -1371,7 +1383,7 @@ export function titleRulesOut(
   const tokens = wordsOfTitle(listing.title, index);
   const numbers = titleNumbers(listing.title, tokens);
   if (p.lineTokens.length) {
-    const span = findLine(tokens, p.lineTokens);
+    const span = findLine(tokens, p.lineTokens, p.model.brand);
     if (span) {
       const gen = generationAfter(tokens, span);
       if (p.generation && gen && gen !== p.generation) return true;

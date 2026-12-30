@@ -56,6 +56,11 @@ describe("titles", () => {
       expect([t, of(t)]).toEqual([t, ["2"]]);
     expect(of("RX100 VII")).toEqual(["7"]);
     expect(of("Quiet Comfort 35ii")).toEqual(["2"]);
+    for (const t of ["Canon R6 MII", "Canon R6MII", "Sony a7R mii"])
+      expect([t, of(t), titleTokens(t).at(-1)]).toEqual([t, ["2"], "2"]);
+    for (const t of ["Nintendo Switch 2 Mii", "Mario Kart 8 Mii", "MIII"])
+      expect([t, of(t)]).toEqual([t, []]);
+    expect(titleTokens("Switch 2 Mii")).toEqual(["switch", "2", "mii"]);
     expect(titleTokens("Quiet Comfort 35ii")).toEqual(["quiet", "comfort", "35", "2"]);
     expect(titleTokens("5v adapter")).toEqual(["5v", "adapter"]);
     for (const t of [

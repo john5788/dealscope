@@ -138,7 +138,7 @@ It's a new database layout, so it's a fresh install, as the owner's standing rul
 ## 6. As built
 
 - **Open questions:** every default in §4 was taken.
-- **Want queries** are each product's line and seller names ("fenix 8 51mm amoled"), plus the line written without spaces. Part numbers aren't queries: they're stored normalized (`48111865`), without the hyphens sellers type, and marketplaces search on words.
+- **Want queries** are each product's line and seller names ("fenix 8 51mm amoled"), plus the line written without spaces when it ends in a number. Part numbers aren't queries: they're stored normalized (`48111865`), without the hyphens sellers type, and marketplaces search on words.
 - **"Likely: only its line is known"** applies to line wants, and to listings a want's own searches found. A product want doesn't take every listing in its line whose product is unknown: classification already decided none fits ("Milwaukee M18 5.0 battery" for a 6.0 want).
 - **Name scoring** came out of the live checks: words every product in a line shares don't count, words only a sibling has count against a product ("2 pack" against the single), and a contradicted capacity ("5.0" for 6.0) rules a product out, as a contradicted size already did.
 - **Market observations and notes** take a scope of `product` or `line`; the `valid_combo` note kind went with variants.

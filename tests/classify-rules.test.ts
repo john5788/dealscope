@@ -79,6 +79,7 @@ const titles = [
     "Garmin Fenix 8 Mark II 47mm AMOLED",
     "Garmin Fenix 8pro 51mm",
     "Garmin Fenix 8ii 47mm AMOLED",
+    "Garmin Fenix 8 47mm AMOLED BOX ONLY",
     "Milwaukee M18 Charger + XC6.0 Battery Kit 48-11-1865",
   ]),
 ].sort();
@@ -95,8 +96,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 27,
-      answers: "ff7a3968e2a58fad",
+      rules: 28,
+      answers: "7139808ced138d66",
     });
   });
 });

@@ -47,20 +47,20 @@ const ROMAN_BY_LENGTH = Object.keys(ROMAN).sort((a, b) => b.length - a.length);
 const hasDigit = (t: string) => /\d/.test(t);
 
 const VERSION =
-  /(?:\b(?:mark|mk)[\s.-]*([2-9]|[ivx]+)|(?:\b(?!v\b)|(?<=[a-z]\d+\s*)|(?<=\d)(?=[ivx]{2}))([ivx]{1,4})|(?<=[a-z]\d+)m([2-9]))(?![a-z0-9])/g;
+  /(?:\b(?:mark|mk)[\s.-]*([2-9]|[ivx]+)|(?:\b(?!v\b)|(?<=[a-z]\d+\s*)|(?<=\d)(?=[ivx]{2}))([ivx]{1,4})|(?<=[a-z]\d+)m([2-9])|(?<=[a-z]\d+[a-z]?\s*)m(i{2,3}|iv|vi{1,3}))(?![a-z0-9])/g;
 
 /** A numeral as its digit, where a word before it kept it from being read as one: "Series II". */
 export const versionOf = (token: string): string => ROMAN[token] ?? token;
 
 /**
- * The later versions a text writes as versions: "2" in "Mark II", "mk 2", "a7 II" and "A7M2". Titles'
+ * The later versions a text writes as versions: "2" in "Mark II", "mk 2", "a7 II", "A7M2" and "R6 MII". Titles'
  * words have only the number, which may be a count: "R6 2 batteries". The "V" of "18V" is volts.
  */
 export function versionsIn(text: string): Set<string> {
   const said = [...text.normalize("NFKD").toLowerCase().matchAll(VERSION)];
   return new Set(
     said.flatMap((m) => {
-      const v = m[1] ?? m[2] ?? m[3] ?? "";
+      const v = m[1] ?? m[2] ?? m[3] ?? m[4] ?? "";
       return ROMAN[v] ?? (/^\d$/.test(v) ? v : []);
     }),
   );
@@ -121,8 +121,8 @@ function baseTokens(text: string): string[] {
  * alone needs two letters of numeral: "35ii" → ["35", "2"], while "5v" is volts.
  */
 function splitGlued(t: string): [string, string] | null {
-  const m = /^([a-z]*\d+[a-z]?)m(\d)$/.exec(t);
-  if (m && !UNIT_TOKEN.test(t)) return [m[1] as string, m[2] as string];
+  const m = /^([a-z]*\d+[a-z]?)m(\d)$/.exec(t) ?? /^([a-z]+\d+[a-z]?)m(i{2,3}|iv|vi{1,3})$/.exec(t);
+  if (m && !UNIT_TOKEN.test(t)) return [m[1] as string, versionOf(m[2] as string)];
   for (const r of ROMAN_BY_LENGTH) {
     if (t.length > r.length && t.endsWith(r)) {
       const prefix = t.slice(0, -r.length);
@@ -154,6 +154,16 @@ export function titleTokens(text: string): string[] {
     // A standalone numeral right after a model token: "a7 II".
     if (ROMAN[t] && prev !== undefined && hasDigit(prev) && !UNIT_TOKEN.test(prev)) {
       out.push(ROMAN[t] as string);
+      continue;
+    }
+    // "R6 MII": the numeral on its marker's first letter. After a model number with letters only:
+    // a "Switch 2 Mii" is a figure.
+    if (
+      /^m(?:i{2,3}|iv|vi{1,3})$/.test(t) &&
+      prev !== undefined &&
+      /^[a-z]+\d+[a-z]?$/.test(prev)
+    ) {
+      out.push(versionOf(t.slice(1)));
       continue;
     }
     const glued = splitGlued(t);

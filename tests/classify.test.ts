@@ -733,6 +733,39 @@ describe("learning more of a line doesn't loosen what's known", () => {
     expect(alone("Milwaukee M12 High Output XC5.0 Charger Kit 2 Batteries").modelId).toBe(9);
   });
 
+  test("a line's name without its first words needs the brand or one of them", () => {
+    const camera = sorter([
+      inLine("canon", "Canon EOS R6")(1, "Canon EOS R6 Mirrorless Camera Body"),
+      inLine("sony", "Sony Alpha a7")(2, "Sony Alpha a7 Mirrorless Camera"),
+      inLine("milwaukee", "Milwaukee M12")(3, "Milwaukee M12 Battery"),
+    ]);
+    // Another maker's, whatever words of the product's it has.
+    for (const title of [
+      "2007 Yamaha R6",
+      "2017-2023 YAMAHA R6 FAIRINGS BRAND NEW SET",
+      "Yamaha YZF R6 body kit",
+      "R6 2009",
+      "Audi A7 body kit",
+    ])
+      expect([title, camera(title)]).toEqual([
+        title,
+        expect.objectContaining({ modelId: null, candidates: [], line: null }),
+      ]);
+    for (const title of ["Canon R6 body", "Canon mirrorless camera R6 body", "EOS camera R6 body"])
+      expect([title, camera(title).modelId]).toEqual([title, 1]);
+    expect(camera("Sony a7 camera").modelId).toBe(2);
+    expect(camera("Alpha mirrorless a7 camera").modelId).toBe(2);
+    // One word long, it leaves nothing out.
+    expect(camera("M12 battery").line).toBe("milwaukee|milwaukee m12");
+  });
+
+  test("the box alone isn't what came in it", () => {
+    const camera = sorter([inLine("canon", "Canon EOS R6")(1, "Canon EOS R6 Camera Body")]);
+    for (const title of ["USED Canon EOS R6 Body BOX ONLY", "Canon EOS R6 Body - Empty Box"])
+      expect([title, camera(title).flags.includes("accessory")]).toEqual([title, true]);
+    expect(camera("Canon EOS R6 Body in box only used once").flags).not.toContain("accessory");
+  });
+
   test("a later version isn't the model without one, known or not", () => {
     const R6 = 1;
     const R6II = 2;
@@ -745,6 +778,7 @@ describe("learning more of a line doesn't loosen what's known", () => {
       "Canon EOS R6 Mark II Mirrorless Camera Body",
       "Canon EOS R6 II Mirrorless Camera Body",
       "Canon EOS R6 mk3 Mirrorless Camera Body",
+      "Canon R6 MII Mirrorless Camera Body",
       "Bose QuietComfort 35 II Wireless Headphones",
       "Bose QuietComfort 35 Series II Wireless Headphones",
       "Sony A7M2 Mirrorless Camera",

@@ -5,6 +5,7 @@ import { isUsableAlias, trimFiller } from "../src/domain/normalize.ts";
 import {
   conditionFromTitle,
   forTheSearched,
+  isBoxOnly,
   isModelTokenMismatch,
   isWantedAd,
   makersSearchedFor,
@@ -19,6 +20,7 @@ import {
   thingsSearchedFor,
   titleSimilarity,
   unitCount,
+  withFullName,
   withShortName,
 } from "../src/domain/text.ts";
 
@@ -379,6 +381,72 @@ describe("a name's short form, as the results write it", () => {
     // Its version stays after the number.
     const qc = { long: ["quietcomfort"], short: "qc", number: "35" };
     expect(modelMismatch("quietcomfort 35 ii", withShortName("Bose QC35 II", qc))).toBeNull();
+    // Another number the short form gives beside the full name is the name's.
+    expect(modelMismatch("quietcomfort 35", withShortName("Bose QuietComfort QC 45", qc))).toEqual({
+      kind: "number",
+    });
+    expect(modelMismatch("playstation 5", read("Sony PlayStation PS4 Slim"))).toEqual({
+      kind: "number",
+    });
+    for (const title of ["PlayStation 4 or 5 controller", "PlayStation 3, 4, 5 headset"])
+      expect([title, modelMismatch("playstation 5", read(title))]).toEqual([title, null]);
+  });
+  test("a search by the short form is read with the full name", () => {
+    const name = shortNameSearched("ps5", consoles);
+    expect(withFullName("ps5", name)).toBe("playstation 5");
+    expect(withFullName("sony playstation ps5 slim", name)).toBe("sony playstation 5 slim");
+    expect(withFullName("playstation 5", name)).toBe("playstation 5");
+    expect(withFullName("ps5", null)).toBe("ps5");
+  });
+});
+
+describe("a number that only counts something", () => {
+  test("isn't the model when the name has its own", () => {
+    for (const title of [
+      "PlayStation 4 + 2 Controllers + 5 Games",
+      "Sony PlayStation 4 Slim Console Bundle w/ Controller & 5 Games",
+    ])
+      expect([title, modelMismatch("playstation 5", title)]).toEqual([title, { kind: "number" }]);
+    expect(modelMismatch("dji mavic 3", "DJI Mavic 2 Drone w/ Remote, 3 Batteries")).toEqual({
+      kind: "number",
+    });
+    // A list of models, or one named again.
+    for (const [query, title] of [
+      ["iphone 15", "Case for iPhone 18 Pro Max 17 16 15 14 13 Plus"],
+      ["iphone 15", "Magnetic Case For iPhone 14 15 Cases"],
+      ["fitbit charge 5", "Bands for Fitbit Charge 6/ Charge 5 Bands"],
+      ["playstation 5", "Sony PlayStation  5 Digital, 2 Controllers"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, null]);
+  });
+  test("nor is a price", () => {
+    expect(modelCheck("playstation 5", "Klonoa sonic game playstation $5 each")).toEqual({
+      mismatch: null,
+      unstated: { model: true, size: false },
+    });
+  });
+});
+
+describe("isBoxOnly", () => {
+  test("a title of the box and nothing else", () => {
+    for (const title of [
+      "iPhone 15 Pro BOX ONLY",
+      "Console Bundle BOX ONLY NO CONSOLE",
+      "*Lot of 5* Phone *Empty Boxes*",
+      "Sneaker 350 V2 Empty Shoe Box Only Plain",
+      "EMPTY BOX tablet pro",
+    ])
+      expect([title, isBoxOnly(title)]).toEqual([title, true]);
+    for (const title of [
+      "New in box only used once",
+      "Console with box only, no manual",
+      "Game + box only",
+      "Xbox only",
+      "Tool box only $50",
+      "Phone in original box",
+      "Phone and empty box",
+    ])
+      expect([title, isBoxOnly(title)]).toEqual([title, false]);
   });
 });
 
@@ -439,7 +507,7 @@ describe("a model code of letters and several digits, compared whole", () => {
     all("sony wh1000xm5", ["Sony WH-1000XM5"], "same");
     all("sony wh 1000xm5", ["SONY WH1000XM5"], "same");
     all("dewalt dcd771", ["DEWALT DCD771C2 Drill Kit", "DeWalt DCD771B (Bare)", "DCD 771"], "same");
-    all("dewalt dcd771c2", ["DeWalt DCD771 C2 Drill Kit"], "same");
+    all("dewalt dcd771c2", ["DeWalt DCD771 C2 Drill Kit", "20V Drill ONLY (DCD771) C2"], "same");
     all("kitchenaid ksm150", ["KitchenAid Artisan KSM150PSER Mixer"], "same");
     all("samsung un55tu7000", ["Samsung UN55TU7000FXZA 55 inch TV"], "same");
     // A digit in front of a maker's prefix is its region.

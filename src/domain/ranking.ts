@@ -94,6 +94,8 @@ export interface FeedbackView {
 export interface RankInput {
   /** The search's words; null in a want's view. */
   query: string | null;
+  /** The search as typed, when `query` has a short name in it written out: "ps5" for "playstation 5". */
+  typed?: string | null;
   title: string;
   price: number | null;
   shipping: number | null;
@@ -424,7 +426,12 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     capBy(w.accessoryPenalty, w.accessoryCap, why);
     reasons.push(why);
   }
-  const check = input.query ? modelCheck(input.query, input.title, input.makers) : null;
+  let check = input.query ? modelCheck(input.query, input.title, input.makers) : null;
+  // "PS4" in a search for "ps5" is another number, which says more than that it lacks "playstation".
+  if (check?.mismatch?.kind === "name" && input.typed) {
+    const typed = modelCheck(input.typed, input.title, input.makers);
+    if (typed.mismatch?.kind === "number") check = typed;
+  }
   const mismatch = check?.mismatch ?? null;
   if (check && !mismatch) {
     // It may be the right one, but a title that says so ranks above one that doesn't.

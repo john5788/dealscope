@@ -257,8 +257,18 @@ describe("query generation", () => {
     expect(sellerName(ZAP)).toBe("zap 4 drill");
     expect(generateQueries(want({ productIds: [6] }), MODELS)).toEqual([
       "zap 4 drill",
-      "zap4drill",
+      "zap4 drill",
     ]);
+  });
+  test("a line that ends in a code isn't run together: nobody writes eosr6", () => {
+    const r6: CatalogModel = {
+      ...ZAP,
+      brand: "canon",
+      line: { key: "canon|eos r6", name: "Canon EOS R6" },
+      displayName: "Canon EOS R6 Body",
+      aliases: ["eos r6 body"],
+    };
+    expect(generateQueries(want({ productIds: [r6.id] }), [r6])).toEqual(["eos r6 body"]);
   });
   test("a temporary want searches its text", () => {
     expect(
