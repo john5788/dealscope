@@ -247,6 +247,18 @@ describe("a search by a line's name and a code", () => {
     expect(why("garmin fenix 8 box")).not.toContain("an accessory");
   });
 
+  test("another product's edition isn't the name's second word", async () => {
+    const ids = await observe(me, [
+      ...["M1", "M2", "M3", "M4", "2021"].map((x) => fenix(900, `Apple MacBook Pro 14" ${x}`)),
+      fenix(300, "iPhone 13 14 15 pro max"),
+      fenix(900, 'Apple Pro 14" laptop'),
+    ]);
+    const scores = scoreListings(db, me, ids, { query: "macbook pro 14", now: NOW });
+    const why = (i: number) => scores.get(ids[i] as number)?.reasons.join("; ");
+    expect(why(5)).toContain("a different product: the title doesn't say “macbook”");
+    for (const i of [0, 6]) expect(why(i)).not.toMatch(/a different|not stated/);
+  });
+
   test("a size without its unit is read as the results give it", async () => {
     const ids = await observe(me, [
       ...["LG", "Dell", "Acer", "Asus", "HP"].map((x) => fenix(100, `${x} 27" Monitor`)),

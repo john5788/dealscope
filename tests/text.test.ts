@@ -488,6 +488,111 @@ describe("a size in a search without its unit", () => {
   });
 });
 
+describe("a name of two words", () => {
+  const apple = ["M1", "M2", "M3", "M4", "2021"].map((x) => `Apple MacBook Pro 14" ${x}`);
+  const pro = readSearch("macbook pro 14", apple);
+  test("isn't another model's edition with the second word", () => {
+    for (const title of [
+      "iPhone 12 13 14 15 16 17 18 pro max",
+      "Apple iPhone 14 Pro 256GB",
+      "iPhone 15pro max 14",
+    ])
+      expect([title, checkTitle(pro, title).mismatch]).toEqual([
+        title,
+        { kind: "name", name: "macbook" },
+      ]);
+    for (const title of ['Apple Pro 14" laptop M1', "MacBook 14 Pro", 'Mac Book Pro 14"'])
+      expect([title, checkTitle(pro, title).mismatch]).toEqual([title, null]);
+  });
+  test("but a maker may be left out", () => {
+    const drones = ["Pro", "Classic", "Cine", "Combo", "New"].map((x) => `DJI Mavic 3 ${x}`);
+    const mavic = readSearch("dji mavic 3", drones);
+    expect(checkTitle(mavic, "2 Mavic batteries").mismatch).toBeNull();
+    expect(checkTitle(readSearch("macbook pro 14", []), "iPhone 14 Pro").mismatch).toBeNull();
+  });
+});
+
+describe("a name in the plural", () => {
+  test("is the name", () => {
+    for (const [query, title] of [
+      ["monitor 27in", '2 Acer 27" LED Monitors'],
+      ["monitors 27in", 'Acer 27" LED Monitor'],
+      ["airpods 4", "Apple AirPod 4 left"],
+    ] as const) {
+      expect([title, modelCheck(query, title)]).toEqual([
+        title,
+        { mismatch: null, unstated: { model: false, size: false } },
+      ]);
+      expect([title, titleSimilarity(query.replace("in", ""), title)]).toEqual([title, 1]);
+    }
+    expect(forTheSearched("camera", "Strap for cameras")).toBe("cameras");
+  });
+  test("and a number right before it is how many, or whose size", () => {
+    const notStated = { mismatch: null, unstated: { model: true, size: false } };
+    expect(modelCheck("jordan 4", "Kids size 4 Jordans")).toEqual(notStated);
+    expect(modelCheck("jordan 4", "Air Jordans 4 retro").unstated.model).toBe(false);
+  });
+});
+
+describe("a generation", () => {
+  test("right after the name is its number", () => {
+    for (const [query, title] of [
+      ["airpods 4", "Apple AirPods 4th Generation"],
+      ["airpods 4", "Apple AirPods (4th Gen)"],
+      ["airpods pro 2", "AirPods Pro Gen 2 USB-C"],
+      ["kindle paperwhite 11", "Kindle Paperwhite 11th Gen 8GB"],
+      ["ipad 9th gen", "Apple iPad 9 64GB"],
+      ["ipad 9th generation", "Apple iPad 9th gen"],
+    ] as const) {
+      expect([title, modelCheck(query, title)]).toEqual([
+        title,
+        { mismatch: null, unstated: { model: false, size: false } },
+      ]);
+      expect([title, titleSimilarity(query, title)]).toEqual([title, 1]);
+    }
+    for (const [query, title] of [
+      ["airpods 4", "Apple AirPods 3rd Generation"],
+      ["kindle paperwhite 11", "Kindle Paperwhite 10th Gen"],
+      ["surface pro 11", "Surface Pro 7 i7 11th Gen"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, { kind: "number" }]);
+  });
+  test("elsewhere it may be another part's, and beside a size it's no model", () => {
+    const notStated = { mismatch: null, unstated: { model: true, size: false } };
+    expect(modelCheck("surface pro 11", "Surface Pro i7 11th Gen")).toEqual(notStated);
+    const sizes = ["1st", "2nd", "4th", "M4", "M2"].map((x) => `iPad Pro 11" ${x}`);
+    expect(checkTitle(readSearch("ipad pro 11", sizes), "iPad Pro 3rd Gen 256GB")).toEqual({
+      mismatch: null,
+      unstated: { model: false, size: true },
+    });
+  });
+});
+
+describe("a range with the number searched for in it", () => {
+  test("has that model or size", () => {
+    for (const [query, title] of [
+      ["iphone 15", "Rugged iPhone 13-16 Pro Max Case"],
+      ["iphone 15", "Case for iPhone 13 to iPhone 16"],
+      ["galaxy s24", "Galaxy S21-S25 case"],
+      ["tv 65in", '32" to 75" Inch TV frame'],
+      ["tv 65in", "TV mount 32-75 inch"],
+      ["monitor 27in", 'Monitor arm 27-32"'],
+    ] as const)
+      expect([title, modelCheck(query, title)]).toEqual([
+        title,
+        { mismatch: null, unstated: { model: false, size: false } },
+      ]);
+    for (const [query, title, kind] of [
+      ["iphone 15", "iPhone 12-14 case", "number"],
+      ["playstation 5", "PlayStation 4 - 10 Games", "number"],
+      ["iphone 5", "iPhone 4 - 16GB", "number"],
+      ["tv 65in", 'TV mount 32-55"', "size"],
+      ["canon 50mm lens", "Canon 24-70mm lens", "size"],
+    ] as const)
+      expect([title, modelMismatch(query, title)?.kind]).toEqual([title, kind]);
+  });
+});
+
 describe("a short model number with a letter after it", () => {
   test("is another model, unless it's the letter of a word", () => {
     expect(modelMismatch("canon eos r6", "Canon EOS R5C body")).toEqual({ kind: "number" });
@@ -522,7 +627,11 @@ describe("isBoxOnly", () => {
       expect([title, isBoxOnly(title)]).toEqual([title, false]);
   });
   test("a search for a box is offered one for the item too", () => {
-    for (const title of ["Original Box for Apple iPhone 15 Pro", "iPhone 15 Box Only"])
+    for (const title of [
+      "Original Box for Apple iPhone 15 Pro",
+      "iPhone 15 Box Only",
+      "Original BOX ONLY for a Apple iPhone 15 w/ Manual",
+    ])
       expect([title, offersBox(title)]).toEqual([title, true]);
     for (const title of ["Case for iPhone 15 in box", "iPhone 15 in box"])
       expect([title, offersBox(title)]).toEqual([title, false]);

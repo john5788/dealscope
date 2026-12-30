@@ -72,15 +72,49 @@ function sequenceRatio(a: string, b: string): number {
 
 /** The larger of token overlap (shared ÷ query tokens) and 0.8 × sequence similarity. */
 export function titleSimilarity(query: string, title: string): number {
-  const q = normalizeText(query);
-  const t = normalizeText(title);
+  const q = normalizeText(query).replace(GENERATION, "$1$2");
+  const t = normalizeText(title).replace(GENERATION, "$1$2");
   if (!q || !t) return 0;
   const qTokens = new Set(q.split(" "));
   const tTokens = new Set(t.split(" ").flatMap((w) => [w, ...unglued(w, qTokens)]));
   let shared = 0;
-  for (const tok of qTokens) if (tTokens.has(tok)) shared++;
+  const things = new Set([...tTokens].filter((w) => A_WORD.test(w)).map(singular));
+  for (const tok of qTokens)
+    if (tTokens.has(tok) || (A_WORD.test(tok) && things.has(singular(tok)))) shared++;
   return Math.max(shared / qTokens.size, sequenceRatio(q, t) * 0.8);
 }
+
+const A_WORD = /^[a-z]{3,}$/;
+
+/** A generation, as a number: "4th Generation", "2nd Gen", "Gen 2". */
+const GENERATION =
+  /\b(\d{1,2})(?:st|nd|rd|th) gen(?:eration)?\b|\bgen(?:eration)? (\d{1,2})(?![\w.])/g;
+
+/**
+ * Words with a generation right after a name as its number: "AirPods 4th Generation" is the AirPods
+ * 4. Only after one of `names`, when given: in "Surface Pro 7 i7 11th Gen" it's the processor's.
+ */
+function byGeneration(words: readonly string[], names?: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const before = out.at(-1) ?? "";
+    const said = `${words[i]} ${words[i + 1] ?? ""}`;
+    if (names ? names.has(before) : A_WORD.test(before)) {
+      const number = said.replace(GENERATION, "$1$2");
+      if (/^\d+$/.test(number) && number !== said) {
+        out.push(number);
+        i++;
+        continue;
+      }
+    }
+    out.push(words[i] as string);
+  }
+  return out;
+}
+
+/** "Cases" and "case", "batteries" and "battery" are the same thing. */
+const singular = (word: string) =>
+  word.replace(/(?<=..(?:ch|sh|x))es$|(?<=..)s$/, "").replace(/(?<=..)(?:ie|y)$/, "i");
 
 /** Model tokens: query tokens of two or more characters that contain a digit ("4p", "1000xm5"). */
 export function modelTokens(query: string): string[] {
@@ -263,6 +297,35 @@ function isSize(word: string, n: number): boolean {
   return whole && (Math.floor(u.number) === n || Math.round(u.number) === n);
 }
 
+/** "13-16", "32 to 75". A dash with spaces around it separates: "iPhone 4 - 16GB". */
+const TO = "(?:-|\\s+(?:to|thru|through)\\s+)";
+/**
+ * Whether a title gives a range with this number in it: "iPhone 13-16 Case" for "iphone 15", "Galaxy
+ * S21-S25" for "galaxy s24". Not "PlayStation 4 - 10 Games", nor a part number's "48-59-2401".
+ */
+function modelRange(title: string, name: string | undefined, tok: string): boolean {
+  const [, letters = "", number = ""] = /^([a-z]{0,2})(\d{1,3})$/.exec(tok) ?? [];
+  if (!number || (letters === "" && !name)) return false;
+  const [first, second] = letters ? [letters, letters] : [`${name} *`, `(?:${name} *)?`];
+  const range = new RegExp(
+    `(?<![\\w-])${first}(\\d{1,3})${TO}${second}(\\d{1,3})(?![\\w%]|[-.]\\d)`,
+    "g",
+  );
+  return [...plainCodes(title).matchAll(range)].some(
+    (m) => Number(m[1]) < Number(number) && Number(number) < Number(m[2]),
+  );
+}
+
+/** And one of sizes, in inches: '32" to 75" TV mount' for a 65". A 24-70mm lens isn't a 50mm. */
+function sizeRange(title: string, size: { number: number; unit: string }): boolean {
+  if (size.unit !== "in") return false;
+  const inches = "(?:\"|''|[- ]?in(?:ch(?:es)?)?\\b\\.?)";
+  const range = new RegExp(`(?<![\\w./-])(\\d{1,3}) ?${inches}?${TO}(\\d{1,3}) ?${inches}`, "g");
+  return [...plainCodes(title).replace(/[”″]/g, '"').matchAll(range)].some(
+    (m) => Number(m[1]) <= size.number && size.number <= Number(m[2]),
+  );
+}
+
 /** The title gives this size's number as a decimal: "6.0" or "xc6.0" for "6ah" (units get left off). */
 function decimalStates(title: readonly string[], n: number): boolean {
   return title.some((x) => {
@@ -324,13 +387,17 @@ export function modelCheck(
     if (/\d$/.test(raw) && partNumbers.has(raw.replaceAll("-", "")))
       rest = rest.replace(raw, " x ");
   // The catalog's tokens: sizes written "51 mm", "51MM" or "solar51mm" all read as "51mm".
-  const q = titleTokens(rest).flatMap(splitNumbered);
+  const q = byGeneration(titleTokens(rest).flatMap(splitNumbered));
   const asked = new Set(q);
-  const t = spelledAs(
-    q,
-    titleTokens(title)
-      .flatMap((w) => unglued(w, asked))
-      .flatMap(splitNumbered),
+  const names = new Set(q.filter((_, i) => /\d/.test(q[i + 1] ?? "")));
+  const t = byGeneration(
+    spelledAs(
+      q,
+      titleTokens(title)
+        .flatMap((w) => unglued(w, asked))
+        .flatMap(splitNumbered),
+    ),
+    names,
   );
   const tSet = new Set(t);
   const done = (mismatch: ModelMismatch | null): ModelCheck => ({ mismatch, unstated });
@@ -363,6 +430,7 @@ export function modelCheck(
     if (size) {
       if (decimalStates(t, size.number)) continue;
       if (t.some((x) => unitOf(x)?.unit === size.unit && isSize(x, size.number))) continue;
+      if (sizeRange(title, size)) continue;
       const other = t.find((x) => unitOf(x)?.unit === size.unit);
       if (other) return done({ kind: "size", size: tok, other });
       unstated.size = true;
@@ -372,6 +440,7 @@ export function modelCheck(
     const counts = named && /^\d{1,2}$/.test(tok) && onlyCounts(t, name, tok);
     if (!counts && (tSet.has(tok) || findPhrase(t, [tok]))) continue;
     if (named && withLetter(name, tok)) continue;
+    if (modelRange(title, named ? name : undefined, tok)) continue;
     // A size without its unit: 'MacBook Air 13"' for "macbook air 13" (see withUnits). Not rounded:
     // a 10.2" iPad isn't the "ipad 10".
     if (/^\d{2,}$/.test(tok) && ["in", "mm", "cm"].some((unit) => tSet.has(tok + unit))) continue;
@@ -399,7 +468,8 @@ export function modelCheck(
       const shape = shapeOf(tok);
       // A sibling: the same code with letters after it, and maybe its own number ("x100f" for
       // "x100", "a7r" or "a7r3" for "a7").
-      const sibling = (x: string) => x.startsWith(tok) && /^[a-z]+\d*$/.test(x.slice(tok.length));
+      const sibling = (x: string) =>
+        x.startsWith(tok) && /^(?!(?:st|nd|rd|th)$)[a-z]+\d*$/.test(x.slice(tok.length));
       // Another number, with letters of its own or not: "R5" and "R5C" for "r6".
       const other = (x: string) =>
         /\d/.test(x) && shapeOf(x).replace(/#[a-z]{1,2}$/, "#") === shape;
@@ -455,7 +525,11 @@ function onlyCounts(t: readonly string[], name: string, number: string): boolean
   );
 }
 
-/** A title's words with the names before the query's numbers in its spelling: "Quiet Comfort 35" for "quietcomfort 35", "PlayStation 5" for "play station 5". */
+/**
+ * A title's words with the names before the query's numbers in its spelling: "Quiet Comfort 35" for
+ * "quietcomfort 35", "PlayStation 5" for "play station 5", "Monitors" for "monitor 27". A number
+ * right before a plural is how many, or whose size: "2 Monitors", "Size 4 Jordans".
+ */
 function spelledAs(query: readonly string[], title: readonly string[]): string[] {
   let t = [...title];
   for (let i = 1; i < query.length; i++) {
@@ -463,6 +537,12 @@ function spelledAs(query: readonly string[], title: readonly string[]): string[]
     if (!/\d/.test(query[i] as string) || !/^[a-z]{3,}$/.test(name) || t.includes(name)) continue;
     const apart = findPhrase(t, [name]);
     if (apart) t.splice(apart.start, apart.end - apart.start, name);
+    else {
+      const same = (w = "") => A_WORD.test(w) && singular(w) === singular(name);
+      t = t
+        .filter((w, j) => !(/^\d{1,2}$/.test(w) && same(t[j + 1])))
+        .map((w) => (same(w) ? name : w));
+    }
     const before = query[i - 2];
     if (before && /^[a-z]+$/.test(before))
       t = t.flatMap((w) => (w === before + name ? [before, name] : [w]));
@@ -648,6 +728,53 @@ export function withUnits(query: string, titles: Iterable<string>): string {
   });
 }
 
+/** Fewer titles with a name than this don't say what comes before it. */
+const FAMILY_MIN_TITLES = 5;
+/**
+ * The share of them that must have the maker right before the word. In 87 live searches it's 49% and
+ * up for one that's part of the name ("Apple MacBook Pro 14"), and at most 33% for a maker or a word
+ * sellers leave out ("DJI Mavic 3", "Air Jordan 4").
+ */
+const FAMILY_SHARE = 0.4;
+
+/**
+ * The word before a name that's part of it: "macbook" in "macbook pro 14", where "pro" alone is also
+ * an iPhone's. A maker isn't: sellers leave "DJI" out of "Mavic 3". A word is when the results have a
+ * maker before it ("Apple MacBook").
+ */
+function familySearched(query: string, titles: Iterable<string>): Family | null {
+  const q = titleTokens(query).flatMap(splitNumbered);
+  const at = q.findIndex((w, i) => i > 1 && /\d/.test(w) && q.slice(i - 2, i).every(isName));
+  if (at < 0) return null;
+  const [word, name, number] = q.slice(at - 2) as [string, string, string];
+  const before = new Map<string, number>();
+  let count = 0;
+  for (const title of titles) {
+    const t = titleTokens(title);
+    const i = t.indexOf(word);
+    if (i < 0) continue;
+    count++;
+    const w = t[i - 1] ?? "";
+    if (isName(w)) before.set(w, (before.get(w) ?? 0) + 1);
+  }
+  const most = Math.max(0, ...before.values());
+  return count >= FAMILY_MIN_TITLES && most / count >= FAMILY_SHARE ? { word, name, number } : null;
+}
+
+/** Whether the name is another model's in a title: "iPhone 18 Pro Max" for "macbook pro 14". */
+function otherFamily(family: Family, title: string): boolean {
+  const t = titleTokens(title)
+    .flatMap((w) => unglued(w, new Set([family.number, family.name])))
+    .flatMap(splitNumbered);
+  if (findPhrase(t, [family.word]) || t.some((w) => singular(w) === singular(family.word)))
+    return false;
+  const at = t.flatMap((w, i) => (w === family.name ? [i] : []));
+  return (
+    at.length > 0 &&
+    at.every((i) => t[i + 1] !== family.number && SHORT_NUMBER.test(t[i - 1] ?? ""))
+  );
+}
+
 /** What a search is for, as its own results' titles teach. */
 export interface SearchReading {
   /** As typed. */
@@ -658,6 +785,13 @@ export interface SearchReading {
   sized: string;
   short: ShortName | null;
   makers: ReadonlySet<string>;
+  /** A name of two words, the second of which other products have too: "macbook pro". */
+  family: Family | null;
+}
+interface Family {
+  word: string;
+  name: string;
+  number: string;
 }
 
 export function readSearch(query: string, titles: Iterable<string>): SearchReading {
@@ -671,13 +805,21 @@ export function readSearch(query: string, titles: Iterable<string>): SearchReadi
     sized: withUnits(full, read),
     short,
     makers: makersSearchedFor(full, read),
+    family: familySearched(full, read),
   };
 }
 
 /** modelCheck for a title read with the search's short name (withShortName). */
 export function checkTitle(search: SearchReading, title: string): ModelCheck {
-  const { typed, full, sized, makers } = search;
-  const check = modelCheck(full, title, makers);
+  const { typed, full, sized, makers, family } = search;
+  if (family && otherFamily(family, title))
+    return {
+      mismatch: { kind: "name", name: family.word },
+      unstated: { model: false, size: false },
+    };
+  // Beside a size, a generation isn't the number: "iPad Pro 3rd Gen" for "ipad pro 11".
+  const plain = sized === full ? title : title.replace(/\b\d{1,2}(?:st|nd|rd|th)\b/gi, " ");
+  const check = modelCheck(full, plain, makers);
   if (sized !== full) {
     // A 16" with a "14-core" chip is a 16". "MacBook Pro 14 M3" says 14, though not that it's inches.
     const bySize = modelCheck(sized, title, makers);
@@ -691,6 +833,9 @@ export function checkTitle(search: SearchReading, title: string): ModelCheck {
   }
   return check;
 }
+
+const isName = (w: string | undefined): w is string =>
+  w !== undefined && A_WORD.test(w) && !FILLER_WORDS.has(w);
 
 /** Fewer titles with a line's name in them than this say nothing about who makes it. */
 const MAKER_MIN_TITLES = 5;
@@ -706,13 +851,13 @@ const MAKER_SHARE = 0.4;
  * a search for "galaxy s24"). A line that is the maker ("audi s4") has none.
  */
 export function makersSearchedFor(query: string, titles: Iterable<string>): ReadonlySet<string> {
-  const word = (w: string | undefined): w is string =>
-    w !== undefined && /^[a-z]{3,}$/.test(w) && !FILLER_WORDS.has(w);
   const q = titleTokens(query).flatMap(splitNumbered);
-  const at = q.findIndex((w, i) => /\d/.test(w) && /[a-z]/.test(w) && !unitOf(w) && word(q[i - 1]));
+  const at = q.findIndex(
+    (w, i) => /\d/.test(w) && /[a-z]/.test(w) && !unitOf(w) && isName(q[i - 1]),
+  );
   if (at < 0) return new Set();
   const line = q[at - 1] as string;
-  const makers = new Set(q.slice(0, at - 1).filter(word));
+  const makers = new Set(q.slice(0, at - 1).filter(isName));
   const before = new Map<string, number>();
   let count = 0;
   for (const title of titles) {
@@ -721,7 +866,7 @@ export function makersSearchedFor(query: string, titles: Iterable<string>): Read
     if (i < 0) continue;
     count++;
     const w = t[i - 1];
-    if (word(w)) before.set(w, (before.get(w) ?? 0) + 1);
+    if (isName(w)) before.set(w, (before.get(w) ?? 0) + 1);
   }
   if (count >= MAKER_MIN_TITLES)
     for (const [w, n] of before) if (n / count >= MAKER_SHARE) makers.add(w);
@@ -907,7 +1052,11 @@ function searchedAfterFor(query: string, title: string, learning: boolean): stri
     const hits = t
       .slice(i + 1, forReach(t, i))
       .filter(
-        (w, k) => q.has(w) && !before.has(w) && (/\d/.test(w) || !(numbersOnly || (uses && k > 1))),
+        (w, k) =>
+          (q.has(w) || (A_WORD.test(w) && items.has(singular(w)))) &&
+          !before.has(w) &&
+          !item.some((x) => singular(x) === singular(w)) &&
+          (/\d/.test(w) || !(numbersOnly || (uses && k > 1))),
       );
     const hit = hits.find((w) => !isYear(w)) ?? hits[0];
     if (hit) return hit;
@@ -955,11 +1104,8 @@ export function namedAfterFor(
   return -1;
 }
 
-/** "Cases" and "case", "batteries" and "battery" are the same thing. */
-const singular = (word: string) =>
-  word.replace(/(?<=..(?:ch|sh|x))es$|(?<=..)s$/, "").replace(/(?<=..)(?:ie|y)$/, "i");
-/** Between the item's name and "for": "headlight kit for", "case 2 pack for". */
-const NOT_THE_ITEM = /\d|^(?:kits?|sets?|packs?|pcs?|pieces?|pairs?|lots?|new|replacements?)$/;
+/** Between the item's name and "for": "headlight kit for", "case 2 pack for", "box only for". */
+const NOT_THE_ITEM = /\d|^(?:kits?|sets?|packs?|pcs?|pieces?|pairs?|lots?|new|only|replacements?)$/;
 /** What a listing opens with before it says what the item is: "Genuine OEM For …", "2 Pack For …". */
 const OPENING =
   /\d|^(?:sets?|packs?|pcs?|pieces?|pairs?|lots?|of|brand|new|genuine|original|authentic|oem|replacements?|aftermarket|premium|quality|high|top)$/;
