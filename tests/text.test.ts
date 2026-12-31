@@ -18,6 +18,7 @@ import {
   offersBox,
   offersTheSearched,
   offersThing,
+  otherItems,
   parsePrice,
   productWords,
   readSearch,
@@ -478,6 +479,57 @@ describe("a number that only counts something", () => {
     ] as const)
       expect([title, modelMismatch(query, title)]).toEqual([title, null]);
   });
+  test("nor a set's discs or films, or a shoe's size", () => {
+    for (const [query, title] of [
+      ["rocky 2 dvd", "Rocky 4 2-Disc DVD Set"],
+      ["air jordan 11", "Jordan Air Jordan 6 Retro White Men's Shoe US 11 EU 45"],
+      ["air jordan 11", "Air Jordan 1 Mid Pink Volt - Women's 11 - No Box"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, { kind: "number" }]);
+    const notStated = { mismatch: null, unstated: { model: true, size: false } };
+    for (const [query, title] of [
+      ["rocky 2 dvd", "Rocky 6-Film Collection DVD"],
+      ["rocky 2 dvd", "Rocky Anniversary DVD 2 Disc Set"],
+      ["air jordan 11", "Men's Size 11 Air Jordan"],
+      ["air jordan 11", "Air Jordan Retro Size 11"],
+    ] as const)
+      expect([title, modelCheck(query, title)]).toEqual([title, notStated]);
+    for (const [query, title] of [
+      ["rocky 2 dvd", "Rocky 1 and 2 Movie Collection Set DVD"],
+      ["iphone 14 case", "iPhone 13 14 15 Case"],
+      ["air jordan 11", "Air Jordan 11 Retro Men's US 11"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, null]);
+  });
+  test("nor is another word's own, as the results teach", () => {
+    const games = [
+      "Grand Theft Auto V - PlayStation 5",
+      "Grand Theft Auto V PlayStation 4",
+      "Grand Theft Auto 5 Playstation 5",
+      "Grand Theft Auto VI - PlayStation 5",
+      "Grand Theft Auto V Premium Edition PlayStation 4",
+    ];
+    const search = readSearch("grand theft auto 5", games);
+    expect([...search.numbered]).toEqual(["playstation"]);
+    const says = (title: string) => checkTitle(search, title);
+    for (const title of [
+      "Grand Theft Auto 6 - Playstation 5",
+      "PS 5 Grand Theft Auto 6 -Sealed",
+      "Grand Theft Auto IV Playstation 5",
+    ])
+      expect([title, says(title).mismatch]).toEqual([title, { kind: "number" }]);
+    expect(says("Grand Theft Auto San Andreas PlayStation 5")).toEqual({
+      mismatch: null,
+      unstated: { model: true, size: false },
+    });
+    for (const title of [...games.slice(0, 3), "Grand Theft Auto GTA V - Sony PlayStation 5"])
+      expect([title, says(title).mismatch]).toEqual([title, null]);
+    // From a few titles nothing is learned, nor from a word that often has none.
+    expect(readSearch("grand theft auto 5", games.slice(1)).numbered.size).toBe(0);
+    const plain = [...games, "Grand Theft Auto V PlayStation Hits"];
+    expect(readSearch("grand theft auto 5", plain).numbered.size).toBe(0);
+    expect(readSearch("rtx 4070", games).numbered.size).toBe(0);
+  });
   test("nor is how long shipping or a warranty takes", () => {
     expect(modelMismatch("airpods pro 2", "AirPods Pro 3 with 2 Day Shipping")).toEqual({
       kind: "number",
@@ -529,6 +581,93 @@ describe("a size in a search without its unit", () => {
     expect(checkTitle(ten, 'Apple iPad 9 10.2" 64GB').mismatch).toEqual({ kind: "number" });
     // Small sizes aren't rounded.
     expect(modelMismatch('angle grinder 5"', 'Angle Grinder 4.5"')?.kind).toBe("size");
+  });
+});
+
+describe("a size as a fraction", () => {
+  const says = (query: string, title: string) => modelCheck(query, title);
+  const same = { mismatch: null, unstated: { model: false, size: false } };
+  test("is stated by the same one, however it's written", () => {
+    for (const [query, title] of [
+      ["1/2 impact wrench", 'Milwaukee 1/2" Impact Wrench'],
+      ["1/2 impact wrench", "Impact Wrench 1/2-inch Drive"],
+      ["1/2 impact wrench", "\u00bd Impact Wrench"],
+      ["1/2 impact wrench", 'Impact Wrench Set 1/4"/3/8"/1/2"'],
+      ["1/2 impact wrench", "0.5 inch Impact Wrench"],
+      ["1/2 impact wrench", 'M18 2 1/2" Impact Wrench'],
+      ["1-1/4 hole saw", '1-1/4" Hole Saw'],
+      ["1-1/4 hole saw", "Hole Saw 1 1/4 in"],
+    ] as const)
+      expect([title, says(query, title)]).toEqual([title, same]);
+  });
+  test("and another one is another size", () => {
+    for (const [query, title, size, other] of [
+      ["1/2 impact wrench", 'Makita 3/8" Impact Wrench', "1/2", "3/8"],
+      ["1/4 router bit", '1-1/4" Router Bit', "1/4", "1 1/4"],
+      ["1-1/4 hole saw", '1/4" Hole Saw', "1 1/4", "1/4"],
+    ] as const)
+      expect([title, says(query, title).mismatch]).toEqual([title, { kind: "size", size, other }]);
+    // None, a date and a share aren't sizes.
+    for (const title of ["Cordless Impact Wrench", "Impact Wrench 9/10", "Impact Wrench 24/7"])
+      expect([title, says("1/2 impact wrench", title)]).toEqual([
+        title,
+        { mismatch: null, unstated: { model: false, size: true } },
+      ]);
+  });
+});
+
+describe("a size of clothes in a search", () => {
+  const says = (title: string) => modelCheck("nike dunk low size 10", title);
+  test("is stated with a word for it, in a range or a list, or alone", () => {
+    for (const title of [
+      "Size 10 - Nike Dunk Low Panda",
+      "Nike Dunk Low Panda Men's 10",
+      "Nike Dunk Low Sz: US 10",
+      "Nike Dunk Low Mens US Size 7-12",
+      "Nike Dunk Low Size 9, 10, 11",
+      "Nike Dunk Low Size 10M",
+      "Nike Dunk Low Panda 10",
+    ])
+      expect([title, says(title)]).toEqual([
+        title,
+        { mismatch: null, unstated: { model: false, size: false } },
+      ]);
+  });
+  test("and another one is another size", () => {
+    for (const [title, other] of [
+      ["Nike Dunk Low Size 11", "11"],
+      ["Nike Dunk Low Men's 9.5", "9.5"],
+      ["Nike Dunk Low Toddler Size 10C", "10C"],
+      ["Nike Dunk Low 10 Colors Size 8", "8"],
+    ] as const)
+      expect([title, says(title).mismatch]).toEqual([title, { kind: "size", size: "10", other }]);
+    expect(says("Nike Dunk Low Retro White").unstated).toEqual({ model: false, size: true });
+  });
+});
+
+describe("sizes that share a unit", () => {
+  test("each has it", () => {
+    const says = (title: string) => modelCheck("iphone 14 pro 256gb", title);
+    const same = { mismatch: null, unstated: { model: false, size: false } };
+    expect(says("iPhone 14 Pro 128/256/512GB")).toEqual(same);
+    expect(says("iPhone 14 Pro 128/512GB").mismatch?.kind).toBe("size");
+  });
+});
+
+describe("a year in a search", () => {
+  test("is in a range of years", () => {
+    const notStated = { mismatch: null, unstated: { model: true, size: false } };
+    const same = { mismatch: null, unstated: { model: false, size: false } };
+    const says = (title: string) => modelCheck("toyota tacoma 2015", title);
+    for (const title of [
+      "Toyota Tacoma 2005-2015 grille",
+      "2012 - 2018 Toyota Tacoma grille",
+      "Toyota Tacoma 05-15 grille",
+      "Toyota Tacoma 2014-17 grille",
+    ])
+      expect([title, says(title)]).toEqual([title, same]);
+    for (const title of ["Toyota Tacoma 2016-2023 grille", "Toyota Tacoma 2012 grille"])
+      expect([title, says(title)]).toEqual([title, notStated]);
   });
 });
 
@@ -652,6 +791,30 @@ describe("a word that only says a number follows", () => {
   });
 });
 
+describe("a number a title gives in words or by its place", () => {
+  test("is that season's or volume's", () => {
+    for (const [query, title] of [
+      ["breaking bad season 2 dvd", "Breaking Bad: The Complete Second Season (4 DVDs)"],
+      ["breaking bad season 2 dvd", "Breaking Bad 2nd Season DVD"],
+      ["breaking bad season 2 dvd", "Breaking Bad First & Second Season DVD"],
+      ["breaking bad season 2 dvd", "Breaking Bad Seasons 1-3 DVD"],
+      ["kill bill volume 2", "Kill Bill Volume Two"],
+      ["kill bill volume 2", "Kill Bill Vol 1 and 2 DVD 2012 2-DVD Lot"],
+    ] as const)
+      expect([title, modelCheck(query, title)]).toEqual([
+        title,
+        { mismatch: null, unstated: { model: false, size: false } },
+      ]);
+    for (const [query, title] of [
+      ["breaking bad season 2 dvd", "Breaking Bad (DVD) Fourth Season 4 Disc 2"],
+      ["breaking bad season 2 dvd", "Breaking Bad: The Complete Third Season (2 DVD Set)"],
+      ["kill bill volume 2", "Kill Bill DVD Volume 1  2-Disc Set"],
+      ["kill bill volume 2", "Kill Bill Volume One"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, { kind: "number" }]);
+  });
+});
+
 describe("a generation", () => {
   test("right after the name is its number", () => {
     for (const [query, title] of [
@@ -757,6 +920,9 @@ describe("a range with the number searched for in it", () => {
       ["tv 65in", "TV mount 32-75 inch"],
       ["monitor 27in", 'Monitor arm 27-32"'],
       ["tv wall mount 65", "TV Wall Mount for 42-100 Inch TV"],
+      ["tv 65in", 'TV mount FOR 30- 70" TV'],
+      ["tv 65in", "TV mount 32-65\u2033, 37.4\u201d arm"],
+      ["macbook 13in", "Bag for 15 14 13 11 inch MacBook"],
     ] as const)
       expect([title, modelCheck(query, title)]).toEqual([
         title,
@@ -1125,12 +1291,20 @@ describe("a search for the product itself", () => {
       ["canon 50mm lens", "Canon EF 50mm f/1.8 II Prime Lens for EOS 650"],
       ["canon 50mm lens", "Canon 50 mm Lens for Canon EF"],
       ["nikon en-el15 battery", "Genuine Nikon EN-EL15 Battery for D750 D800"],
+      // The size may come later, or be written another way.
+      ["tv wall mount 65in", "Tilting TV Wall Mount for 42-100 inch TVs"],
+      ["1/2 impact wrench", 'Impact Wrench for DeWalt 20V Battery 1/2"'],
     ] as const)
       expect([title, offersTheSearched(title, query)]).toEqual([title, true]);
+    const title = 'Impact Wrench 1/2" 2000Nm Cordless Gun for DeWalt 20V Battery';
+    expect(offersTheSearched(title, "impact wrench", new Set(["gun"]))).toBe(true);
+    expect(offersTheSearched(title, "impact wrench")).toBe(false);
     for (const [query, title] of [
       ["canon 50mm lens", "Lens hood for Canon EF 50mm lens"],
       ["canon 50mm lens", "Canon 50mm lens cap for EOS"],
       ["canon 50mm lens", "Sigma 50mm Lens for Canon EF"],
+      ["tv wall mount 65in", "TV Wall Mount Screws for 65 inch TVs"],
+      ["wet tile saw", "Wet Tile Saw Stand for D24000"],
       ["garmin fenix 8", "Band Garmin Fenix 8 for Forerunner 255"],
     ] as const)
       expect([title, offersTheSearched(title, query)]).toEqual([title, false]);
@@ -1279,6 +1453,56 @@ describe("thingsSearchedFor: a search for an accessory", () => {
       ...Array(7).fill("Wall holder for Milwaukee M12"),
     ];
     expect(thingsSearchedFor("milwaukee m12 battery", batteries).size).toBe(0);
+  });
+  test('when nearly all are for it, whatever the word before "for"', () => {
+    const lights = [
+      "Tail Light Assembly for 2005-2015 Toyota Tacoma",
+      "Tail Lights Left & Right Pair for Toyota Tacoma",
+      "Rear Tail Light Brake Lamp for Toyota Tacoma",
+      "LED Tail Light Housing for Toyota Tacoma",
+      "Driver Side Tail Light Unit for Toyota Tacoma",
+      "Tail Light for Toyota Tacoma",
+      "Floor Mats for Toyota Tacoma",
+      "2015 Toyota Tacoma Tail Light",
+    ];
+    const things = thingsSearchedFor("toyota tacoma 2015 tail light", lights);
+    expect([...things].sort()).toEqual(["light", "tail"]);
+    expect(lights.slice(0, 7).map((t) => offersThing(t, things))).toEqual([
+      ...Array(6).fill(true),
+      false,
+    ]);
+    // Copies are for the brand too, but fewer than two in three of the results are.
+    const drills = [
+      ...["4.0Ah", "5.0Ah", "6.0Ah"].map((x) => `${x} Battery Pack for Ryobi 18V`),
+      ...["Slim", "Compact"].map((x) => `${x} Battery for Ryobi 18V`),
+      ...["A", "B", "C", "D"].map((x) => `Ryobi 18V Battery ${x}`),
+    ];
+    expect(thingsSearchedFor("ryobi 18v battery", drills.slice(0, 3)).size).toBe(0);
+    expect(thingsSearchedFor("ryobi 18v battery", [...drills, ...drills.slice(5)]).size).toBe(1);
+    const packs = drills.map((t) => t.replace(" for", " Unit for"));
+    expect(thingsSearchedFor("ryobi 18v battery", packs).size).toBe(0);
+  });
+  test('a maker named alone before "for" isn\'t the item', () => {
+    const titles = [
+      ...cases,
+      "Stand for iPhone 15",
+      "Screen protector for iPhone 15",
+      "Magnetic mounts for iPhone 15",
+    ];
+    const things = new Set(["case"]);
+    const items = otherItems(titles, things);
+    for (const [title, offered] of [
+      ["Spigen for iPhone 15 Case Clear", true],
+      ["MOSISO Compatible with iPhone 15 Case Slim", true],
+      ["Stand for iPhone 15 Case", false],
+      ["Mounts for iPhone 15 Case", false],
+      ["Spigen Stand for iPhone 15 Case", false],
+      ["Spigen for iPhone 15", false],
+    ] as const)
+      expect([title, offersThing(title, things, "iphone 15 case", new Set(), items)]).toEqual([
+        title,
+        offered,
+      ]);
   });
   test("nothing, from a few titles", () => {
     expect(thingsSearchedFor("iphone 15 case", cases.slice(0, 4)).size).toBe(0);

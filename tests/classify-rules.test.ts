@@ -83,6 +83,9 @@ const titles = [
     "Milwaukee M18 Charger + XC6.0 Battery Kit 48-11-1865",
     "Garmin Fenix 8 w/ box 47mm AMOLED",
     'Garmin Fenix 8 "Sapphire Solar" 51mm',
+    "Milwaukee M18™ REDLITHIUM™ XC5.0 Battery 48-11-1850",
+    "Garmin™ Fenix™ 8 51mm AMOLED",
+    "Straight Leg Jeans 34x32 Fits 33x31 Button Fly",
   ]),
 ].sort();
 
@@ -98,8 +101,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 29,
-      answers: "39d55229624c9e42",
+      rules: 30,
+      answers: "8779b0cdd121424f",
     });
   });
 });

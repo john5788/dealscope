@@ -26,6 +26,14 @@ describe("titles", () => {
     expect(normalizeTitle("3.0 inch, 24.30 MP")).toBe("3in 24.3mp");
   });
 
+  test("trademark signs, primes and fractions in one character are read as plain ones", () => {
+    expect(normalizeTitle("GeForce RTX\u2122 4070")).toBe("geforce rtx 4070");
+    expect(normalizeTitle("Milwaukee M18\u2122 battery")).toBe("milwaukee m18 battery");
+    expect(normalizeTitle("TV mount 32-65\u2033")).toBe(normalizeTitle('TV mount 32-65"'));
+    expect(normalizeTitle("\u00bd wrench")).toBe(normalizeTitle("1/2 wrench"));
+    expect(normalizeTitle("1\u00bc saw")).toBe(normalizeTitle("1 1/4 saw"));
+  });
+
   test("a bare 'in' after a number is not a unit", () => {
     expect(normalizeTitle("Fenix 8 in box")).toBe("fenix 8 in box");
   });

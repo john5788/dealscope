@@ -21,6 +21,7 @@ import {
   offersBox,
   offersTheSearched,
   offersThing,
+  otherItems,
   productWords,
   readSearch,
   searchesForAds,
@@ -100,10 +101,11 @@ export function scoreListings(
   // And one for a "sneaker box" is for boxes.
   const boxes = /\bbox(?:es)?\b/i.test(ctx.query ?? "");
   const beside = soldBeside(titles, things);
+  const others = otherItems(titles, things);
   const words = search ? productWords(search, titles) : null;
   const searchedFor = (id: number) =>
-    offersThing(titleOf(id), things, ctx.query ?? "", beside) ||
-    offersTheSearched(titleOf(id), search?.full ?? "") ||
+    offersThing(titleOf(id), things, ctx.query ?? "", beside, others) ||
+    offersTheSearched(titleOf(id), search?.sized ?? "", words?.called) ||
     (!!search && !!words && isTheSearched(titleOf(id), search, words)) ||
     (boxes && offersBox(titleOf(id)));
   // In a search for "azzaro wanted", "wanted" is part of the name.

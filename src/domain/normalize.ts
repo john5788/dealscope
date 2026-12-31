@@ -46,6 +46,21 @@ const ROMAN_BY_LENGTH = Object.keys(ROMAN).sort((a, b) => b.length - a.length);
 
 const hasDigit = (t: string) => /\d/.test(t);
 
+/**
+ * Marks that Unicode's plain forms would turn into something else: "RTX™" into "RTXTM", 65″ into two
+ * primes, "½" into "1⁄2" with a slash of its own.
+ */
+export const plainMarks = (text: string) =>
+  text
+    .replace(/[™℠]/g, " ")
+    .replace(/″/g, '"')
+    .replace(/′/g, "'")
+    .replace(
+      /(\d?)([½¼¾⅛⅜⅝⅞])/g,
+      (_, whole: string, part: string) =>
+        `${whole && `${whole} `}${part.normalize("NFKD").replace("⁄", "/")}`,
+    );
+
 const VERSION =
   /(?:\b(?:mark|mk)[\s.-]*([2-9]|[ivx]+)|(?:\b(?!v\b)|(?<=[a-z]\d+\s*)|(?<=\d)(?=[ivx]{2}))([ivx]{1,4})|(?<=[a-z]\d+)m([2-9])|(?<=[a-z]\d+[a-z]?\s*)m(i{2,3}|iv|vi{1,3}))(?![a-z0-9])/g;
 
@@ -57,7 +72,7 @@ export const versionOf = (token: string): string => ROMAN[token] ?? token;
  * words have only the number, which may be a count: "R6 2 batteries". The "V" of "18V" is volts.
  */
 export function versionsIn(text: string): Set<string> {
-  const said = [...text.normalize("NFKD").toLowerCase().matchAll(VERSION)];
+  const said = [...plainMarks(text).normalize("NFKD").toLowerCase().matchAll(VERSION)];
   return new Set(
     said.flatMap((m) => {
       const v = m[1] ?? m[2] ?? m[3] ?? m[4] ?? "";
@@ -75,7 +90,7 @@ export const joinDecimals = (text: string) => text.replace(SPLIT_DECIMAL, "$1.0"
 
 /** Lowercase, accents off, punctuation to spaces (decimal points kept), units joined. */
 function baseTokens(text: string): string[] {
-  const s = joinDecimals(text)
+  const s = plainMarks(joinDecimals(text))
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
     .toLowerCase()
@@ -83,7 +98,7 @@ function baseTokens(text: string): string[] {
     .replace(/(\d)\s+w\/o\b/g, "$1 without")
     .replace(/(\d)\s+w\//g, "$1 with ")
     // 13" and 13'' are inches. A quote before a word opens one: 4 "Black Cat".
-    .replace(/(\d)(?!\s+(?:"|''|”|″)[a-z])\s*(?:"|''|”|″)/g, "$1 inch ")
+    .replace(/(\d)(?!\s+(?:"|''|”)[a-z])\s*(?:"|''|”)/g, "$1 inch ")
     // Number formats: "1,000mAh" is a thousand; "7,0 Ah" (a decimal comma) is 7.0 before a unit.
     .replace(/(\d),(\d{3})(?!\d)/g, "$1$2")
     .replace(new RegExp(`(\\d),(\\d{1,2})(?=\\s*(?:${UNIT_WORDS})\\b)`, "g"), "$1.$2")
