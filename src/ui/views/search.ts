@@ -57,7 +57,8 @@ export const defaultFilters = (): Filters => ({
 });
 const remembered = new Map<number, Filters>();
 
-const isAuction = (i: ResultItem) => !!i.buying?.formats.includes("auction");
+/** An auction still running. */
+const isAuction = (i: ResultItem) => !i.gone && !!i.buying?.formats.includes("auction");
 const endsAt = (i: ResultItem) => {
   const t = i.buying?.endsAt ? Date.parse(i.buying.endsAt) : Number.NaN;
   return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;

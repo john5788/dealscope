@@ -22,6 +22,7 @@ import {
   parsePrice,
   productWords,
   readSearch,
+  readTitle,
   searchesForAds,
   shortNameSearched,
   soldBeside,
@@ -29,6 +30,7 @@ import {
   titleSimilarity,
   unitCount,
   withFullName,
+  withoutPricesOrAges,
   withShortName,
   withUnits,
 } from "../src/domain/text.ts";
@@ -1158,6 +1160,80 @@ describe("forTheSearched", () => {
   });
 });
 
+describe("how to get a thing, and what several cost", () => {
+  const without = (title: string) => withoutPricesOrAges(title).replace(/\s+/g, " ").trim();
+  test("say nothing of what it's for", () => {
+    for (const [title, rest] of [
+      ["King Mattress Available for pickup Tuesday 10/27/26", "King Mattress Tuesday 10/27/26"],
+      ["Oak Desk for pickup only 90012", "Oak Desk only 90012"],
+      ["Desk ready for pick up 6pm", "Desk 6pm"],
+      ["Sofa for local pickup 12/4", "Sofa 12/4"],
+      ["Two chairs $15 Each Or Both For 35", "Two chairs $15 Each Or"],
+      ["Records 5 each, all for 40 obo", "Records 5 each, obo"],
+    ] as const)
+      expect([title, without(title)]).toEqual([title, rest]);
+  });
+  test("but a truck, a model and a size are what it's for", () => {
+    for (const title of [
+      "Tonneau Cover for Pickup Ford F150",
+      "Cases $5 each for 15 Pro",
+      "Lens caps, all for 50mm",
+      "Bulbs, two for 9.5 inch lamp",
+    ])
+      expect(without(title)).toBe(title);
+  });
+});
+
+describe("a number that says a size or how many", () => {
+  const says = (query: string, title: string) => {
+    const { mismatch, unstated } = checkTitle(readSearch(query, []), title);
+    return mismatch?.kind ?? (unstated.model ? "not stated" : "match");
+  };
+  test("isn't the model", () => {
+    for (const [query, title, said] of [
+      ["air jordan 11", "Air Jordan 1 Low sizes 9, 10, 11", "number"],
+      ["air jordan 11", "Air Jordan 1 Low Size US 7-12, 11", "number"],
+      ["air jordan 11", "Air Jordan 3 Black Cement High Top Sneakers 11", "number"],
+      ["air jordan 11", "Air Jordan Lift Off Black Infrared Men's US 11", "not stated"],
+      ["iphone 15", "Apple iPhone 12 Phones Lot Unlocked Qty 15", "number"],
+    ] as const)
+      expect([title, says(query, title)]).toEqual([title, said]);
+  });
+  test("may be the model near the name, in a list, or joined to another", () => {
+    for (const [query, title] of [
+      ["air jordan 11", "Air Jordan Men's 11 Retro"],
+      ["air jordan 11", "Air Jordan 4 Bred High Top and 11"],
+      ["air jordan 11", "Air Jordan 4 Bred High Top + 11"],
+      ["iphone 15", "Shockproof Case for iPhone 18 Pro Max 17 16 15"],
+      ["iphone 15", "Case for iPhone 14 Pro Max Plus / 15"],
+    ] as const)
+      expect([title, says(query, title)]).toEqual([title, "match"]);
+  });
+});
+
+describe("a model number with an s", () => {
+  const colours = ["Black", "White", "Red", "Blue", "Green", "Grey", "Gold", "Pink"];
+  const titles = (name: string) =>
+    [1, 2, 3, 4, 5].flatMap((n) => colours.map((c) => `${name} ${n}00 ${c}`));
+  test("is more than one of it, when few titles say so and none with a capital", () => {
+    const few = [...titles("Air Jordan 11"), "Jordan 11s Concord Size 9"];
+    expect(readSearch("air jordan 11", few).plural).toBe(true);
+    expect(readSearch("jordan 11s", few).full).toBe("jordan 11");
+    expect(readTitle(readSearch("air jordan 11", few), "Jordan 11s Bred")).toBe("Jordan 11 Bred");
+  });
+  test("is another model otherwise, and when there are too few titles to say", () => {
+    const phones = titles("iPhone 6");
+    expect(readSearch("iphone 6", [...phones, "Apple iPhone 6S 64GB"]).plural).toBe(false);
+    const many = colours.map((c) => `Apple iPhone 6s ${c}`);
+    expect(readSearch("iphone 6", [...phones, ...many]).plural).toBe(false);
+    expect(readSearch("iphone 6", [...phones.slice(0, 20), "iPhone 6s"]).plural).toBe(false);
+    // A shouted title says nothing.
+    expect(readSearch("air jordan 11", [...titles("Air Jordan 11"), "JORDAN 11S"]).plural).toBe(
+      true,
+    );
+  });
+});
+
 describe('forTheSearched after a bare "fit" or "compatible"', () => {
   test("a word of the item's own name isn't what it's for", () => {
     for (const title of [
@@ -1466,7 +1542,7 @@ describe("thingsSearchedFor: a search for an accessory", () => {
       "2015 Toyota Tacoma Tail Light",
     ];
     const things = thingsSearchedFor("toyota tacoma 2015 tail light", lights);
-    expect([...things].sort()).toEqual(["light", "tail"]);
+    expect([...things].sort()).toEqual(["light", "tail", "taillight"]);
     expect(lights.slice(0, 7).map((t) => offersThing(t, things))).toEqual([
       ...Array(6).fill(true),
       false,

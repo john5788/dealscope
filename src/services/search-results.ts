@@ -62,6 +62,7 @@ export function searchResults(
   searchId: number,
   opts: { now?: string; sort?: "score"; weights?: RankingWeights } = {},
 ): SearchResults {
+  const now = opts.now ?? new Date().toISOString();
   const search = getSearch(db, userId, searchId);
   if (!search) throw new SearchNotFoundError(`no search ${searchId} for this user`);
   const runs = listRuns(db, search.id);
@@ -76,13 +77,13 @@ export function searchResults(
     runs,
     spans,
     sourceOf: (id) => listings.get(id)?.source ?? "",
-    isGone: (id) => listingGone(db, id),
+    isGone: (id) => listingGone(db, id, now),
   });
 
   const scores = scoreListings(db, userId, [...listings.keys()], {
     query: scoringText(search.query),
     wrongHere: wrongInSearch(db, searchId),
-    now: opts.now ?? new Date().toISOString(),
+    now,
     ...(opts.weights ? { weights: opts.weights } : {}),
   });
   const out: SearchResults = {

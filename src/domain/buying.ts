@@ -54,3 +54,8 @@ export function buyingOf(source: string, rawJson: string | null | undefined): Bu
 export function isAuctionOnly(b: Buying | null): boolean {
   return !!b && b.formats.includes("auction") && !b.formats.includes("buy_it_now");
 }
+
+/** Its end has passed: nobody can bid on it or buy it now. A new end date makes it live again. */
+export function hasEnded(b: Buying | null, now: string): boolean {
+  return !!b?.endsAt && Date.parse(b.endsAt) <= Date.parse(now);
+}

@@ -211,7 +211,7 @@ export function getListingView(
     buying: buyingOf(l.source, rawJsonFor(db, [listingId]).get(listingId)),
     typical: score?.typical ?? null,
     availability: {
-      gone: listingGone(db, listingId),
+      gone: listingGone(db, listingId, now),
       checks: checkHistory(db, listingId),
     },
     details: getDetails(db, listingId),

@@ -51,7 +51,7 @@ export const listSearches = op({
   writes: false,
   handler: (ctx, i) =>
     page(
-      searchSummaries(ctx.env.db, ctx.caller.userId, ctx.env.scheduling(), {
+      searchSummaries(ctx.env.db, ctx.caller.userId, ctx.env.scheduling(), ctx.at, {
         ...(i.kind ? { kind: i.kind } : {}),
         ...(i.includeArchived ? { includeArchived: true } : {}),
       }).filter((s) => i.kind !== undefined || s.kind !== "want"),
@@ -99,7 +99,7 @@ export const createSearchOp = op({
       ctx.at,
     );
     ctx.log({ target: target(s.id), after: { id: s.id, name: s.name } });
-    return summarizeSearch(ctx.env.db, s, ctx.env.scheduling());
+    return summarizeSearch(ctx.env.db, s, ctx.env.scheduling(), ctx.at);
   },
 });
 
@@ -143,7 +143,7 @@ export const updateSearchOp = op({
       ctx.at,
     );
     ctx.log({ target: target(searchId), before, after: edit });
-    return summarizeSearch(ctx.env.db, after, ctx.env.scheduling());
+    return summarizeSearch(ctx.env.db, after, ctx.env.scheduling(), ctx.at);
   },
 });
 
@@ -350,6 +350,7 @@ export const restoreSearchOp = op({
         ctx.env.db,
         requireSearch(ctx.env.db, ctx.caller.userId, i.searchId),
         ctx.env.scheduling(),
+        ctx.at,
       ),
       run: r?.result ?? null,
       error: r?.error ?? null,

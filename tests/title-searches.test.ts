@@ -240,8 +240,15 @@ const SEARCHES: Record<string, { checks: string } & Results> = {
       "Jordan Air Jordan 6 Retro White Mid Top Men's Shoe US 11 EU 45",
       "Air Jordan 1 Mid Pink Volt - Women's 11 - Worn Once, No Box - $140",
       "Air Jordan 3 Retro Pine Green Mens 11",
+      "Air Jordan 2 Men's High Top Leather Basketball Sneaker Black/Red 11",
+      "Jordan 1 Low Dark Mocha Sizes 7-11",
+      "Jordan 5 Grape Reimagined sizes 8,9,10,11,12",
     ],
-    noModel: ["Men's Size 11 Air Jordan"],
+    noModel: [
+      "Men's Size 11 Air Jordan",
+      "Air Jordan Legacy 312 Low White/Red/Metallic Gold Men's 11",
+      "Nike Air Jordan Retro 2 Low White/Blue SIZE 12 MENS Legend 11",
+    ],
   },
   "garmin fenix 8 51mm": {
     checks: "a model and its size",
@@ -261,8 +268,17 @@ const SEARCHES: Record<string, { checks: string } & Results> = {
       "Driver Side Tail Light Housing for 2015 Toyota Tacoma",
       "For Toyota Tacoma 2005-2015 Tail Light Lamp Left Driver Side",
       "2015 Toyota Tacoma OEM Tail Light",
+      "Tail Light Lamp Passenger Right Side for Toyota Tacoma 2005-2015",
+      "Tail Light Brake Lamp Red Passenger Right Side for 2005-2015 Toyota Tacoma",
+      "LED Tail Light Lamp Clear Passenger Right Side for Toyota Tacoma 05-15",
+      "Passenger Right Side For Toyota Tacoma 2005-2015 Rear Tail Light Lamp",
+      "Taillights Assembly Brake Rear Lamps Compatible with 2005-2015 Tacoma",
+      "Tacoma Replacement for 2005-2015 Tacoma Left and Right Tail Lights",
     ],
-    accessory: ["Floor Mats for Toyota Tacoma 2005-2015"],
+    accessory: [
+      "Floor Mats for Toyota Tacoma 2005-2015",
+      "Chrome Trim for Toyota Tacoma 2005-2015 Tail Light",
+    ],
     noModel: ["Tail Light for Toyota Tacoma 2016-2023 Right"],
   },
   "wet tile saw": {
@@ -336,13 +352,23 @@ const SEARCHES: Record<string, { checks: string } & Results> = {
       "½ Impact Wrench Cordless 21V",
       '3/8" and 1/2" Impact Wrench Set',
       'Brushless Impact Wrench 1/2" for DeWalt 20V Battery',
+      'Cordless 1/2" Impact Wrench 900N.m With Socket For Makita 18V Battery',
+      '20V Cordless Impact Wrench w/2 Battery For DeWalt 1/2" High Torque',
     ],
+    accessory: ['Socket Adapter for 1/2" Impact Wrench'],
     size: ['Makita 3/8" Impact Wrench', '1/4" Air Impact Wrench', '3/4" Drive Impact Wrench'],
     noSize: ["Ryobi 18V Cordless Impact Wrench"],
   },
   "32gb ddr5 ram": {
     checks: "a kit's size, not one stick's",
-    match: ["Corsair Vengeance 32GB (2x16GB) DDR5 6000 RAM", "Crucial 32GB DDR5 5600 Laptop RAM"],
+    match: [
+      "Corsair Vengeance 32GB (2x16GB) DDR5 6000 RAM",
+      "Crucial 32GB DDR5 5600 Laptop RAM",
+      "TeamGroup 32GB DDR5 6000 Desktop Memory RAM",
+      "Crucial Pro 32GB DDR5 5600 Desktop Memory",
+      "Kingston Fury 32GB DDR5 5600MHz DIMM Memory For AMD (KF556C36)",
+    ],
+    accessory: ["32GB DDR5 Heatsink for AMD Desktop RAM"],
     size: ["G.Skill 64GB (2x32GB) DDR5 6000 RAM", "Samsung 16GB DDR5 4800 RAM"],
   },
   "iphone 14 pro 256gb unlocked": {
@@ -377,13 +403,18 @@ const SEARCHES: Record<string, { checks: string } & Results> = {
       "Levi's 501 Original Fit Jeans Men's 34x32 Blue",
       "Levis 501 Button Fly Jeans 34 x 32 Dark Wash",
       "Levi's 501 Jeans Mens 34x32 Fits 33x31 Light Wash",
+      "Levi's 501 34x32 And 33x30 . Good Condition $20 Each Or Both For 35",
     ],
     number: ["Levi's 501 Jeans Men's 34x30 Black"],
     noModel: ["Levi's 501 Shrink To Fit Button Fly Jeans", "Levi's 505 Regular Fit Jeans 34x32"],
   },
   "king mattress": {
     checks: "what's for a mattress isn't one",
-    match: ["12 inch Memory Foam Mattress King Size", "Serta Hybrid King Mattress in a Box"],
+    match: [
+      "12 inch Memory Foam Mattress King Size",
+      "Serta Hybrid King Mattress in a Box",
+      "King Size Bamboo Mattress Available for pickup Saturday 11/14/26",
+    ],
     accessory: ["Metal Bed Frame for King Mattress", "Waterproof Protector for King Mattress"],
   },
   "charizard psa 10": {
@@ -427,6 +458,28 @@ describe("the searches checked before a release", () => {
     const best = Math.max(...scored.slice(0, 5).map((s) => s.value));
     for (const s of scored.slice(5)) expect([s.title, s.value < best]).toEqual([s.title, true]);
     expect(scored.at(-1)?.reasons).toContain("a wanted ad");
+  });
+
+  test("air jordan 11: 11s are more than one 11, where no 11S is a model of its own", async () => {
+    const colours = ["Black", "White", "Red", "Blue", "Bred", "Cool Grey", "Concord", "Gamma"];
+    const named = (name: string) =>
+      [1, 4, 11, 11, 11].flatMap((n) => colours.map((c) => `${name} ${n} Retro ${c} Size 10`));
+    const pairs = ["Jordan 11s Concords Size 9", "Jordan 4s Bred Size 9"];
+    for (const query of ["air jordan 11", "jordan 11s"]) {
+      const scored = await results(query, [...named("Air Jordan"), ...pairs]);
+      const [eleven, four] = scored.slice(-2);
+      expect([query, eleven?.reasons]).not.toEqual([query, expect.stringContaining(SAYS.number)]);
+      expect([query, eleven?.value]).toEqual([query, expect.any(Number)]);
+      expect(eleven?.value).toBeGreaterThan(40);
+      expect(four?.reasons).toContain(SAYS.number);
+      expect(scored[16]?.reasons).not.toContain(SAYS.number);
+    }
+    // "6s" is another iPhone: many titles say so, and some with a capital S.
+    const phones = [1, 2, 3, 4, 5].flatMap((n) => colours.map((c) => `iPhone 6 ${n}6GB ${c}`));
+    const [small] = (await results("iphone 6", [...phones, "Apple iPhone 6S", "iPhone 6s"])).slice(
+      -1,
+    );
+    expect(small?.reasons).toContain(SAYS.number);
   });
 
   test("wet tile saw: a broken one is marked for parts", async () => {

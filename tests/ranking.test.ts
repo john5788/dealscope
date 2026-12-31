@@ -178,6 +178,12 @@ describe("adjustments", () => {
     );
   });
 
+  test("one that has ended says so", () => {
+    const ended = rank(base({ auction: { hoursLeft: -2 }, price: 120 })).reasons.join("; ");
+    expect(ended).toContain("an auction that has ended");
+    expect(ended).not.toContain("the bid counts in full");
+  });
+
   test("over its last 24 hours, an auction's bid counts more and more", () => {
     expect(auctionPriceWeight(30, 24)).toBe(0);
     expect(auctionPriceWeight(24, 24)).toBe(0);

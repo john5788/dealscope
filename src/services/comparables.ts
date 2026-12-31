@@ -259,7 +259,11 @@ export async function refreshExpiredAsking(
 
 /** Refresh the expired asking prices a want's listings are priced against (design §12). */
 export async function refreshWantAsking(env: Env, userId: number, wantId: number): Promise<number> {
-  return refreshExpiredAsking(env, userId, wantPricingTargets(env.db, userId, wantId));
+  return refreshExpiredAsking(
+    env,
+    userId,
+    wantPricingTargets(env.db, userId, wantId, env.now().toISOString()),
+  );
 }
 
 /** Before showing these listings: fetch the asking prices their products are missing. */
@@ -268,7 +272,11 @@ export function refreshAskingForListings(
   userId: number,
   listingIds: readonly number[],
 ): Promise<number> {
-  return refreshExpiredAsking(env, userId, pricingTargets(env.db, userId, listingIds));
+  return refreshExpiredAsking(
+    env,
+    userId,
+    pricingTargets(env.db, userId, listingIds, env.now().toISOString()),
+  );
 }
 
 /** Before showing your active wants' matches (context, find_deals): their missing asking prices. */
@@ -276,7 +284,7 @@ export function refreshAskingForWants(env: Env, userId: number): Promise<number>
   const seen = new Set<string>();
   const targets: CompsTarget[] = [];
   for (const w of listWants(env.db, userId).filter((x) => x.status === "active")) {
-    for (const t of wantPricingTargets(env.db, userId, w.id)) {
+    for (const t of wantPricingTargets(env.db, userId, w.id, env.now().toISOString())) {
       const k = `${t.modelId}|${t.condition}`;
       if (!seen.has(k)) targets.push(t);
       seen.add(k);

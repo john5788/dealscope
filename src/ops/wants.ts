@@ -145,7 +145,7 @@ export const listWants = op({
           matches:
             w.status === "archived"
               ? NO_MATCHES
-              : wantMatchCounts(ctx.env.db, ctx.caller.userId, w.id),
+              : wantMatchCounts(ctx.env.db, ctx.caller.userId, w.id, ctx.at),
         })),
       i,
     ),

@@ -12,6 +12,7 @@ import {
   claimSource,
   distanceText,
   fromLabel,
+  goneText,
   idText,
   isAuctionOnly,
   money,
@@ -943,7 +944,7 @@ export function createDrawer(ctx: Ctx, onChange: () => void): Drawer {
           "p",
           null,
           v.availability.gone
-            ? h("span", { class: "badge badge-gone" }, "sold or removed")
+            ? h("span", { class: "badge badge-gone" }, goneText(v.buying).toLowerCase())
             : h("span", { class: "badge badge-up" }, "still up"),
           lastCheck
             ? h("span", { class: "muted" }, ` · checked ${ago(lastCheck.checkedAt)}`)

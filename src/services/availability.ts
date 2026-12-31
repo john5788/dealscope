@@ -4,10 +4,11 @@
 import type { Database } from "bun:sqlite";
 import { insertChange } from "../db/repo/changes.ts";
 import {
+  confirmedGone,
   currentPrice,
   getListings,
   insertCheck,
-  listingGone,
+  listingEnded,
   listingTrackers,
   searchSpans,
 } from "../db/repo/listings.ts";
@@ -50,7 +51,7 @@ export function recordAvailabilityCheck(
   at: string,
 ): { checkId: number; becameGone: boolean } {
   return db.transaction(() => {
-    const wasGone = listingGone(db, listingId);
+    const wasGone = confirmedGone(db, listingId);
     const checkId = insertCheck(db, {
       listingId,
       checkedAt: at,
@@ -59,7 +60,7 @@ export function recordAvailabilityCheck(
       detail: availability.detail || null,
       afterRunId: newestRunId(db),
     });
-    const becameGone = !wasGone && listingGone(db, listingId);
+    const becameGone = !wasGone && confirmedGone(db, listingId);
     if (becameGone) {
       const lastPrice = currentPrice(db, listingId);
       for (const t of listingTrackers(db, listingId)) {
@@ -115,11 +116,14 @@ async function checkAndRecord(
     const l = listings.get(id);
     const s = l ? checker(deps, l.source) : null;
     if (!l || !s) continue;
-    const a = await checkWithSource(s, deps.contextFor(s.name), {
-      sourceListingId: l.source_listing_id,
-      url: l.url,
-      title: l.title,
-    });
+    // One whose own end has passed needs no request: it's recorded, so those following it hear.
+    const a: Availability = listingEnded(deps.db, id, iso())
+      ? { result: "gone", detail: "listing ended" }
+      : await checkWithSource(s, deps.contextFor(s.name), {
+          sourceListingId: l.source_listing_id,
+          url: l.url,
+          title: l.title,
+        });
     recordAvailabilityCheck(deps.db, id, a, `${s.name}:check`, iso());
     tally.checked++;
     tally[a.result]++;
@@ -146,7 +150,7 @@ export async function availabilityPass(deps: CheckDeps, searchId: number): Promi
     runs,
     spans,
     sourceOf: (id) => listings.get(id)?.source ?? "",
-    isGone: (id) => listingGone(db, id),
+    isGone: (id) => confirmedGone(db, id),
   });
   const candidates = states
     .filter((s) => s.missing && !s.gone && !hidden.has(s.listingId))

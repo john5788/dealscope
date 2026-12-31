@@ -24,10 +24,10 @@ import {
   otherItems,
   productWords,
   readSearch,
+  readTitle,
   searchesForAds,
   soldBeside,
   thingsSearchedFor,
-  withShortName,
 } from "../domain/text.ts";
 import {
   askedByOthers,
@@ -92,9 +92,9 @@ export function scoreListings(
   // "PS5" in a search for "playstation 5" is read with both names, as its results write them.
   const given = [...listings.values()].map((l) => l.title);
   const search = ctx.query ? readSearch(ctx.query, given) : null;
-  const short = search?.short ?? null;
-  const titles = given.map((t) => withShortName(t, short));
-  const titleOf = (id: number) => withShortName(listings.get(id)?.title ?? "", short);
+  const read = (title: string) => (search ? readTitle(search, title) : title);
+  const titles = given.map(read);
+  const titleOf = (id: number) => read(listings.get(id)?.title ?? "");
   const things = ctx.query
     ? thingsSearchedFor(ctx.query, titles, ownThings(ctx.query, catalog))
     : new Set<string>();

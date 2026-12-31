@@ -22,12 +22,14 @@ import {
   searchToWant,
 } from "../src/services/searches.ts";
 import {
+  archiveWant,
   createWant,
   editWant,
   setWantQueries,
   WantError,
   wantFromListing,
   wantLevelsForListing,
+  wantMatchCounts,
   wantMatches,
   wantResults,
 } from "../src/services/wants.ts";
@@ -383,6 +385,22 @@ describe("matches", () => {
     expect(wantResults(db, me, w.wantId, T1).map((r) => r.listingId)).toEqual([up]);
     const all = wantResults(db, me, w.wantId, T1, undefined, { includeGone: true });
     expect(all.map((r) => r.listingId).sort()).toEqual([up, sold].sort());
+  });
+
+  test("so does an auction whose end has passed, without a check", () => {
+    const up = listing("Garmin Fenix 8 51mm AMOLED");
+    const over = listing("Garmin Fenix 8 51mm AMOLED");
+    const w = createWant(db, me, { productIds: [f51], createdBy: "user" }, T0);
+    db.run("UPDATE listings SET source = 'ebay', raw_json = ? WHERE id = ?", [
+      JSON.stringify({ buyingOptions: ["AUCTION"], itemEndDate: T1 }),
+      over,
+    ]);
+    expect(wantMatchCounts(db, me, w.wantId, T0).match).toBe(2);
+    expect(wantMatchCounts(db, me, w.wantId, T1).match).toBe(1);
+    expect(wantResults(db, me, w.wantId, T1).map((r) => r.listingId)).toEqual([up]);
+    // What's kept of an archived want doesn't count it either.
+    expect(archiveWant(db, me, w.wantId, T1)).toMatchObject({ status: "archived" });
+    expect(getWant(db, me, w.wantId)?.snapshot).toMatchObject({ matches: 1 });
   });
 
   test("a claim that it's no catalog product takes it out of the want", () => {

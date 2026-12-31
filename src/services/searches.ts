@@ -150,7 +150,12 @@ export function shownDue(due: Date, createdAt: string): string {
  * A search with its latest run and counts. `scheduling`: whether the instance's scheduler is on;
  * off, nothing has a next run.
  */
-export function summarizeSearch(db: Database, s: SearchRow, scheduling: boolean): SearchSummary {
+export function summarizeSearch(
+  db: Database,
+  s: SearchRow,
+  scheduling: boolean,
+  now: string,
+): SearchSummary {
   const runs = listRuns(db, s.id);
   const latest = latestRun(runs);
   const spans = searchSpans(db, s.id);
@@ -162,7 +167,7 @@ export function summarizeSearch(db: Database, s: SearchRow, scheduling: boolean)
     runs,
     spans,
     sourceOf: (id) => listings.get(id)?.source ?? "",
-    isGone: (id) => listingGone(db, id),
+    isGone: (id) => listingGone(db, id, now),
   });
   return {
     id: s.id,
@@ -197,9 +202,10 @@ export function searchSummaries(
   db: Database,
   userId: number,
   scheduling: boolean,
+  now: string,
   opts: { kind?: SearchKind; includeArchived?: boolean } = {},
 ): SearchSummary[] {
-  return listSearches(db, userId, opts).map((s) => summarizeSearch(db, s, scheduling));
+  return listSearches(db, userId, opts).map((s) => summarizeSearch(db, s, scheduling, now));
 }
 
 export function requireSearch(db: Database, userId: number, searchId: number): SearchRow {

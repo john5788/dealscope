@@ -207,6 +207,25 @@ describe("search view helpers", () => {
       ),
     ).toEqual([4, 1, 3]);
     expect(localFilter(rows, { text: "", droppedThisRun: false })).toHaveLength(4);
+    // One that has ended isn't among them, nor counted.
+    const over = { ...auction(5, "2026-12-20T00:00:00.000Z"), gone: true };
+    expect(
+      localFilter([...rows, over], { text: "", droppedThisRun: false, auctionsOnly: true }),
+    ).toHaveLength(3);
+    expect(countsOf([...rows, over]).auctions).toBe(3);
+  });
+
+  test("a gone listing's badge says whether it ended, or was sold or removed", () => {
+    const now = Date.parse("2026-12-23T12:00:00.000Z");
+    const ends = (endsAt: string | null) =>
+      row({ gone: true, buying: { formats: ["auction"], currentBid: 10, bids: 1, endsAt } });
+    const title = (i: ResultItem) => badges(i, now).find((b) => b.kind === "gone")?.title;
+    expect(title(ends("2026-12-23T11:00:00.000Z"))).toBe("Ended");
+    expect(title(ends("2026-12-23T13:00:00.000Z"))).toBe("Sold or removed");
+    expect(title(row({ gone: true }))).toBe("Sold or removed");
+    expect(buyingBadges(ends("2026-12-23T11:00:00.000Z"), now)[0]?.title).toBe(
+      "This auction has ended",
+    );
   });
 
   test("the score's tooltip lists every part with its points", () => {

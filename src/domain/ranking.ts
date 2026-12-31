@@ -388,8 +388,8 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       );
     } else {
       reasons.push(
-        share >= 1
-          ? "an auction at its end: the bid counts in full"
+        left !== null && left <= 0
+          ? "an auction that has ended: this was its last bid Dealscope saw"
           : `an auction ending in ${hoursText(left ?? 0)}: its bid counts for ${Math.round(share * 100)}%`,
       );
       reasons.push(...priceReasons);

@@ -114,6 +114,11 @@ export function endsIn(iso: string | null | undefined, now = Date.now()): string
   return hours < 48 ? `ends in ${hours}h` : `ends in ${Math.round(hours / 24)}d`;
 }
 
+/** Why a gone listing is gone: its own end passed, or else what its check found. */
+export function goneText(b: ResultItem["buying"], now = Date.now()): string {
+  return endsIn(b?.endsAt, now) === "ended" ? "Ended" : "Sold or removed";
+}
+
 /** Only an auction, no Buy It Now: its price is the current bid. */
 export function isAuctionOnly(i: Pick<ResultItem, "buying">): boolean {
   const f = i.buying?.formats ?? [];
@@ -140,9 +145,11 @@ export function buyingBadges(
       text: parts.join(" · "),
       kind: "auction",
       title:
-        b.currentBid !== null
-          ? `Current bid ${money(b.currentBid)}: the price will go up until it ends`
-          : "An auction: the price will go up until it ends",
+        left === "ended"
+          ? "This auction has ended"
+          : b.currentBid !== null
+            ? `Current bid ${money(b.currentBid)}: the price will go up until it ends`
+            : "An auction: the price will go up until it ends",
     });
     if (i.typical)
       out.push({
@@ -162,7 +169,7 @@ export function buyingBadges(
 export function badges(i: ResultItem, now = Date.now()): Badge[] {
   const out: Badge[] = [];
   if (i.new) out.push({ text: "new", kind: "new", title: "Found by the latest refresh" });
-  if (i.gone) out.push({ text: "gone", kind: "gone", title: "Sold or removed" });
+  if (i.gone) out.push({ text: "gone", kind: "gone", title: goneText(i.buying, now) });
   else if (i.missing && i.stillUp)
     out.push({
       text: "still up",

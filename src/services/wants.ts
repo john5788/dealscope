@@ -497,10 +497,11 @@ export function wantMatchCounts(
   db: Database,
   userId: number,
   wantId: number,
+  now: string,
 ): Record<MatchLevel, number> {
   const out: Record<MatchLevel, number> = { match: 0, likely: 0, mismatch: 0 };
   for (const m of wantMatches(db, userId, wantId)) {
-    if (!listingGone(db, m.listingId)) out[m.level] += 1;
+    if (!listingGone(db, m.listingId, now)) out[m.level] += 1;
   }
   return out;
 }
@@ -518,7 +519,7 @@ export function wantResults(
   opts: { includeGone?: boolean } = {},
 ): WantResult[] {
   const matches = wantMatches(db, userId, wantId).filter(
-    (m) => opts.includeGone || !listingGone(db, m.listingId),
+    (m) => opts.includeGone || !listingGone(db, m.listingId, now),
   );
   const levels = new Map(matches.map((m) => [m.listingId, { level: m.level, reasons: m.reasons }]));
   const scores = scoreListings(
@@ -635,6 +636,7 @@ export function wantPricingTargets(
   db: Database,
   userId: number,
   wantId: number,
+  now: string,
 ): { modelId: number; condition: CompCondition }[] {
   const want = getWant(db, userId, wantId);
   if (!want) throw new WantError("No such want.");
@@ -645,7 +647,7 @@ export function wantPricingTargets(
   const ids = wantMatches(db, userId, wantId)
     .filter((m) => m.level !== "mismatch")
     .map((m) => m.listingId);
-  return pricingTargets(db, userId, ids, own);
+  return pricingTargets(db, userId, ids, now, own);
 }
 
 /** How each of your active wants sees one listing (get_listing): matches and likely ones only. */
@@ -702,8 +704,13 @@ export function markUsed(
 }
 
 /** What a want has found now, kept when it's archived (its listings may be pruned later). */
-export function wantSnapshot(db: Database, userId: number, wantId: number): WantSnapshot {
-  const up = wantMatches(db, userId, wantId).filter((m) => !listingGone(db, m.listingId));
+export function wantSnapshot(
+  db: Database,
+  userId: number,
+  wantId: number,
+  now: string,
+): WantSnapshot {
+  const up = wantMatches(db, userId, wantId).filter((m) => !listingGone(db, m.listingId, now));
   const prices = up
     .filter((m) => m.level === "match")
     .map((m) => currentPrice(db, m.listingId))
@@ -726,7 +733,7 @@ export function archiveWant(db: Database, userId: number, wantId: number, at: st
   if (!want) throw new WantError("No such want.");
   if (want.status === "archived") throw new WantError("This want is already archived.");
   db.transaction(() => {
-    const snapshot = wantSnapshot(db, userId, wantId);
+    const snapshot = wantSnapshot(db, userId, wantId, at);
     for (const s of listSearches(db, userId, { wantId, includeArchived: true }))
       deleteSearchRow(db, userId, s.id);
     archiveWantRow(db, userId, wantId, snapshot, at);

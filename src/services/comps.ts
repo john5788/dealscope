@@ -19,6 +19,7 @@ import {
 } from "../db/repo/comps.ts";
 import { soldReported } from "../db/repo/feedback.ts";
 import {
+  confirmedGone,
   currentPrice,
   getListings,
   listingGone,
@@ -137,7 +138,7 @@ function localSold(
     if (!pricesProduct(model, own, l, v, facts.signals, cond)) continue;
     const history = listingPrices(db, id);
     const last = history.at(-1);
-    if (!last || last.price === null || !listingGone(db, id)) continue;
+    if (!last || last.price === null || !confirmedGone(db, id)) continue;
     const first = history.find((o) => o.price !== null)?.price ?? last.price;
     // Sold around when it was last seen.
     out.push({
@@ -267,7 +268,7 @@ function foundListings(
     const age = Date.parse(now) - Date.parse(l.last_seen_at);
     if (age > (l.source === "ebay" ? ebayMaxAgeMs : MARKET_LIVE_DAYS * DAY)) continue;
     if (!pricesProduct(model, own, l, v, facts.signals, cond)) continue;
-    if (isAuctionOnly(buyingOf(l.source, raws.get(id))) || listingGone(db, id)) continue;
+    if (isAuctionOnly(buyingOf(l.source, raws.get(id))) || listingGone(db, id, now)) continue;
     out.push({
       listingId: id,
       source: l.source,
@@ -440,7 +441,7 @@ function gapFor(db: Database, userId: number, model: CatalogModel, now: string):
     const history = listingPrices(db, id);
     const first = history.find((o) => o.price !== null)?.price;
     const last = history.at(-1)?.price;
-    if (first && last && last < first && listingGone(db, id)) gaps.push(1 - last / first);
+    if (first && last && last < first && confirmedGone(db, id)) gaps.push(1 - last / first);
   }
   return offerGap(gaps);
 }
@@ -898,6 +899,7 @@ export function pricingTargets(
   db: Database,
   userId: number,
   listingIds: readonly number[],
+  now: string,
   first: readonly CompsTarget[] = [],
 ): CompsTarget[] {
   const counts = new Map<string, CompsTarget & { n: number }>();
@@ -908,7 +910,7 @@ export function pricingTargets(
     counts.set(k, c);
   };
   for (const t of first) add(t, Number.MAX_SAFE_INTEGER);
-  const ids = listingIds.filter((id) => !listingGone(db, id));
+  const ids = listingIds.filter((id) => !listingGone(db, id, now));
   const views = viewsFor(db, userId, ids, loadCatalog(db));
   const listings = getListings(db, ids);
   for (const id of ids) {

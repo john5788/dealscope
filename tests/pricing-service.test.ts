@@ -162,7 +162,7 @@ describe("a search for an accessory", () => {
     expect(asked.get(charger as number)?.warnings).toEqual([]);
     const page = listingPricing(db, me, charger as number, NOW);
     expect(page).toMatchObject({ comparables: null, offer: null, outlier: false });
-    expect(pricingTargets(db, me, [charger as number])).toEqual([]);
+    expect(pricingTargets(db, me, [charger as number], NOW)).toEqual([]);
     // Searching for the watch, a band is still an accessory.
     const own = scoreListings(db, me, ids, { query: "garmin fenix 8", now: NOW });
     expect(own.get(band as number)?.reasons.join("; ")).toContain("an accessory");
@@ -880,6 +880,23 @@ describe("the live market sets the estimate (design §8.2)", () => {
       ...Array(6).fill("craigslist"),
       ...Array(4).fill("ebay"),
     ]);
+  });
+
+  test("one whose end has passed isn't in it, though it was seen an hour ago", async () => {
+    const ending = (price: number, itemEndDate: string) => ({
+      ...fenix(price),
+      raw: { buyingOptions: ["AUCTION", "FIXED_PRICE"], itemEndDate },
+    });
+    const [over, up] = await observe(
+      me,
+      [ending(300, "2026-12-15T09:30:00.000Z"), ending(520, "2026-12-15T10:30:00.000Z")],
+      "ebay",
+    );
+    seenNowOnEbay();
+    const market = comparables(db, me, target, NOW)?.market.map((m) => m.listingId);
+    expect(market).toContain(up as number);
+    expect(market).not.toContain(over as number);
+    expect(pricingTargets(db, me, [over as number], NOW)).toEqual([]);
   });
 
   test("too few: an eBay search adds the asking prices it doesn't already have", async () => {

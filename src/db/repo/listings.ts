@@ -2,6 +2,7 @@
 // Listings, their price history, search links and availability checks: shared facts (design
 // §5.1). Personal state (marks, notes, hides) lives in other tables and is always read per user.
 import type { Database } from "bun:sqlite";
+import { buyingOf, hasEnded } from "../../domain/buying.ts";
 import {
   type DerivedCheck,
   isGone,
@@ -274,13 +275,28 @@ export function currentPrice(db: Database, listingId: number): number | null {
   );
 }
 
-/** Whether the listing is confirmed gone (design §5.2): the newest conclusive check says so, unseen since. */
-export function listingGone(db: Database, listingId: number): boolean {
+/** Whether a check confirmed the listing gone (design §5.2): the newest conclusive one says so, unseen since. */
+export function confirmedGone(db: Database, listingId: number): boolean {
   const last =
     db
       .query<{ r: number | null }, [number]>("SELECT last_run_id AS r FROM listings WHERE id = ?")
       .get(listingId)?.r ?? null;
   return isGone(listingChecks(db, listingId), last);
+}
+
+/** Whether the listing's own end has passed (an auction's, as eBay gave it): known without a check. */
+export function listingEnded(db: Database, listingId: number, now: string): boolean {
+  const l = db
+    .query<{ source: string; raw: string | null }, [number]>(
+      "SELECT source, CASE WHEN source = 'ebay' THEN raw_json END AS raw FROM listings WHERE id = ?",
+    )
+    .get(listingId);
+  return !!l && hasEnded(buyingOf(l.source, l.raw), now);
+}
+
+/** Whether the listing can't be bought any more (design §5.2): it ended, or a check confirmed it gone. */
+export function listingGone(db: Database, listingId: number, now: string): boolean {
+  return listingEnded(db, listingId, now) || confirmedGone(db, listingId);
 }
 
 export function listingChecks(db: Database, listingId: number): DerivedCheck[] {

@@ -123,7 +123,7 @@ export function getContext(env: Env, userId: number, now: string): ContextView {
         notes: listNotes(db, userId, m.listingId).map((n) => n.body),
       };
     }),
-    searches: searchSummaries(db, userId, env.scheduling())
+    searches: searchSummaries(db, userId, env.scheduling(), now)
       .filter((s) => s.kind !== "want")
       .map(({ id, kind, name, query, latestRun, counts }) => ({
         id,
