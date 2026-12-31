@@ -8,6 +8,7 @@ import {
   forTheSearched,
   isBoxOnly,
   isModelTokenMismatch,
+  isTheSearched,
   isWantedAd,
   makersSearchedFor,
   modelCheck,
@@ -18,9 +19,11 @@ import {
   offersTheSearched,
   offersThing,
   parsePrice,
+  productWords,
   readSearch,
   searchesForAds,
   shortNameSearched,
+  soldBeside,
   thingsSearchedFor,
   titleSimilarity,
   unitCount,
@@ -441,6 +444,40 @@ describe("a number that only counts something", () => {
     ] as const)
       expect([title, modelMismatch(query, title)]).toEqual([title, null]);
   });
+  test("nor a later one, when the name is numbered in Roman numerals", () => {
+    for (const [query, title] of [
+      ["rocky 2 dvd", "Rocky IV (Blu-ray/DVD, 2010, 2-Disc Set) BRAND NEW"],
+      ["rocky 2 dvd", "Sylvester Stallone Rocky III / Rocky IV (2 DVD Set)"],
+      ["rocky 2 dvd", "ROCKY III  IV 2 Movies DVD"],
+      ["diablo 4", "Diablo III Eternal Collection - PlayStation 4"],
+      ["final fantasy 7", "Final Fantasy III 3 Trading Arts Mini Figure FULL SET 7"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, { kind: "number" }]);
+    for (const [query, title] of [
+      ["rocky 2 dvd", "Rocky I/II/III DVD"],
+      ["rocky 2 dvd", "Rocky III and Rocky II"],
+      ["final fantasy 7", "Final Fantasy XVI 16 + VII 7 Crisis Core"],
+      ["final fantasy 7", "Final Fantasy VIII and Final Fantasy 7"],
+      ["diablo 4", "Diablo IV - PlayStation 5"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, null]);
+  });
+  test("nor how many or which size, when the name has its own number", () => {
+    for (const [query, title] of [
+      ["spider-man 2", "Spider-Man 3 Blu Ray 2-Disc w/ Slipcover"],
+      ["rocky 2 dvd", "Rocky 4 DVD Buy 2 Save 45%"],
+      ["star wars episode 5", "Star Wars Episode 1 Action Figures Lot of 5"],
+      ["air jordan 11", "Air Jordan 5 Retro Black Men's Size 11"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, { kind: "number" }]);
+    for (const [query, title] of [
+      ["spider-man 2", "Spider-Man 1 and Spider-Man 2 Blu Ray 2-Disc"],
+      ["air jordan 11", "Air Jordan 11 Retro Size 11"],
+      ["iphone 15 case", "Case for iPhone 13 Pro 14 15-Pro"],
+      ["rocky 2 dvd", "Rocky DVD Buy 2 Save 45%"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, null]);
+  });
   test("nor is how long shipping or a warranty takes", () => {
     expect(modelMismatch("airpods pro 2", "AirPods Pro 3 with 2 Day Shipping")).toEqual({
       kind: "number",
@@ -495,6 +532,38 @@ describe("a size in a search without its unit", () => {
   });
 });
 
+describe("a size among many", () => {
+  const ranges = [
+    "TV Wall Mount for 32-70 Inch TVs",
+    'Tilting TV Wall Mount 37" to 75" Black',
+    "TV Wall Mount for 32 42 50 55 65 70 inch TVs",
+    "Slim TV Wall Mount for 42-100 inch TV",
+    "TV Wall Mount for 40 50 55 60 65 75 inch",
+  ];
+  test("teaches that the search's number is a size", () => {
+    expect(withUnits("tv wall mount 65", ranges)).toBe("tv wall mount 65in");
+    // Models before a size, and lenses that zoom.
+    const models = ["12", "13", "14", "11", "16"].map((x) => `iPhone ${x} 15 6.1 inch Case`);
+    expect(withUnits("iphone 15 case", models)).toBe("iphone 15 case");
+    const zooms = ["Canon", "Nikon", "Sony", "Sigma", "Tamron"].map((x) => `${x} 35-70mm Lens`);
+    expect(withUnits("lens 35", zooms)).toBe("lens 35");
+  });
+  test("is that size, and a range or list without it another", () => {
+    const search = readSearch("tv wall mount 65", ranges);
+    for (const title of ranges)
+      expect([title, checkTitle(search, title).mismatch]).toEqual([title, null]);
+    for (const title of [
+      "Full Motion TV Wall Mount for 32-55 inch TVs",
+      "TV Wall Mount 26 32 40 42 46 50 55 inch",
+    ])
+      expect([title, checkTitle(search, title).mismatch?.kind]).toEqual([title, "size"]);
+    expect(modelMismatch("macbook pro 14 inch case", "Case for MacBook Pro 13 14 16 inch")).toBe(
+      null,
+    );
+    expect(modelMismatch("35mm lens", "Nikkor 35-70mm Zoom Lens")?.kind).toBe("size");
+  });
+});
+
 describe("a name of two words", () => {
   const apple = ["M1", "M2", "M3", "M4", "2021"].map((x) => `Apple MacBook Pro 14" ${x}`);
   const pro = readSearch("macbook pro 14", apple);
@@ -544,6 +613,45 @@ describe("a name in the plural", () => {
   });
 });
 
+describe("a word that only says a number follows", () => {
+  test("may be written another way, or left out", () => {
+    for (const [query, title] of [
+      ["the last of us part 2", "The Last Of Us 2 PS4"],
+      ["the last of us part 2", "The Last of Us II"],
+      ["the last of us part 2", "The Last of Us Pt. 2"],
+      ["kill bill volume 2", "Kill Bill Vol. 2 (DVD, 2004)"],
+      ["kill bill volume 2", "Kill Bill Vol.1 &2 Blu-ray"],
+      ["kill bill vol 2", "Kill Bill: Volume II"],
+      ["guardians of the galaxy vol 2", "Guardians of the Galaxy 2 Blu-ray"],
+      ["the office season 3 dvd", "The Office Seasons 1-5 DVD"],
+      ["star wars episode 5", "Star Wars Ep. V"],
+      ["apple watch series 9", "Apple Watch 9 45mm GPS"],
+    ] as const)
+      expect([title, modelCheck(query, title)]).toEqual([
+        title,
+        { mismatch: null, unstated: { model: false, size: false } },
+      ]);
+  });
+  test("but another number is another one", () => {
+    for (const [query, title] of [
+      ["kill bill volume 2", "Kill Bill Vol. 1 (DVD, 2004)"],
+      ["the last of us part 2", "The Last of Us 1 PS5"],
+      ["star wars episode 5", "Star Wars Ep 1 Phantom Menace"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, { kind: "number" }]);
+  });
+  test("nor is it another product's number, or none", () => {
+    for (const [query, title, name] of [
+      ["apple watch series 9", "Samsung Galaxy Watch 9", "series"],
+      ["apple watch series 9", "Apple Watch Ultra 2", "series"],
+      ["the last of us part 2", "The Last of Us Remastered PS4", "part"],
+      // "Ultra" is a name, not a word for a number.
+      ["apple watch ultra 2", "Apple Watch 2 42mm", "ultra"],
+    ] as const)
+      expect([title, modelMismatch(query, title)]).toEqual([title, { kind: "name", name }]);
+  });
+});
+
 describe("a generation", () => {
   test("right after the name is its number", () => {
     for (const [query, title] of [
@@ -576,6 +684,13 @@ describe("a generation", () => {
       ["surface pro 11", "Surface Pro 7 i7 11th Gen"],
     ] as const)
       expect([title, modelMismatch(query, title)]).toEqual([title, { kind: "number" }]);
+  });
+  test("or after its size without a unit", () => {
+    expect(modelCheck("ipad 9th gen", "Apple iPad 10.2 9th Gen 256GB")).toEqual({
+      mismatch: null,
+      unstated: { model: false, size: false },
+    });
+    expect(modelMismatch("ipad 9th gen", "Apple iPad 10.9 10th Gen")).toEqual({ kind: "number" });
   });
   test("elsewhere it may be another part's, and beside a size it's no model", () => {
     const notStated = { mismatch: null, unstated: { model: true, size: false } };
@@ -1019,6 +1134,99 @@ describe("a search for the product itself", () => {
       ["garmin fenix 8", "Band Garmin Fenix 8 for Forerunner 255"],
     ] as const)
       expect([title, offersTheSearched(title, query)]).toEqual([title, false]);
+  });
+});
+
+describe("isTheSearched: the product a search names by its number, for something", () => {
+  const titles = [
+    "The Last of Us Part 2 Remastered PS5",
+    "The Last of Us Part II Remastered PlayStation 5",
+    "The Last of Us Part II PS4",
+    "The Last of Us Part 2 PS4 Sealed",
+    "The Last of Us Part II Remastered with Steelbook",
+    "The Last of Us Part 2 w/ Controller",
+    "Skin for The Last of Us Part 2 PS4 Disc",
+  ];
+  const search = readSearch("the last of us part 2", titles);
+  const words = productWords(search, titles);
+  const is = (title: string) => isTheSearched(title, search, words);
+  test("its name comes right before what that is, or with what the results call it", () => {
+    for (const title of [
+      "The Last of Us Part II for Playstation 4 PS4 Brand New",
+      "The Last Of Us Part 2 Remastered For Playstation 5",
+      "The last of us part 2 wlf edition for playstation 5",
+      "The Last Of Us 2 For The PlayStation 4 CIB",
+      "Dragon Quest 3 + The Last of Us Part 2 for Playstation 5",
+      "The Last of Us Part 2 Remastered + Final Fantasy Tactics for Playstation 5",
+    ])
+      expect([title, is(title)]).toEqual([title, true]);
+  });
+  test("not another item with the name, one for the product, or another number", () => {
+    for (const title of [
+      "The Last of US Part II Custom made G2 Steelbook Case For PS4/PS5 (No Game)",
+      "The Last of Us Part 2 Controller for PlayStation 5",
+      "1 Box Protector for THE LAST OF US PART 2 Collector's",
+      "Skin The Last of Us Part 2 for PS4 5",
+      "The Last of Us Part I for PlayStation 5",
+      "The Last of Us Part 2 Remastered PS5",
+      "For The Last of Us Part 2 for PS5",
+    ])
+      expect([title, is(title)]).toEqual([title, false]);
+    const drone = readSearch("dji mavic 3", ["DJI Mavic 3 Drone"]);
+    const battery = "DJI Mavic 3 Intelligent Flight Battery for Mavic 3 Drone 5000mAh";
+    expect(isTheSearched(battery, drone, productWords(drone, Array(9).fill(battery)))).toBe(false);
+  });
+  test("a search may say what it's for too", () => {
+    const games = Array.from({ length: 6 }, (_, i) => `Black Ops 6 PlayStation 5 PS5 no ${i}a`);
+    const both = readSearch("black ops 6 ps5", games);
+    const of = (title: string) =>
+      isTheSearched(withShortName(title, both.short), both, productWords(both, games));
+    expect(of("Call of Duty Black Ops 6 for PS5")).toBe(true);
+    expect(of("Black Ops 6 Standard Edition for PlayStation 5")).toBe(true);
+    expect(of("Black Ops 6 Thumbsticks for PlayStation 5")).toBe(false);
+    expect(of("Black Ops 6 for Xbox One X 4")).toBe(false);
+  });
+});
+
+describe("soldBeside: what goes with a thing isn't the thing", () => {
+  const things = new Set(["batteri"]);
+  const titles = [
+    "Battery & Charger for Canon LP-E6",
+    "Battery (2-Pack) + New Charger for Canon LP-E6",
+    "Charger for Canon LP-E6",
+    "Battery for Canon LP-E6",
+    "Battery Charger for Canon LP-E6",
+  ];
+  const beside = soldBeside(titles, things);
+  test("is learned from titles that join the two", () => {
+    expect([...beside]).toEqual(["charger"]);
+    expect(soldBeside(titles.slice(1), things).size).toBe(0);
+    expect(soldBeside(titles, new Set()).size).toBe(0);
+    // Said again, or a word for how it is: never joined, or mostly before the thing.
+    const cases = [
+      ...Array(5).fill("Case Cover for iPhone 15"),
+      ...Array(3).fill("Cover for iPhone 15"),
+      ...Array(2).fill("Clip & Case for iPhone 15"),
+      ...Array(3).fill("Clip Case for iPhone 15"),
+      "Clip for iPhone 15",
+    ];
+    expect(soldBeside(cases, new Set(["case"])).size).toBe(0);
+  });
+  test("a title that names the thing only in its name offers no such thing", () => {
+    for (const [title, offered] of [
+      ["Battery Charger for Canon LP-E6 LP-E6N", false],
+      ["Battery LCD Dual Charger for Canon LP-E6", false],
+      ["For Canon LP-E6 Camera Battery Power Adapter Charger", false],
+      ["Battery & Charger for Canon LP-E6", true],
+      ["Battery, Charger for Canon LP-E6", true],
+      ["Battery for Canon LP-E6 with Charger", true],
+      ["For Canon LP-E6 Battery Charger Dock Grip Battery", true],
+      ["Upgraded 2000mAh High-Capacity Replacement for Canon LP-E6 Battery", true],
+    ] as const)
+      expect([title, offersThing(title, things, "canon lp-e6 battery", beside)]).toEqual([
+        title,
+        offered,
+      ]);
   });
 });
 

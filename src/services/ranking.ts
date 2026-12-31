@@ -17,11 +17,14 @@ import type { MatchLevel } from "../domain/matching.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
 import {
   forTheSearched,
+  isTheSearched,
   offersBox,
   offersTheSearched,
   offersThing,
+  productWords,
   readSearch,
   searchesForAds,
+  soldBeside,
   thingsSearchedFor,
   withShortName,
 } from "../domain/text.ts";
@@ -96,9 +99,12 @@ export function scoreListings(
     : new Set<string>();
   // And one for a "sneaker box" is for boxes.
   const boxes = /\bbox(?:es)?\b/i.test(ctx.query ?? "");
+  const beside = soldBeside(titles, things);
+  const words = search ? productWords(search, titles) : null;
   const searchedFor = (id: number) =>
-    offersThing(titleOf(id), things, ctx.query ?? "") ||
+    offersThing(titleOf(id), things, ctx.query ?? "", beside) ||
     offersTheSearched(titleOf(id), search?.full ?? "") ||
+    (!!search && !!words && isTheSearched(titleOf(id), search, words)) ||
     (boxes && offersBox(titleOf(id)));
   // In a search for "azzaro wanted", "wanted" is part of the name.
   const adsSearched = !!ctx.query && searchesForAds(ctx.query);

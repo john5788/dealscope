@@ -122,6 +122,7 @@ function byNumeral(
   return t;
 }
 
+const A_DECIMAL = /^\d+\.\d+$/;
 const AN_ORDINAL = /^(\d{1,2})(?:st|nd|rd|th)$/;
 const A_GENERATION = /^gen(?:eration)?s?$/;
 /** After an ordinal, what isn't a generation: "20th Anniversary", "3rd Party", "1st Edition". */
@@ -130,7 +131,7 @@ const NOT_A_GENERATION = /^(?:anniversary|birthday|century|edition|hand|party|pl
 /**
  * Words with a generation after a name as its number: "AirPods 4th Generation" is the AirPods 4, and
  * "Paperwhite 12th/11th Gen" the 12 and the 11. Only after one of `names`, when given, or after its
- * year or size ("Paperwhite 2022 11th Gen", 'iPad 10.2" 9th Gen'): in "Surface Pro 7 i7 11th Gen"
+ * year or size ("Paperwhite 2022 11th Gen", "iPad 10.2 9th Gen"): in "Surface Pro 7 i7 11th Gen"
  * it's the processor's. "9th Gen iPad" has it first, unless more of the name follows ("3rd Gen iPad
  * Pro").
  */
@@ -146,7 +147,11 @@ function byGeneration(words: readonly string[], names?: ReadonlySet<string>): st
     }
     if (!isTheName(t[i])) continue;
     let from = i + 1;
-    while (from < i + 3 && (isYear(t[from]) || unitOf(t[from] ?? ""))) from++;
+    while (
+      from < i + 3 &&
+      (isYear(t[from]) || unitOf(t[from] ?? "") || A_DECIMAL.test(t[from] ?? ""))
+    )
+      from++;
     const apart = t.slice(i + 1, from);
     const numbers: string[] = [];
     let end = from;
@@ -161,6 +166,45 @@ function byGeneration(words: readonly string[], names?: ReadonlySet<string>): st
     } else if (said && /^\d{1,2}$/.test(t[end + 1] ?? "")) {
       t.splice(i + 1, end + 1 - i, t[end + 1] as string, ...apart);
     }
+  }
+  return t;
+}
+
+/** Words that only say a number follows, each with how else it's written: "Vol. 2" is "Volume 2". */
+const NUMBERING: readonly (readonly string[])[] = [
+  ["part", "parts", "pt", "pts"],
+  ["volume", "volumes", "vol", "vols"],
+  ["season", "seasons"],
+  ["series"],
+  ["episode", "episodes", "ep", "eps"],
+  ["chapter", "chapters", "ch"],
+  ["issue", "issues"],
+  ["number", "numbers", "no", "num"],
+];
+const numberingOf = (word = "") => NUMBERING.find((words) => words.includes(word));
+
+/**
+ * A title's words with the query's word for a number in it: in "kill bill volume 2", "Kill Bill Vol. 2"
+ * and "Kill Bill 2" both read "kill bill volume 2". Left out, the words before it must be the query's:
+ * "Apple Watch 9" is the "apple watch series 9", not "Galaxy Watch 9".
+ */
+function byNumbering(query: readonly string[], title: readonly string[]): string[] {
+  let t = [...title];
+  const numbered = (w = "") => /^\d{1,3}$/.test(w) || (numeral(w) > 0 && !/^[ix]$/.test(w));
+  for (let i = 1; i < query.length; i++) {
+    const word = query[i - 1] as string;
+    const words = numberingOf(word);
+    if (!words || !/^\d{1,3}$/.test(query[i] as string)) continue;
+    t = t.map((w, j) => (words.includes(w) && numbered(t[j + 1]) ? word : w));
+    if (t.some((w, j) => w === word && numbered(t[j + 1]))) continue;
+    const [first = "", second = ""] = query.slice(Math.max(0, i - 3), i - 1).slice(-2);
+    const name = second === "" ? [first] : FILLER_WORDS.has(first) ? [second] : [first, second];
+    if (name[0] === "") continue;
+    t = t.flatMap((w, j) =>
+      j >= name.length && numbered(w) && name.every((x, k) => t[j - name.length + k] === x)
+        ? [word, w]
+        : [w],
+    );
   }
   return t;
 }
@@ -387,6 +431,17 @@ function sizeRange(title: string, size: { number: number; unit: string }): boole
   );
 }
 
+/**
+ * Whether a bare number is one of a list of sizes in inches: the 55 of "for 40 42 55 65 inch TVs". Sizes
+ * go up in one; an "iPhone 13 14 15 6.1 inch" lists models. A "35-70mm" lens is a zoom.
+ */
+function listedInInches(t: readonly string[], at: number): boolean {
+  let i = at;
+  const size = (w = "") => Number(unitOf(w)?.number ?? w);
+  while (/^\d{2,3}$/.test(t[i] ?? "") && size(t[i]) < size(t[i + 1])) i++;
+  return i > at && unitOf(t[i] as string)?.unit === "in";
+}
+
 /** The title gives this size's number as a decimal: "6.0" or "xc6.0" for "6ah" (units get left off). */
 function decimalStates(title: readonly string[], n: number): boolean {
   return title.some((x) => {
@@ -415,7 +470,7 @@ function decimalStates(title: readonly string[], n: number): boolean {
  *     ("Fenix 5", "Fenix 7s", "a7 III", "1000XM4"), and leaves it unstated when it gives none
  *     ("Garmin Fenix", "Garmin Fenix E").
  *   - A count isn't a model number: "PlayStation 4 + 5 Games" isn't a "playstation 5" (see
- *     onlyCounts). Nor is a price: "$5".
+ *     onlyCounts), nor "Rocky IV (2-Disc Set)" a "rocky 2" (see inNumerals). Nor is a price: "$5".
  *   - A size ("51mm") isn't a model number: another size of its unit conflicts ("47mm"); none is
  *     unstated. Its number as a decimal states it ("6.0" or "xc6.0" for "6ah"), and so do the inches
  *     it's rounded from (14.2" for "14 inch"). Nor is a bare
@@ -454,7 +509,11 @@ export function modelCheck(
   const words = titleTokens(title)
     .flatMap((w) => unglued(w, asked))
     .flatMap(splitNumbered);
-  const t = byGeneration(byNumeral(spelledAs(q, words), names, asked), names);
+  const said = byNumbering(q, spelledAs(q, words));
+  const t = byGeneration(byNumeral(said, names, asked), names);
+  const hyphened = new Set(
+    [...title.matchAll(/(?<![\w.-])(\d{1,2})-[a-z]{3,}/gi)].map((m) => m[1] as string),
+  );
   const tSet = new Set(t);
   const done = (mismatch: ModelMismatch | null): ModelCheck => ({ mismatch, unstated });
   /** What the title puts right after the name, besides this token. */
@@ -486,6 +545,8 @@ export function modelCheck(
     if (size) {
       if (decimalStates(t, size.number)) continue;
       if (t.some((x) => sizeOf(x)?.unit === size.unit && isSize(x, size.number))) continue;
+      const listed = (x: string, j: number) => Number(x) === size.number && listedInInches(t, j);
+      if (size.unit === "in" && t.some(listed)) continue;
       if (sizeRange(title, size)) continue;
       const other = t.map(sizeOf).find((x) => x?.unit === size.unit);
       if (other) return done({ kind: "size", size: tok, other: `${other.number}${other.unit}` });
@@ -493,7 +554,10 @@ export function modelCheck(
       continue;
     }
     // "4runner" is "4 Runner", "15pro" is "15 Pro".
-    const counts = named && /^\d{1,2}$/.test(tok) && onlyCounts(t, name, tok);
+    const counts =
+      named &&
+      /^\d{1,2}$/.test(tok) &&
+      (onlyCounts(t, name, tok, hyphened.has(tok)) || inNumerals(said, name, Number(tok)));
     if (!counts && (tSet.has(tok) || findPhrase(t, [tok]))) continue;
     if (named && withLetter(name, tok)) continue;
     if (modelRange(title, named ? name : undefined, tok)) continue;
@@ -553,9 +617,29 @@ export function modelCheck(
   return done(null);
 }
 
-/** A plural after a number is what it counts: "5 Games", "3 Batteries", "2 Day"; not "15 Plus". */
+/** A plural after a number is what it counts: "5 Games", "3 Batteries", "2 Day"; not "15 Plus", "7 Crisis". */
 const COUNTED =
-  /^(?:(?!plus$)[a-z]{3,}[^s]s|days?|hours?|hrs?|weeks?|months?|years?|yrs?|pack|pk|pc|piece)$/;
+  /^(?:[a-z]{3,}[^isu]s|days?|hours?|hrs?|weeks?|months?|years?|yrs?|pack|pk|pc|piece)$/;
+
+/** Before a number, how many or how big: "Buy 2", "Set of 2", "Size 11". */
+const A_COUNT_OF = /^(?:buy|of|qty|quantity|size|sz)$/;
+
+/**
+ * Whether a title numbers a name in Roman numerals and has `number` only elsewhere, where it counts
+ * something: "Rocky III / Rocky IV (2 DVD Set)" for "rocky 2". Sellers write a name's numbers one way.
+ */
+function inNumerals(words: readonly string[], name: string, number: number): boolean {
+  const roman = (w = "") => (/^[ix]$/.test(w) ? 0 : numeral(w));
+  if (!words.some((w, i) => w === name && roman(words[i + 1]) > 0)) return false;
+  if (words.some((w) => roman(w) === number)) return false;
+  // Nor right after the name, or in its list after another: "Final Fantasy XVI 16 + 7", not "IV (2 DVD Set)".
+  return !words.some((w, i) => {
+    if (w !== name) return false;
+    for (let j = i + 1; roman(words[j]) > 0 || SHORT_NUMBER.test(words[j] ?? ""); j++)
+      if (Number(words[j]) === number && roman(words[j - 1]) === 0) return true;
+    return false;
+  });
+}
 
 /** At least this many words from the name, a number before a plural counts something. */
 const COUNT_APART = 4;
@@ -563,10 +647,16 @@ const COUNT_APART = 4;
 /**
  * Whether `number` only counts something in a title: "Mavic Pro 4K Drone Combo 3 Batteries" for "mavic
  * 3". Near the name it may be the model ("Jordan Retro 4 Shoes"), unless the name has its own: "Mavic
- * 2, 3 Batteries". Many models in a title are often a list ("iPhone 18 Pro Max 17 16 15 Case"), so any
- * other `number` in it may be the model.
+ * 2, 3 Batteries". Then a `hyphened` one ("Rocky 4, 2-Disc Set") and one after "buy" or "size" ("Air
+ * Jordan 1 Size 4") count too. Many models in a title are often a list ("iPhone 18 Pro Max 17 16 15
+ * Case"), so any other `number` in it may be the model.
  */
-function onlyCounts(t: readonly string[], name: string, number: string): boolean {
+function onlyCounts(
+  t: readonly string[],
+  name: string,
+  number: string,
+  hyphened: boolean,
+): boolean {
   const names = t.flatMap((w, i) => (w === name ? [i] : []));
   const own = t[(names[0] ?? -1) + 1] ?? "";
   const another = names.length > 0 && own !== number && SHORT_NUMBER.test(own) && !unitOf(own);
@@ -575,10 +665,10 @@ function onlyCounts(t: readonly string[], name: string, number: string): boolean
     at.length > 0 &&
     at.every((i) => {
       const before = t[i - 1] ?? "";
+      if (before === name || SHORT_NUMBER.test(before)) return false;
+      if (another && (hyphened || A_COUNT_OF.test(before))) return true;
       return (
         COUNTED.test(t[i + 1] ?? "") &&
-        before !== name &&
-        !SHORT_NUMBER.test(before) &&
         (another || names.every((j) => Math.abs(i - j) >= COUNT_APART))
       );
     })
@@ -778,14 +868,21 @@ export function withUnits(query: string, titles: Iterable<string>): string {
   const alone = new Map<string, number>();
   const inUnit = new Map<string, Map<string, number>>();
   for (const title of titles) {
-    const t = new Set(titleTokens(title));
+    const t = titleTokens(title);
     for (const n of sizes) {
-      if (t.has(n)) alone.set(n, (alone.get(n) ?? 0) + 1);
+      const said = new Set(
+        t.map((w, i) => {
+          const u = unitOf(w);
+          if (w === n) return listedInInches(t, i) ? "in" : "";
+          return u?.number === Number(n) ? u.unit : "";
+        }),
+      );
+      said.delete("");
+      // "For 32-75 Inch TVs" says that a 65 is in inches too.
+      if (sizeRange(title, { number: Number(n), unit: "in" })) said.add("in");
       const units = inUnit.get(n) ?? new Map<string, number>();
-      for (const w of t) {
-        const u = unitOf(w);
-        if (u && u.number === Number(n)) units.set(u.unit, (units.get(u.unit) ?? 0) + 1);
-      }
+      for (const unit of said) units.set(unit, (units.get(unit) ?? 0) + 1);
+      if (t.some((w, i) => w === n && !listedInInches(t, i))) alone.set(n, (alone.get(n) ?? 0) + 1);
       inUnit.set(n, units);
     }
   }
@@ -1174,10 +1271,11 @@ export function namedAfterFor(
 }
 
 /** Between the item's name and "for": "headlight kit for", "case 2 pack for", "box only for". */
-const NOT_THE_ITEM = /\d|^(?:kits?|sets?|packs?|pcs?|pieces?|pairs?|lots?|new|only|replacements?)$/;
+const NOT_THE_ITEM =
+  /\d|^(?:kits?|sets?|packs?|pcs?|pieces?|pairs?|lots?|new|only|replacements?|or)$/;
 /** What a listing opens with before it says what the item is: "Genuine OEM For …", "2 Pack For …". */
 const OPENING =
-  /\d|^(?:sets?|packs?|pcs?|pieces?|pairs?|lots?|of|brand|new|genuine|original|authentic|oem|replacements?|aftermarket|premium|quality|high|top)$/;
+  /\d|^(?:sets?|packs?|pcs?|pieces?|pairs?|lots?|of|brand|new|genuine|original|authentic|oem|replacements?|aftermarket|premium|quality|high|top|upgraded?|improved|capacity)$/;
 /** What the "for" at t[i] says the item is: "case" in "Case 2 Pack for iPhone 15". */
 function itemBefore(t: readonly string[], i: number): string {
   let j = i - 1;
@@ -1243,6 +1341,92 @@ export function thingsSearchedFor(
   return new Set([...named].filter(([, n]) => n / count >= THING_SHARE).map(([word]) => word));
 }
 
+/** A title's words, with "and" for what joins two things ("&", "+") and "or" for other marks between words. */
+const joinedTokens = (title: string) =>
+  forTokens(
+    title
+      .replace(/[+&]/g, " and ")
+      .replace(/[,;:|/()[\]]|\s\p{Pd}+\s/gu, " or ")
+      .replace(/\bw or /gi, " with "),
+  );
+
+/** Fewer titles that join two things than this don't say they're sold beside each other. */
+const JOINED_MIN_TITLES = 2;
+
+/**
+ * What sellers sell beside one of those things, as the results teach: "charger" in a search for a
+ * battery. They write "Battery & Charger", and "Charger for …" on its own, where a case is never sold as
+ * a "Case & Cover". Not a word they mostly put before the thing, which describes it or says it again:
+ * "Strap Band", "Adapter Charger".
+ */
+export function soldBeside(
+  titles: Iterable<string>,
+  things: ReadonlySet<string>,
+): ReadonlySet<string> {
+  if (things.size === 0) return new Set();
+  const alone = new Set<string>();
+  const joined = new Map<string, number>();
+  const before = new Map<string, number>();
+  const add = (to: Map<string, number>, w: string) => to.set(w, (to.get(w) ?? 0) + 1);
+  for (const title of titles) {
+    const t = joinedTokens(title).map(singular);
+    const at = forAfterStart(t);
+    const item = itemBefore(t, at);
+    if (at > 0 && !t.slice(0, at).some((w) => things.has(w))) alone.add(item);
+    for (let i = 0; i < t.length; i++) {
+      const w = t[i] as string;
+      if (things.has(t[i + 1] ?? "")) add(before, w);
+      // "Battery (2-Pack) & New Charger" too.
+      const skip = (from: number) => {
+        let j = from;
+        while (t[j] === "or" || OPENING.test(t[j] ?? "")) j++;
+        return j;
+      };
+      let j = skip(i + 1);
+      if (t[j] !== "and") continue;
+      j = skip(j + 1);
+      const other = t[j] ?? "";
+      if (things.has(w) !== things.has(other)) add(joined, things.has(w) ? other : w);
+    }
+  }
+  return new Set(
+    [...joined]
+      .filter(
+        ([w, n]) =>
+          A_WORD.test(w) && alone.has(w) && n >= JOINED_MIN_TITLES && n > (before.get(w) ?? 0),
+      )
+      .map(([w]) => w),
+  );
+}
+
+/** The most words after a thing's name that may name what it's for: "Battery Power Adapter Charger". */
+const BESIDE_REACH = 3;
+
+/**
+ * Whether a title names those things only in the name of one sold beside them: "Battery Charger for …",
+ * "Battery LCD Dual Charger for …". It comes right after or last, not in the middle of a list: "Band
+ * Bumper Case Strap".
+ */
+function onlyBeside(
+  title: string,
+  things: ReadonlySet<string>,
+  beside: ReadonlySet<string>,
+): boolean {
+  const all = joinedTokens(title).map(singular);
+  const at = forWordAt(all, 0) ? all.length : forAfterStart(all);
+  const t = all.slice(0, Math.max(0, at));
+  const named = t.flatMap((w, i) => (things.has(w) ? [i] : []));
+  return (
+    named.length > 0 &&
+    named.every((i) => {
+      if (beside.has(t[i + 1] ?? "")) return true;
+      let last = i;
+      while (isName(t[last + 1])) last++;
+      return last <= i + BESIDE_REACH && beside.has(t[last] as string);
+    })
+  );
+}
+
 /** What a search is for, past the numbers: "honor" of "for honor ps4". */
 const searchWords = (query: string) =>
   tokens(query).filter((w) => /^[a-z]{3,}$/.test(w) && w !== "for");
@@ -1252,11 +1436,18 @@ const searchWords = (query: string) =>
  * that names nothing before it ("For iPhone 15 Clear Case", "2 Pack For …"). Not "Screws for iPhone
  * 15 case". A search that starts with "for" also means every title with all its words, whatever
  * comes before them: "Ubisoft For Honor PS4" in "for honor ps4", not "Screen protector for iPhone
- * 15" in "for iphone 15 case".
+ * 15" in "for iphone 15 case". Nor is a "Battery Charger for …" the battery, when the results teach
+ * that a charger is sold `beside` one (see soldBeside).
  */
-export function offersThing(title: string, things: ReadonlySet<string>, query = ""): boolean {
+export function offersThing(
+  title: string,
+  things: ReadonlySet<string>,
+  query = "",
+  beside: ReadonlySet<string> = new Set(),
+): boolean {
   if (things.size === 0) return false;
   const t = forTokens(title);
+  if (beside.size > 0 && onlyBeside(title, things, beside)) return false;
   if (tokens(query)[0] === "for") {
     const has = new Set(t.map(singular));
     if (searchWords(query).every((w) => has.has(singular(w)))) return true;
@@ -1283,6 +1474,97 @@ export function offersTheSearched(title: string, query: string): boolean {
   const before = titleTokens(t.slice(0, at).join(" "));
   const has = new Set(before.map((w) => (A_WORD.test(w) ? singular(w) : w)));
   return q.every((w) => has.has(A_WORD.test(w) ? singular(w) : w));
+}
+
+/** A word in fewer titles of the searched product than this doesn't say what it's called. */
+const CALLED_MIN_TITLES = 3;
+/**
+ * The share of them a word must be in to say what the product is. In live searches for games it's 10% to
+ * 32% for most of "Edition", "Remake" and "Game", and at most 4% for what goes with one ("Thumbsticks",
+ * "Controller", "Case"). What goes with a device can be as common (a drone's battery, 32%), but that's
+ * mostly said to be for the device itself.
+ */
+const CALLED_SHARE = 0.1;
+/** Titles "for" the searched product that name another item with a word: from two, it's not the product's. */
+const PARTS_MIN_TITLES = 2;
+
+/** What the results call the searched product, past its name, and what they sell for it. */
+export interface ProductWords {
+  called: ReadonlySet<string>;
+  parts: ReadonlySet<string>;
+}
+
+export function productWords(search: SearchReading, titles: Iterable<string>): ProductWords {
+  const count = new Map<string, number>();
+  const parts = new Map<string, number>();
+  const own = new Set(titleTokens(search.full).map(singular));
+  let right = 0;
+  for (const title of titles) {
+    const t = joinedTokens(title).map(singular);
+    if (searchedAfterFor(search.full, title, true) !== null) {
+      const item = itemBefore(t, forAfterStart(t));
+      if (isName(item) && !own.has(item)) parts.set(item, (parts.get(item) ?? 0) + 1);
+    }
+    const { mismatch, unstated } = checkTitle(search, title);
+    if (mismatch || unstated.model) continue;
+    right++;
+    // What comes "with" it isn't what it is.
+    const end = t.findIndex((w) => /^(?:with|and|plu|include)$/.test(w));
+    for (const w of new Set(end < 0 ? t : t.slice(0, end))) count.set(w, (count.get(w) ?? 0) + 1);
+  }
+  const called = new Set(["edition", "version"]);
+  for (const [w, n] of count)
+    if (n >= Math.max(CALLED_MIN_TITLES, right * CALLED_SHARE))
+      if ((parts.get(w) ?? 0) < PARTS_MIN_TITLES) called.add(w);
+  return { called, parts: new Set([...parts.keys()].filter((w) => !called.has(w))) };
+}
+
+/**
+ * Whether a title is the product a search names by its number, whatever that's for: "The Last of Us Part
+ * II for Playstation 4" in "the last of us part 2". The name comes right before "for", or with only
+ * what the results call the product between them ("Final Fantasy 7 Remake for …"): "Black Ops 6
+ * Thumbsticks for PlayStation 5" is something else. So is one for the product itself ("DJI Mavic 3
+ * Battery for Mavic 3 Drone"). A search may say what it's for too: "black ops 6 ps5".
+ */
+export function isTheSearched(
+  title: string,
+  search: SearchReading,
+  { called, parts }: ProductWords,
+): boolean {
+  const t = joinedTokens(title);
+  const at = forAfterStart(t);
+  if (at < 0 || t[at] !== "for" || forWordAt(t, 0)) return false;
+  const before = t.slice(0, at);
+  if (before.some((w) => parts.has(singular(w)))) return false;
+  const after = t.slice(at + 1, at + 2 + FOR_REACH).flatMap(splitNumbered);
+  const q = titleTokens(search.full).flatMap(splitNumbered);
+  const numbered = (w: string | undefined) => /^\d{1,3}$/.test(w ?? "");
+  // The search whole, or up to a number that what the title is for follows: "black ops 6 | ps5".
+  const ends = q.flatMap((w, i) => (i > 0 && numbered(w) ? [i + 1] : []));
+  return ends.some((end) => {
+    const name = q.slice(0, end);
+    const rest = q.slice(end);
+    if (!rest.every((w) => after.includes(w))) return false;
+    const words = name.filter((w) => isName(w) && !numberingOf(w));
+    if (words.length === 0 || words.some((w) => after.includes(w))) return false;
+    const has = new Set(before.flatMap(splitNumbered).map(singular));
+    if (!words.every((w) => has.has(singular(w)))) return false;
+    const { mismatch, unstated } = modelCheck(name.join(" "), before.join(" "), search.makers);
+    if (mismatch || unstated.model || unstated.size) return false;
+    const number = name.at(-1) as string;
+    const last = before.findLastIndex(
+      (w) =>
+        splitNumbered(w).at(-1) === number ||
+        String(numeral(w)) === number ||
+        AN_ORDINAL.exec(w)?.[1] === number,
+    );
+    const next = before.slice(last + 1);
+    const joined = next.indexOf("and");
+    const between = (joined < 0 ? next : next.slice(0, joined)).filter(
+      (w) => !NOT_THE_ITEM.test(w) && !FILLER_WORDS.has(w) && numeral(w) === 0,
+    );
+    return last >= 0 && (between.length === 0 || called.has(singular(between.at(-1) as string)));
+  });
 }
 
 /** Words before "box" that say it comes with the item, or how the item is: "in box", "+ box only". */

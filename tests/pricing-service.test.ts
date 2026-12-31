@@ -272,6 +272,34 @@ describe("a search by a line's name and a code", () => {
     expect(why(1)).toContain("an accessory");
   });
 
+  test("nor is one searched by its number, whatever it runs on", async () => {
+    const ids = await observe(me, [
+      ...["Remastered", "Sealed", "Complete", "Mint", "Used"].map((x) =>
+        fenix(20, `The Last of Us Part II ${x} PS5`),
+      ),
+      fenix(18, "The Last of Us Part II for Playstation 4 PS4 Brand New"),
+      fenix(9, "The Last of Us Part II Steelbook Case for PS4/PS5 (No Game)"),
+    ]);
+    const scores = scoreListings(db, me, ids, { query: "the last of us part 2", now: NOW });
+    const why = (i: number) => scores.get(ids[i] as number)?.reasons.join("; ");
+    expect(why(5)).not.toContain("an accessory");
+    expect(why(6)).toContain("an accessory");
+  });
+
+  test("a battery charger isn't the battery searched for", async () => {
+    const ids = await observe(me, [
+      ...["A", "B", "C", "D", "E"].map((x) => fenix(20, `${x} Battery for Dyson V10`)),
+      fenix(30, "Battery & Charger for Dyson V10"),
+      fenix(30, "Battery + Charger for Dyson V10 SV12"),
+      fenix(9, "30.45V Charger for Dyson V10"),
+      fenix(9, "Battery Charger for Dyson V10 V11"),
+    ]);
+    const scores = scoreListings(db, me, ids, { query: "dyson v10 battery", now: NOW });
+    const why = (i: number) => scores.get(ids[i] as number)?.reasons.join("; ");
+    for (const i of [0, 5]) expect(why(i)).not.toContain("an accessory");
+    for (const i of [7, 8]) expect(why(i)).toContain("an accessory");
+  });
+
   test("another product's edition isn't the name's second word", async () => {
     const ids = await observe(me, [
       ...["M1", "M2", "M3", "M4", "2021"].map((x) => fenix(900, `Apple MacBook Pro 14" ${x}`)),
