@@ -69,6 +69,39 @@ describe("http client", () => {
     expect(order).toEqual(["start u1", "end u1", "start u2", "end u2"]);
   });
 
+  test("a site that allows more has that many going at once, their starts still apart", async () => {
+    let t = 0;
+    const starts: [string, number][] = [];
+    const ends: (() => void)[] = [];
+    const http = createHttpClient({
+      source: "t",
+      minIntervalMs: 250,
+      concurrent: 2,
+      now: () => t,
+      sleep: async (ms) => {
+        t += ms;
+      },
+      fetch: async (url) => {
+        starts.push([url, t]);
+        await new Promise<void>((r) => ends.push(r));
+        return new Response("ok");
+      },
+    });
+    const all = ["u1", "u2", "u3"].map((url) => http.request({ url }));
+    await Bun.sleep(5);
+    expect(starts).toEqual([
+      ["u1", 0],
+      ["u2", 250],
+    ]);
+    // One ends, whichever it is: the next takes its place.
+    ends[1]?.();
+    await Bun.sleep(5);
+    expect(starts[2]).toEqual(["u3", 500]);
+    ends[0]?.();
+    ends[2]?.();
+    await Promise.all(all);
+  });
+
   test("retries 5xx and network errors with backoff, then succeeds", async () => {
     const { http, calls, sleeps } = scripted([
       new Error("reset"),

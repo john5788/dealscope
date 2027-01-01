@@ -117,10 +117,22 @@ function isSandboxKey(clientId: string): boolean {
   return /-SBX-/i.test(clientId);
 }
 
+/** Token requests going now: requests sent at once share one. */
+const tokenRequests = new Map<string, Promise<string>>();
+
 async function appToken(ctx: SourceContext): Promise<string> {
   const k = keys(ctx);
   const cached = tokens.get(k.clientId);
   if (cached && Date.now() < cached.expiresAt) return cached.token;
+  let asked = tokenRequests.get(k.clientId);
+  if (!asked) {
+    asked = newToken(ctx, k).finally(() => tokenRequests.delete(k.clientId));
+    tokenRequests.set(k.clientId, asked);
+  }
+  return asked;
+}
+
+async function newToken(ctx: SourceContext, k: ReturnType<typeof keys>): Promise<string> {
   const res = await ctx.http.request({
     url: `${API}/identity/v1/oauth2/token`,
     method: "POST",

@@ -38,6 +38,7 @@ import {
   conditionGroup,
   type PricingData,
   perProductCost,
+  pricesKey,
   pricingData,
   unitsApart,
 } from "./comps.ts";
@@ -54,6 +55,8 @@ export interface RankContext {
   wrongHere?: ReadonlyMap<number, "user" | "agent">;
   now: string;
   weights?: RankingWeights;
+  /** Products whose eBay asking prices are being fetched now (pricesKey), to say so. */
+  loading?: ReadonlySet<string>;
   /** What pricing has read already, when several rankings are worked out in one go. */
   pricing?: PricingData;
 }
@@ -241,6 +244,15 @@ function score(
               label: "the estimated sale price",
             }
           : null;
+    // Judged on real sales, or with eBay's last prices, it has what it needs.
+    const judgedOn = comps?.range?.source;
+    const isLoading = (modelId: number) =>
+      !!ctx.loading?.has(pricesKey({ modelId, condition: conditionGroup(l.condition) }));
+    const pricesLoading = model
+      ? isLoading(model.id) &&
+        !comps?.asking?.fetchedAt &&
+        (judgedOn === undefined || judgedOn === "estimated")
+      : !comparable && candidates.some(isLoading);
     const fb = feedback.get(id);
     const mark = marks.get(id);
     const cost =
@@ -272,6 +284,7 @@ function score(
           ...(units ? { units } : {}),
           ...(ctx.relevanceQueries ? { relevanceQueries: ctx.relevanceQueries } : {}),
           comparable,
+          ...(pricesLoading ? { pricesLoading } : {}),
           peerPrices: peerPrices.filter((p) => p !== price),
           peers,
           // Judged on the product's own range: "one of these" products' prices aren't evidence.

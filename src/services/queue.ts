@@ -10,6 +10,7 @@
 //   - fair across users: within each of those two lanes, runs are taken round-robin by user (the
 //     one served longest ago goes next), so one person's many searches can't starve the others
 import type { RunTrigger } from "../db/repo/runs.ts";
+import type { SourceName } from "../sources/types.ts";
 import type { RunResult } from "./runs.ts";
 
 export const MAX_CONCURRENT_RUNS = 2;
@@ -20,6 +21,8 @@ export interface RunJob {
   trigger: RunTrigger;
   /** Nobody waits for it: it goes with the scheduled ones, whoever started it. */
   background?: boolean;
+  /** Sites this run leaves out, because they've had their share of requests (pacing.ts). */
+  skip?: readonly SourceName[];
 }
 
 export interface RunQueue {
@@ -30,6 +33,10 @@ export interface RunQueue {
   /** Runs not started yet; only those nobody waits for (scheduled, or behind an answer), or all. */
   waiting(which?: "schedule" | "all"): number;
   running(): number;
+  /** Every run waiting or running. */
+  jobs(): RunJob[];
+  /** Whether it has stopped (close). */
+  closed(): boolean;
   /** Resolves once nothing is waiting or running. */
   idle(): Promise<void>;
   /** Start nothing new; runs still waiting are refused. Running ones finish. */
@@ -100,11 +107,17 @@ export function createRunQueue(
     }
   };
 
-  return {
+  const queue: RunQueue = {
     run(job) {
       if (closed)
         return Promise.reject(new Error("Dealscope is stopping; the run wasn't started."));
       const running = active.get(job.searchId);
+      // Someone who asks gets every site, so a run without some isn't theirs to join.
+      if (running?.job.skip?.length && waited(job))
+        return running.promise.then(
+          () => queue.run(job),
+          () => queue.run(job),
+        );
       if (running) return running.promise;
       const queued = waitingFor(job.searchId);
       if (queued) {
@@ -131,6 +144,8 @@ export function createRunQueue(
     busy: (searchId) => active.has(searchId) || waitingFor(searchId) !== undefined,
     waiting: (which = "all") => scheduled.length + (which === "all" ? manual.length : 0),
     running: () => active.size,
+    closed: () => closed,
+    jobs: () => [...active.values(), ...manual, ...scheduled].map((e) => e.job),
     idle() {
       if (!active.size && !manual.length && !scheduled.length) return Promise.resolve();
       return new Promise((r) => idleWaiters.push(r));
@@ -143,4 +158,5 @@ export function createRunQueue(
       settle();
     },
   };
+  return queue;
 }

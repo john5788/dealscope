@@ -3,6 +3,7 @@
 // and their contexts, the owner's settings (live, so edits apply at once) and background hooks.
 // The executable builds one; tests build their own with fake sources.
 import type { Database } from "bun:sqlite";
+import { requestsInLastHour } from "../db/repo/usage.ts";
 import {
   applyInstancePatch,
   type InstanceConfig,
@@ -110,6 +111,16 @@ export function createEnv(o: EnvOptions): Env {
       },
     });
   const sources = o.sources ?? Object.values(SOURCES);
+  // One after another, each when no run is waiting or going.
+  let after: Promise<unknown> = Promise.resolve();
+  const later = (work: () => Promise<unknown>) => {
+    after = after
+      .then(() => env.queue.idle())
+      .then(() => (env.queue.closed() ? undefined : work()))
+      .catch((err: unknown) =>
+        o.log?.warn("the checks after a run failed", { error: String(err) }),
+      );
+  };
   const env: Env = {
     db: o.db,
     now,
@@ -131,7 +142,7 @@ export function createEnv(o: EnvOptions): Env {
     log: o.log,
     logFile: o.logFile,
     // Reads the environment when each run starts, so later changes (sources, lookups) apply.
-    queue: createRunQueue((job) => executeRun(runDeps(env), job), {
+    queue: createRunQueue((job) => executeRun({ ...runDeps(env), later }, job), {
       concurrency: o.runConcurrency ?? MAX_CONCURRENT_RUNS,
     }),
   };
@@ -167,6 +178,7 @@ export function runDeps(env: Env): RunDeps {
     contextFor: env.contextFor,
     owner: env.ownerLimits(),
     now: env.now,
+    hasRoom: (s) => !s.pace || requestsInLastHour(env.db, s.name, env.now()) < s.pace.perHour,
     budget: (name) => {
       const b = env.budget(name);
       const display = env.sources.find((s) => s.name === name)?.displayName ?? name;

@@ -5,7 +5,7 @@ import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
 import { bumpCatalogVersion, getModel, getModelByKey } from "../src/db/repo/catalog.ts";
-import { getAsking, purgeExpiredAsking } from "../src/db/repo/comps.ts";
+import { getAsking, outdateAsking, purgeExpiredAsking } from "../src/db/repo/comps.ts";
 import { insertSearch } from "../src/db/repo/searches.ts";
 import { setHome, setUserSourceLayer } from "../src/db/repo/settings.ts";
 import { recordAvailabilityCheck } from "../src/services/availability.ts";
@@ -13,6 +13,7 @@ import { applyMining } from "../src/services/catalog.ts";
 import { addClaim, withdrawClaim } from "../src/services/claims.ts";
 import {
   comparablesFor,
+  loadingPrices,
   refreshAskingForListings,
   refreshWantAsking,
   waitForAsking,
@@ -581,6 +582,64 @@ describe("a want's asking prices", () => {
     expect(calls).toBe(1);
     expect(view.refreshedAsking).toBe(true);
     expect(view.comparables?.asking?.summary.count).toBe(13);
+  });
+
+  test("while eBay is asked, scores say so; over a restart the last prices stand until it answers", async () => {
+    const ids = await observe(
+      me,
+      [500, 510, 520].map((p) => fenix(p)),
+    );
+    const { http } = fakeHttp(ebayAskingRoute(ASKING, NOW));
+    let answer!: () => void;
+    let calls = 0;
+    const env = {
+      db,
+      ebay: () => ({
+        source: {
+          comps: async (...args: Parameters<typeof ebay.comps>) => {
+            calls++;
+            await new Promise<void>((r) => {
+              answer = r;
+            });
+            return ebay.comps(...args);
+          },
+        },
+        ctx: ctx(http),
+      }),
+      now: () => new Date(NOW),
+    } as unknown as Env;
+    const scores = () =>
+      [
+        ...scoreListings(db, me, ids, {
+          query: null,
+          now: NOW,
+          loading: loadingPrices(env),
+        }).values(),
+      ].map((s) => !!s.pricesLoading);
+    expect(scores()).toEqual([false, false, false]);
+    const first = refreshAskingForListings(env, me, ids);
+    await Bun.sleep(1);
+    expect([...loadingPrices(env)]).toEqual([`${f51}|used`]);
+    expect(scores()).toEqual([true, true, true]);
+    answer();
+    await first;
+    expect(loadingPrices(env).size).toBe(0);
+    expect(scores()).toEqual([false, false, false]);
+
+    outdateAsking(db);
+    expect(getAsking(db, f51, "used", NOW)?.summary.count).toBe(13);
+    const again = refreshAskingForListings(env, me, ids);
+    await Bun.sleep(1);
+    expect(calls).toBe(2);
+    expect(scores()).toEqual([false, false, false]); // judged on the last prices meanwhile
+    answer();
+    await again;
+    // Up to date now: not asked again.
+    expect(await refreshAskingForListings(env, me, ids)).toBe(0);
+    // Another release's shape isn't read.
+    db.run("UPDATE comps_cache SET summary_json = json_set(summary_json, '$.shape', 99)");
+    outdateAsking(db);
+    expect(getAsking(db, f51, "used", NOW)).toBeNull();
   });
 
   test("an assistant's call waits only so long for eBay; the fetch goes on", async () => {

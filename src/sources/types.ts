@@ -143,9 +143,9 @@ export interface Source<S = unknown> {
   keepsBeyondRadius?(settings: S): boolean;
   /**
    * For a site that refuses requests when they come too fast: how many an hour the runs nobody
-   * waits for may bring it to, and how many one run usually makes (design §12).
+   * waits for may bring it to, and how many a run of so many pages makes (design §12).
    */
-  pace?: { perHour: number; perRun: number };
+  pace?: { perHour: number; perRun(pages: number): number };
   /** What its details never include, said wherever they're shown ("no description logged out"). */
   detailsLimit?: string;
 }

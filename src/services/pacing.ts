@@ -13,11 +13,11 @@ import type { Source } from "../sources/types.ts";
 import type { Env } from "./env.ts";
 import { effectiveFor } from "./runs.ts";
 
-/** Whether a run of this search would send the site requests now. */
-function uses(env: Env, userId: number, searchId: number, s: Source<unknown>): boolean {
+/** How many pages a run of this search would ask the site for now; 0 when it wouldn't. */
+function pagesOf(env: Env, userId: number, searchId: number, s: Source<unknown>): number {
   const search = getSearch(env.db, userId, searchId);
-  if (!search || sourceHold(getSourceHealth(env.db, s.name), env.now())) return false;
-  if (env.budget(s.name).exhausted || !s.configured(env.contextFor(s.name).env).ok) return false;
+  if (!search || sourceHold(getSourceHealth(env.db, s.name), env.now())) return 0;
+  if (env.budget(s.name).exhausted || !s.configured(env.contextFor(s.name).env).ok) return 0;
   try {
     const eff = effectiveFor(
       s,
@@ -26,28 +26,49 @@ function uses(env: Env, userId: number, searchId: number, s: Source<unknown>): b
       getUserSourceLayers(env.db, userId).get(s.name),
       SearchParamsSchema.parse(JSON.parse(search.params_json)),
     );
-    return eff.enabled && s.ready?.({ location: eff.location, settings: eff.options }).ok !== false;
+    const ready = s.ready?.({ location: eff.location, settings: eff.options }).ok !== false;
+    return eff.enabled && ready ? eff.maxPages : 0;
   } catch {
-    return false;
+    return 0;
   }
 }
 
+/** The sites one run has to leave for later, and whether others are left for it to search. */
+export interface Turn {
+  full: Source<unknown>[];
+  others: boolean;
+  /** It runs, without the full ones: count its requests to the rest. */
+  take(): void;
+}
+
 /**
- * Take room for one more run now: null when there is, or the name of the site it has to wait for.
- * Counts what each site was sent in the last hour, the runs already queued, and those taken here.
+ * Looks at each run's turn: which sites have had their share of requests this hour. Counts what each
+ * was sent in the last hour, the runs already queued, and those taken here. A run that alone takes
+ * more than the share goes when the site has had none.
  */
-export function pacer(env: Env): (userId: number, searchId: number) => string | null {
-  const paced = env.sources.flatMap((s) => {
-    if (!s.pace) return [];
-    const queued = env.queue.waiting() + env.queue.running();
-    const used = requestsInLastHour(env.db, s.name, env.now()) + queued * s.pace.perRun;
-    return [{ source: s, pace: s.pace, left: s.pace.perHour - used }];
-  });
+export function pacer(env: Env): (userId: number, searchId: number) => Turn {
+  const left = new Map<Source<unknown>, number>();
+  const cost = (userId: number, searchId: number, s: Source<unknown>) => {
+    const pages = s.pace ? pagesOf(env, userId, searchId, s) : 0;
+    return pages && s.pace ? Math.min(s.pace.perRun(pages), s.pace.perHour) : 0;
+  };
+  for (const s of env.sources) {
+    if (!s.pace) continue;
+    const queued = env.queue
+      .jobs()
+      .filter((j) => !j.skip?.includes(s.name))
+      .reduce((n, j) => n + cost(j.userId, j.searchId, s), 0);
+    left.set(s, s.pace.perHour - requestsInLastHour(env.db, s.name, env.now()) - queued);
+  }
   return (userId, searchId) => {
-    const needed = paced.filter((p) => uses(env, userId, searchId, p.source));
-    const full = needed.find((p) => p.left < p.pace.perRun);
-    if (full) return full.source.displayName;
-    for (const p of needed) p.left -= p.pace.perRun;
-    return null;
+    const needs = [...left.keys()].map((s) => ({ s, n: cost(userId, searchId, s) }));
+    const full = needs.filter(({ s, n }) => n > (left.get(s) ?? 0)).map(({ s }) => s);
+    return {
+      full,
+      others: env.sources.some((s) => !full.includes(s) && pagesOf(env, userId, searchId, s) > 0),
+      take: () => {
+        for (const { s, n } of needs) if (!full.includes(s)) left.set(s, (left.get(s) ?? 0) - n);
+      },
+    };
   };
 }

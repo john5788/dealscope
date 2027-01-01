@@ -3,6 +3,7 @@
 import { z } from "zod";
 import {
   ASKING_WAIT_MS,
+  loadingPrices,
   refreshAskingForListings,
   waitForAsking,
 } from "../services/comparables.ts";
@@ -366,7 +367,15 @@ export const getResults = op({
       },
       ctx.at,
     );
-    const get = () => results(ctx.env.db, ctx.caller.userId, i, ctx.at, ctx.env.rankingWeights());
+    const get = () =>
+      results(
+        ctx.env.db,
+        ctx.caller.userId,
+        i,
+        ctx.at,
+        ctx.env.rankingWeights(),
+        loadingPrices(ctx.env),
+      );
     const ids = get().items.map((x) => x.listingId);
     const pricesPending = await waitForAsking(
       refreshAskingForListings(ctx.env, ctx.caller.userId, ids),

@@ -2,6 +2,8 @@
 // Ranking (design §11): one pure function. A base deal score (0–100) from relevance, price
 // against comparables, condition and shipping, then adjustments from your marks, feedback,
 // friends, wants, rules and market knowledge. Every point comes with a reason.
+
+import { priceChange } from "./derive.ts";
 import {
   type FactualReason,
   isFactual,
@@ -139,6 +141,11 @@ export interface RankInput {
   relevanceQueries?: readonly string[];
   /** The comparable range in use (design §8), or null. */
   comparable: { typical: number; low: number; high: number; count: number; label: string } | null;
+  /**
+   * eBay's asking prices for its product are being fetched now, and it's judged without them: on
+   * the other results, or on an estimate from a few listings.
+   */
+  pricesLoading?: boolean;
   /** Other results' prices (accessories, wanted ads and $0 left out), for when there are no comparables. */
   peerPrices: readonly number[];
   /** What the results say those prices are of (see readPrices); without it, their middle is compared with. */
@@ -191,6 +198,8 @@ export interface Score {
   parts: ScorePart[];
   /** The comparable price it was judged against, when there was one (shown for auctions). */
   typical?: { price: number; label: string };
+  /** eBay's prices for its product are still being fetched, so the score may change. */
+  pricesLoading?: boolean;
 }
 
 /**
@@ -295,6 +304,9 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
   const priceReasons: string[] = [];
   const priceWarnings: string[] = [];
   let typical: Score["typical"];
+  const unknownYet = input.pricesLoading
+    ? "eBay's prices for it are still loading"
+    : "no comparables yet";
   if (input.price === null) {
     pricePoints = w.noPrice;
     priceWarnings.push("no price");
@@ -377,7 +389,7 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
           ? `not compared with the other results: the title says “${peer.item}”, which these sell for the item`
           : peer.kind === "cheaper"
             ? "priced and worded like the cheaper of these results: likely a part or another kind of item"
-            : `compared with the other results: no comparables yet, counting ${Math.round(share * peer.likely * 100)}%: prices vary a lot, so as far as it's likely one of the dearer ones`,
+            : `compared with the other results: ${unknownYet}, counting ${Math.round(share * peer.likely * 100)}%: prices vary a lot, so as far as it's likely one of the dearer ones`,
       );
     } else if (against && peer?.kind === "part") {
       pricePoints =
@@ -415,14 +427,14 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       if (against.text) {
         const diff = against.price - total;
         priceReasons.push(
-          `${what}${money(Math.abs(diff))} ${diff >= 0 ? "under" : "over"} ${against.text}${counting}`,
+          `${what}${money(Math.abs(diff))} ${diff >= 0 ? "under" : "over"} ${against.text}${counting}${input.pricesLoading ? `; ${unknownYet}` : ""}`,
         );
       } else {
-        priceReasons.push(`compared with the other results: no comparables yet${counting}`);
+        priceReasons.push(`compared with the other results: ${unknownYet}${counting}`);
       }
     } else {
       pricePoints = w.priceNeutral;
-      priceReasons.push("no comparables yet");
+      priceReasons.push(unknownYet);
     }
   }
   const priceLabel = priceWarnings[0] ?? priceReasons[0] ?? "price";
@@ -533,7 +545,7 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     !input.auction &&
     input.price !== null &&
     input.firstPrice !== null &&
-    input.price < input.firstPrice
+    priceChange(input.firstPrice, input.price) === "price_drop"
   ) {
     const drop = input.firstPrice - input.price;
     const pct = drop / input.firstPrice;
@@ -660,5 +672,6 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     warnings,
     parts,
     ...(typical ? { typical } : {}),
+    ...(input.pricesLoading ? { pricesLoading: true } : {}),
   };
 }

@@ -72,6 +72,12 @@ export function ownerLimits(config: SourceConfigInput): OwnerLimits {
 const MIN_INTERVAL_MS: Partial<Record<SourceName, number>> = { ebay: 250 };
 
 /**
+ * Requests to one source that may be going at once: one, except for eBay's API, where one slow
+ * answer would hold up every search and every price waiting behind it. The gap above still holds.
+ */
+const CONCURRENT: Partial<Record<SourceName, number>> = { ebay: 3 };
+
+/**
  * One HTTP client per source, kept for the life of the process so its pacing holds across runs.
  * Pass a function for the source settings to pick up the owner's edits as they happen.
  */
@@ -88,9 +94,11 @@ export function createSourceContexts(
     if (!http) {
       const onRequest = hooks.onRequest;
       const minIntervalMs = MIN_INTERVAL_MS[name];
+      const concurrent = CONCURRENT[name];
       http = createHttpClient({
         source: name,
         ...(minIntervalMs !== undefined ? { minIntervalMs } : {}),
+        ...(concurrent !== undefined ? { concurrent } : {}),
         ...(onRequest ? { onRequest: () => onRequest(name) } : {}),
       });
       clients.set(name, http);

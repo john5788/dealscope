@@ -20,7 +20,7 @@ import { openDatabase } from "./db/connection.ts";
 import { MigrationError, migrate } from "./db/migrate.ts";
 import { catalogVersion } from "./db/repo/catalog.ts";
 import { staleListings } from "./db/repo/classifications.ts";
-import { clearAsking, purgeExpiredAsking } from "./db/repo/comps.ts";
+import { outdateAsking, purgeExpiredAsking } from "./db/repo/comps.ts";
 import { Home, resolveHomeLocation } from "./home.ts";
 import { createLogger, rotateLogs } from "./log.ts";
 import { OPS } from "./ops/registry.ts";
@@ -130,8 +130,8 @@ async function main(argv: string[]): Promise<number | undefined> {
     const interrupted = recoverInterruptedRuns(db);
     if (interrupted) log.warn("marked interrupted runs as failed", { runs: interrupted });
     // Cached asking prices were sorted and grouped by the release that fetched them; they're
-    // fetched again when next shown.
-    clearAsking(db);
+    // fetched again when next shown, and used until then.
+    outdateAsking(db);
     // Listings classified under older matching rules are sorted again with this release's.
     try {
       const stale = staleListings(db, catalogVersion(db)).length;

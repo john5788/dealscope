@@ -89,6 +89,9 @@ export interface CompsTarget {
   condition: CompCondition;
 }
 
+/** A product's prices in one condition, as a key. */
+export const pricesKey = (t: CompsTarget): string => `${t.modelId}|${t.condition}`;
+
 /** New is new; open box, refurbished and every other grade is used (the owner's rule). */
 export const conditionGroup = (c: string | null | undefined): CompCondition =>
   c === "new" ? "new" : "used";

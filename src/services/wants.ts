@@ -490,6 +490,8 @@ export interface WantResult extends WantMatch {
   warnings: string[];
   /** The comparable price it was judged against, when there was one. */
   typical: { price: number; label: string } | null;
+  /** eBay's prices for its product are still being fetched. */
+  pricesLoading: boolean;
   /** How the score was reached, part by part. */
   parts: ScorePart[];
 }
@@ -525,7 +527,7 @@ export function wantResults(
   wantId: number,
   now: string,
   weights?: RankingWeights,
-  opts: { includeGone?: boolean } = {},
+  opts: { includeGone?: boolean; loading?: ReadonlySet<string> } = {},
 ): WantResult[] {
   const all = wantMatches(db, userId, wantId);
   const matches = opts.includeGone ? all : stillUp(db, all, now);
@@ -540,6 +542,7 @@ export function wantResults(
       wantLevels: levels,
       now,
       ...(weights ? { weights } : {}),
+      ...(opts.loading ? { loading: opts.loading } : {}),
     },
   );
   return matches
@@ -552,6 +555,7 @@ export function wantResults(
         reasons: s?.reasons ?? m.reasons,
         warnings: s?.warnings ?? [],
         typical: s?.typical ?? null,
+        pricesLoading: !!s?.pricesLoading,
         parts: s?.parts ?? [],
       };
     })

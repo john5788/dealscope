@@ -79,6 +79,13 @@ export interface RunDeps {
   requestCatalogLookup?: (phrase: string) => boolean;
   /** Step 7, on by default. */
   availabilityPass?: boolean;
+  /**
+   * For a run nobody waits for: does its availability pass later, when no run is left, so the checks
+   * don't keep the next search waiting.
+   */
+  later?: (work: () => Promise<unknown>) => void;
+  /** Whether a site may be sent one more request by something nobody waits for (pacing.ts). */
+  hasRoom?: (source: Source<unknown>) => boolean;
   /** Given new listings' photo URLs after the run, to fetch in the background (design §12). */
   prewarmImages?: (urls: string[]) => void;
   /** Why a source's shared request budget stops it now, or null (design §12). */
@@ -435,19 +442,23 @@ function writeChanges(
   return count;
 }
 
+export interface RunRequest {
+  userId: number;
+  searchId: number;
+  trigger: RunTrigger;
+  /** Nobody waits for it. */
+  background?: boolean;
+  /** Sites it leaves out, because they've had their share of requests for now. */
+  skip?: readonly SourceName[];
+}
+
 /** Run a search now. The caller passes the user it acts for; the search must be theirs. */
-export function executeRun(
-  deps: RunDeps,
-  req: { userId: number; searchId: number; trigger: RunTrigger },
-): Promise<RunResult> {
+export function executeRun(deps: RunDeps, req: RunRequest): Promise<RunResult> {
   // Requests the run makes count as its user's (design §12).
   return actingFor(req.userId, () => run(deps, req));
 }
 
-async function run(
-  deps: RunDeps,
-  req: { userId: number; searchId: number; trigger: RunTrigger },
-): Promise<RunResult> {
+async function run(deps: RunDeps, req: RunRequest): Promise<RunResult> {
   const { db } = deps;
   const clock = deps.now ?? (() => new Date());
   const iso = () => clock().toISOString();
@@ -500,7 +511,11 @@ async function run(
           () => effectiveFor(s, deps, user, layers.get(s.name), params),
           brands,
           holdFor(s.name),
-          deps.budget?.(s.name) ?? null,
+          (req.skip?.includes(s.name)
+            ? `${s.displayName} has had its share of requests for now; a later run searches it.`
+            : null) ??
+            deps.budget?.(s.name) ??
+            null,
         ),
       ),
     );
@@ -628,25 +643,48 @@ async function run(
       const fresh = newListingImages(db, req.userId, runId);
       if (fresh.length) deps.prewarmImages(fresh);
     }
-    if (deps.availabilityPass !== false) {
-      result.availability = await availabilityPass(
+    const checks = (may: (name: SourceName) => boolean) =>
+      availabilityPass(
         {
           db,
           sources: deps.sources,
           contextFor: deps.contextFor,
-          enabled: (n) => deps.owner[n]?.enabled !== false,
+          enabled: (n) => deps.owner[n]?.enabled !== false && may(n),
           now: clock,
         },
         search.id,
       );
+    const later = req.background ? deps.later : undefined;
+    if (deps.availabilityPass !== false && later) {
+      later(() =>
+        actingFor(req.userId, async () => {
+          const from = performance.now();
+          const { checked } = await checks((n) => {
+            const s = deps.sources.find((x) => x.name === n);
+            return !s || deps.hasRoom?.(s) !== false;
+          });
+          deps.log?.info?.("checks after a run", {
+            searchId: search.id,
+            run: runId,
+            checksMs: Math.round(performance.now() - from),
+            checked,
+          });
+        }),
+      );
+    } else if (deps.availabilityPass !== false) {
+      result.availability = await checks(() => true);
     }
     deps.log?.info?.("run times", {
       searchId: search.id,
       run: runId,
       searchMs: Math.round(searched - started),
       writeMs: Math.round(written - searched),
-      checksMs: Math.round(performance.now() - written),
-      checked: result.availability.checked,
+      ...(later
+        ? {}
+        : {
+            checksMs: Math.round(performance.now() - written),
+            checked: result.availability.checked,
+          }),
     });
     return result;
   } catch (err) {

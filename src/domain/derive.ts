@@ -148,15 +148,22 @@ export function priceState(history: readonly PricePoint[], runId?: number): Pric
     inRun,
     previous,
     droppedThisRun: priceChange(previous, inRun ?? null) === "price_drop",
-    dropOverall: current !== null && first !== null && current < first,
+    dropOverall: priceChange(first, current) === "price_drop",
   };
 }
 
+/** A change under $1, or under 1%, says nothing: sellers' tools move prices by a cent. */
+const MIN_CHANGE = 1;
+const MIN_CHANGE_SHARE = 0.01;
+
+/** Whether a price went down or up by enough to mention. */
 export function priceChange(
   previous: number | null | undefined,
   next: number | null | undefined,
 ): "price_drop" | "price_rise" | null {
-  if (previous == null || next == null || previous === next) return null;
+  if (previous == null || next == null) return null;
+  const by = Math.round(Math.abs(next - previous) * 100) / 100;
+  if (by < MIN_CHANGE || by < previous * MIN_CHANGE_SHARE) return null;
   return next < previous ? "price_drop" : "price_rise";
 }
 

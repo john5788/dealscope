@@ -75,6 +75,8 @@ export interface ResultItem {
   buying: Buying | null;
   /** The comparable price it was judged against: an auction's row says "usually ~$X". */
   typical: { price: number; label: string } | null;
+  /** eBay's prices for its product are still being fetched. */
+  pricesLoading: boolean;
   /** How the score was reached, part by part: the score's tooltip. */
   scoreParts: ScorePart[];
   /** In a want's results: match, likely or mismatch. */
@@ -106,6 +108,7 @@ function base(
   q: ResultsQuery,
   now: string,
   weights?: RankingWeights,
+  loading: ReadonlySet<string> = NONE,
 ) {
   if (q.searchId !== undefined && q.wantId !== undefined) {
     throw new ServiceError(
@@ -120,6 +123,7 @@ function base(
       query: null,
       now,
       ...(weights ? { weights } : {}),
+      loading,
     });
     return {
       latestRun: null,
@@ -142,6 +146,7 @@ function base(
           reasons: s?.reasons ?? [],
           warnings: s?.warnings ?? [],
           typical: s?.typical ?? null,
+          pricesLoading: !!s?.pricesLoading,
           scoreParts: s?.parts ?? [],
         };
       }),
@@ -153,6 +158,7 @@ function base(
       now,
       sort: "score",
       ...(weights ? { weights } : {}),
+      loading,
     });
     const hidden = hiddenListings(db, q.searchId);
     const wrong = wrongInSearch(db, q.searchId);
@@ -175,6 +181,7 @@ function base(
         reasons: l.reasons,
         warnings: l.warnings,
         typical: l.typical,
+        pricesLoading: l.pricesLoading,
         scoreParts: l.parts,
       })),
     };
@@ -186,7 +193,10 @@ function base(
     throw new ServiceError(
       "This want is archived, so it has no results now; its snapshot says what it had found. Restore it with restore_want.",
     );
-  const matches = wantResults(db, userId, wantId, now, weights, { includeGone: true });
+  const matches = wantResults(db, userId, wantId, now, weights, {
+    includeGone: true,
+    loading,
+  });
   const gone = goneAmong(
     db,
     matches.map((w) => w.listingId),
@@ -212,10 +222,14 @@ function base(
       reasons: w.reasons,
       warnings: w.warnings,
       typical: w.typical,
+      pricesLoading: w.pricesLoading,
       scoreParts: w.parts,
     })),
   };
 }
+
+/** No prices being fetched. */
+const NONE: ReadonlySet<string> = new Set();
 
 interface Ranked {
   latestRun: Results["latestRun"];
@@ -232,10 +246,12 @@ function rankedItems(
   q: Pick<ResultsQuery, "searchId" | "wantId">,
   now: string,
   weights?: RankingWeights,
+  loading: ReadonlySet<string> = NONE,
 ): Ranked {
   const { searchId, wantId } = q;
-  return remember(db, ["results", userId, { searchId, wantId }, weights ?? null], now, () => {
-    const value = rankNow(db, userId, { searchId, wantId }, now, weights);
+  const key = ["results", userId, { searchId, wantId }, weights ?? null, [...loading].sort()];
+  return remember(db, key, now, () => {
+    const value = rankNow(db, userId, { searchId, wantId }, now, weights, loading);
     return {
       value,
       size: value.items.length,
@@ -250,8 +266,9 @@ function rankNow(
   q: Pick<ResultsQuery, "searchId" | "wantId">,
   now: string,
   weights?: RankingWeights,
+  loading: ReadonlySet<string> = NONE,
 ): Ranked {
-  const b = base(db, userId, q, now, weights);
+  const b = base(db, userId, q, now, weights, loading);
   const ids = b.rows.map((r) => r.listingId);
   const listings = getListings(db, ids);
   const raws = rawJsonFor(db, ids);
@@ -325,10 +342,11 @@ export async function rankAhead(
   views: readonly Pick<ResultsQuery, "searchId" | "wantId">[],
   now: string,
   weights?: RankingWeights,
+  loading: ReadonlySet<string> = NONE,
 ): Promise<void> {
   for (const v of views) {
     try {
-      rankedItems(db, userId, v, now, weights);
+      rankedItems(db, userId, v, now, weights, loading);
     } catch {
       // Deleted or archived since: the call itself reads what there is then.
     }
@@ -342,8 +360,9 @@ export function results(
   q: ResultsQuery & { groupByProduct?: boolean | undefined },
   now: string,
   weights?: RankingWeights,
+  loading: ReadonlySet<string> = NONE,
 ): Results {
-  const ranked = rankedItems(db, userId, q, now, weights);
+  const ranked = rankedItems(db, userId, q, now, weights, loading);
   const items = ranked.items.filter(
     (i) =>
       (q.includeHidden || !i.hidden) &&

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Pure formatting and labelling for the views: prices, ages, badges, tags, sort cycling. No DOM,
 // so these are tested on their own.
+import { priceChange } from "../domain/derive.ts";
 import type { OpOutput } from "./api.ts";
 
 export type ResultItem = OpOutput<"get_results">["items"][number];
@@ -219,9 +220,12 @@ export function distanceText(i: {
 
 /** The tag beside the price: the change from the price before (this run, in a search). */
 export function priceTag(i: ResultItem): { text: string; kind: "drop" | "rise" } | null {
-  if (i.price === null || i.previousPrice === null || i.price === i.previousPrice) return null;
-  const d = i.price - i.previousPrice;
-  return d < 0 ? { text: `↓ ${money(-d)}`, kind: "drop" } : { text: `↑ ${money(d)}`, kind: "rise" };
+  const change = priceChange(i.previousPrice, i.price);
+  if (!change || i.price === null || i.previousPrice === null) return null;
+  const d = money(Math.abs(i.price - i.previousPrice));
+  return change === "price_drop"
+    ? { text: `↓ ${d}`, kind: "drop" }
+    : { text: `↑ ${d}`, kind: "rise" };
 }
 
 /** The score, and "was N" when your own adjustments moved it (design §13). */

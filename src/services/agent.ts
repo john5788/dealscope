@@ -10,9 +10,14 @@ import { listRuns } from "../db/repo/runs.ts";
 import { getSearch, listSearches } from "../db/repo/searches.ts";
 import { listWants } from "../db/repo/wants.ts";
 import { part, unmeasured } from "../db/timing.ts";
-import { latestRun } from "../domain/derive.ts";
+import { latestRun, priceChange } from "../domain/derive.ts";
 import { sameItems } from "../domain/same-item.ts";
-import { ASKING_WAIT_MS, refreshAskingForWants, waitForAsking } from "./comparables.ts";
+import {
+  ASKING_WAIT_MS,
+  loadingPrices,
+  refreshAskingForWants,
+  waitForAsking,
+} from "./comparables.ts";
 import { listingPricing, postedLocally, pricingData } from "./comps.ts";
 import type { Env } from "./env.ts";
 import { pacer } from "./pacing.ts";
@@ -97,7 +102,13 @@ export interface FindDealsResult {
    */
   asOf: string | null;
   /** Searches over maxAgeHours old, running now behind this answer: the next call has their news. */
-  refreshing: { searchId: number; name: string; lastRunAt: string | null }[];
+  refreshing: {
+    searchId: number;
+    name: string;
+    lastRunAt: string | null;
+    /** Sites this run leaves out, which have had their share of requests: a later one searches them. */
+    without?: string[];
+  }[];
   /** With wait: the searches run before answering. */
   refreshed: { searchId: number; name: string; status: string; error: string | null }[];
   notRefreshed: { searchId: number; name: string; reason: string }[];
@@ -171,17 +182,23 @@ interface Target {
   searchId: number;
   name: string;
   lastRunAt: string | null;
+  /** When a run last searched the sites with a pace of their own (pacing.ts), or "". */
+  lastPacedAt: string;
 }
 
 /** What find_deals reads: every saved search and active want's, the least recently run first. */
 function targets(env: Env, userId: number): Target[] {
+  const paced = env.sources.filter((s) => s.pace).map((s) => s.name);
   return runAllTargets(env.db, userId)
     .map((searchId) => {
-      const last = latestRun(listRuns(env.db, searchId));
+      const runs = listRuns(env.db, searchId);
+      const last = latestRun(runs);
+      const full = latestRun(runs.filter((r) => paced.every((p) => r.completeSources.includes(p))));
       return {
         searchId,
         name: getSearch(env.db, userId, searchId)?.name ?? `search ${searchId}`,
         lastRunAt: last?.finishedAt ?? last?.startedAt ?? null,
+        lastPacedAt: full?.startedAt ?? "",
       };
     })
     .sort((a, b) => (a.lastRunAt ?? "").localeCompare(b.lastRunAt ?? ""));
@@ -189,26 +206,39 @@ function targets(env: Env, userId: number): Target[] {
 
 type Refresh = Pick<FindDealsResult, "refreshing" | "refreshed" | "notRefreshed">;
 
-/** Start the stale searches' runs, as fast as the sites allow, and don't wait for them. */
+/**
+ * Start the stale searches' runs and don't wait for them. A site that's had its share of requests is
+ * left out of the rest, and goes first to those that have gone without it longest.
+ */
 function startRefresh(env: Env, userId: number, stale: readonly Target[]): Refresh {
   const out: Refresh = { refreshing: [], refreshed: [], notRefreshed: [] };
-  const waitsFor = pacer(env);
-  for (const t of stale) {
-    const site = env.queue.busy(t.searchId) ? null : waitsFor(userId, t.searchId);
-    if (site !== null) {
+  const turnOf = pacer(env);
+  for (const t of stale.toSorted((a, b) => a.lastPacedAt.localeCompare(b.lastPacedAt))) {
+    const { searchId, name, lastRunAt } = t;
+    const turn = env.queue.busy(searchId) ? null : turnOf(userId, searchId);
+    const without = turn?.full.map((s) => s.displayName) ?? [];
+    if (without.length && !turn?.others) {
       out.notRefreshed.push({
-        searchId: t.searchId,
-        name: t.name,
-        reason: `${site} has had its share of requests for now; a later call or the schedule runs it, or searches → run if it matters`,
+        searchId,
+        name,
+        reason: `${without.join(" and ")} has had its share of requests for now; a later call or the schedule runs it, or searches → run if it matters`,
       });
       continue;
     }
-    out.refreshing.push(t);
+    turn?.take();
+    out.refreshing.push({ searchId, name, lastRunAt, ...(without.length ? { without } : {}) });
+    const skip = turn?.full.map((s) => s.name) ?? [];
     unmeasured(() =>
-      env.queue.run({ userId, searchId: t.searchId, trigger: "agent", background: true }),
+      env.queue.run({
+        userId,
+        searchId,
+        trigger: "agent",
+        background: true,
+        ...(skip.length ? { skip } : {}),
+      }),
     ).catch((err: unknown) =>
       env.log?.warn("refreshing a search behind find_deals failed", {
-        searchId: t.searchId,
+        searchId,
         error: String(err),
       }),
     );
@@ -288,6 +318,7 @@ export async function findDeals(
 
   const now = env.now().toISOString();
   const weights = env.rankingWeights();
+  const loading = loadingPrices(env);
   const read = () => ({
     activeWants: listWants(db, userId).filter((x) => x.status === "active"),
     saved: listSearches(db, userId, { kind: "saved" }),
@@ -297,13 +328,18 @@ export async function findDeals(
     ...ahead.activeWants.map((w) => ({ wantId: w.id })),
     ...ahead.saved.map((s) => ({ searchId: s.id })),
   ];
-  await rankAhead(db, userId, views, now, weights);
+  await rankAhead(db, userId, views, now, weights, loading);
   const { activeWants, saved } = read();
   const previousCursor = Number(getAgentState(db, userId, CURSOR_KEY) ?? 0) || 0;
   const cursor = newestChangeId(db, userId);
   // What changed since the assistant last looked, per listing.
   const changed = new Map<number, Set<string>>();
   for (const c of listChanges(db, userId, { sinceId: previousCursor, limit: 5000 })) {
+    // Releases before 4.1.0 logged changes of a cent.
+    const small =
+      (c.kind === "price_drop" || c.kind === "price_rise") &&
+      priceChange(c.oldValue, c.newValue) === null;
+    if (small) continue;
     const kinds = changed.get(c.listingId) ?? new Set<string>();
     kinds.add(c.kind);
     changed.set(c.listingId, kinds);
@@ -347,7 +383,12 @@ export async function findDeals(
     if (level === "likely" && !why.some((w) => w.includes("likely")))
       why.push("likely match: check the details");
     if (!reviewed) why.push("not reviewed by you yet");
-    if (!isJudged(i)) why.push("price not judged: no comparable prices for it yet");
+    if (!isJudged(i))
+      why.push(
+        i.pricesLoading
+          ? "price not judged yet: eBay's prices for it are still loading"
+          : "price not judged: no comparable prices for it yet",
+      );
     return why;
   };
   const take = (
@@ -391,7 +432,7 @@ export async function findDeals(
   );
   // 1. Wants: new or likely matches, drops and targets met, and matches the assistant hasn't judged.
   for (const w of activeWants) {
-    const r = results(db, userId, { wantId: w.id, hidePassed: true }, now, weights);
+    const r = results(db, userId, { wantId: w.id, hidePassed: true }, now, weights, loading);
     take(
       r.items.filter((i) => i.level === "match" || i.level === "likely"),
       { want: { id: w.id, name: w.name } },
@@ -401,7 +442,7 @@ export async function findDeals(
   }
   // 2. Saved searches: new and dropped listings, targets met, and the best ones not judged yet.
   for (const s of saved) {
-    const r = results(db, userId, { searchId: s.id, hidePassed: true }, now, weights);
+    const r = results(db, userId, { searchId: s.id, hidePassed: true }, now, weights, loading);
     const unreviewed = new Set(
       r.items
         .filter((i) => !i.gone && !i.hidden)
@@ -416,7 +457,7 @@ export async function findDeals(
     );
   }
   // 3. Your marked listings whose price just met your target.
-  const marked = results(db, userId, {}, now, weights).items.filter(
+  const marked = results(db, userId, {}, now, weights, loading).items.filter(
     (i) => i.targetMet && changed.get(i.listingId)?.has("target_met"),
   );
   take(marked, {}, () => true, PER_GROUP);

@@ -14,8 +14,11 @@ export interface CachedAsking {
   from: AskingFrom;
   /** Which of our own listings it counted. */
   listingIds: number[];
-  /** The live market it was made beside (marketKey): once that differs, it's out of date. */
-  market: string;
+  /**
+   * The live market it was made beside (marketKey): once that differs, it's out of date. Null after
+   * a restart (outdateAsking).
+   */
+  market: string | null;
   fetchedAt: string;
 }
 
@@ -32,14 +35,31 @@ export function putAsking(
      VALUES (?, ?, 'ebay_asking', ?, ?, ?)
      ON CONFLICT (model_id, condition, source) DO UPDATE SET
        summary_json = excluded.summary_json, fetched_at = excluded.fetched_at, expires_at = excluded.expires_at`,
-    [modelId, condition, JSON.stringify(value), at, expires],
+    [modelId, condition, JSON.stringify({ ...value, shape: ASKING_SHAPE }), at, expires],
   );
 }
 
-/** A fresh cached summary, or null. Expired rows are never returned. */
+/**
+ * The shape of a cached summary. Raise it when CachedAsking or AskingSummary changes, so a new
+ * release doesn't read an old one's rows.
+ */
+const ASKING_SHAPE = 1;
+
+/**
+ * At startup: every cached summary is out of date, since another release may have sorted its
+ * listings, and is made again when next shown. Until then it still says more than nothing, for its
+ * 6 hours. Rows in another shape go.
+ */
+export function outdateAsking(db: Database): void {
+  db.run("DELETE FROM comps_cache WHERE coalesce(json_extract(summary_json, '$.shape'), 1) <> ?", [
+    ASKING_SHAPE,
+  ]);
+  db.run("UPDATE comps_cache SET summary_json = json_set(summary_json, '$.market', null)");
+}
+
 /**
  * Drop cached asking prices: one product's in one condition, or all of them. A summary is only
- * as good as the sorting it was made with, so a catalog change or a new release makes it stale.
+ * as good as the sorting it was made with, so a catalog change makes it wrong.
  */
 export function clearAsking(db: Database, target?: { modelId: number; condition: string }): void {
   if (target)
@@ -50,6 +70,7 @@ export function clearAsking(db: Database, target?: { modelId: number; condition:
   else db.run("DELETE FROM comps_cache WHERE source = 'ebay_asking'");
 }
 
+/** A fresh cached summary, or null. Expired rows are never returned. */
 export function getAsking(
   db: Database,
   modelId: number,
@@ -63,8 +84,10 @@ export function getAsking(
     )
     .get(modelId, condition, now);
   if (!r) return null;
-  // Cached summaries are dropped at startup, so every row is in this release's shape.
-  const v = JSON.parse(r.json) as Omit<CachedAsking, "fetchedAt">;
+  // Rows in another shape are dropped at startup (outdateAsking).
+  const { shape: _, ...v } = JSON.parse(r.json) as Omit<CachedAsking, "fetchedAt"> & {
+    shape?: number;
+  };
   return { ...v, fetchedAt: r.fetchedAt };
 }
 

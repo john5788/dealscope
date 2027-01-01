@@ -15,6 +15,7 @@ import {
   comparables,
   listingPricing,
   needsEbayAsking,
+  pricesKey,
   pricingData,
   pricingTargets,
   refreshAsking,
@@ -175,13 +176,15 @@ const EMPTY_FOR_MS = 6 * 3600_000;
 interface FetchState {
   inFlight: Map<string, ReturnType<typeof refreshAsking>>;
   empty: Map<string, { until: number; market: string }>;
+  /** Products a refresh is fetching now or will next, and for how many refreshes. */
+  loading: Map<string, number>;
   failedAt: number | null;
 }
 const fetchStates = new WeakMap<object, FetchState>();
 function fetchState(db: object): FetchState {
   let s = fetchStates.get(db);
   if (!s) {
-    s = { inFlight: new Map(), empty: new Map(), failedAt: null };
+    s = { inFlight: new Map(), empty: new Map(), loading: new Map(), failedAt: null };
     fetchStates.set(db, s);
   }
   return s;
@@ -209,7 +212,7 @@ function fetchShared(
   t: CompsTarget,
 ): ReturnType<typeof refreshAsking> {
   const st = fetchState(env.db);
-  const k = `${t.modelId}|${t.condition}`;
+  const k = pricesKey(t);
   let p = st.inFlight.get(k);
   if (!p) {
     const zip = shippingZip(env, userId);
@@ -220,6 +223,13 @@ function fetchShared(
   }
   return p;
 }
+
+/** Products whose prices are fetched at the same time (eBay answers 3 requests at once). */
+const ASKING_AT_ONCE = 3;
+
+/** The products whose eBay asking prices are being fetched now (pricesKey). */
+export const loadingPrices = (env: Env): ReadonlySet<string> =>
+  new Set(fetchState(env.db).loading.keys());
 
 /** eBay, unless it failed a moment ago: then views go without for a while. */
 function askable(env: Env): ReturnType<Env["ebay"]> {
@@ -283,27 +293,49 @@ export async function refreshExpiredAsking(
   if (!ebay) return 0;
   const st = fetchState(env.db);
   const nowMs = () => env.now().getTime();
-  let n = 0;
   // Read again only after a fetch, when a run may have written meanwhile.
   let d = pricingData(env.db, env.now().toISOString());
-  for (const t of targets) {
-    if (n >= ASKING_FETCH_MAX) break;
-    const k = `${t.modelId}|${t.condition}`;
+  /** The live market it needs eBay's prices for, or null when it doesn't or eBay had none. */
+  const needs = (t: CompsTarget): string | null => {
     const market = needsEbayAsking(d, t);
-    if (market === null) continue;
-    const empty = st.empty.get(k);
-    if (empty && empty.until > nowMs() && empty.market === market) continue;
-    try {
-      const got = await part("waiting", () => fetchShared(env, ebay, userId, t));
-      if (got) st.empty.delete(k);
-      else st.empty.set(k, { until: nowMs() + EMPTY_FOR_MS, market });
-    } catch (err) {
-      logAskingFailure(env, err);
-      st.failedAt = nowMs();
-      return n;
+    const empty = st.empty.get(pricesKey(t));
+    return empty && empty.until > nowMs() && empty.market === market ? null : market;
+  };
+  const todo = targets.filter((t) => needs(t) !== null).slice(0, ASKING_FETCH_MAX);
+  const left = new Set(todo.map(pricesKey));
+  for (const k of left) st.loading.set(k, (st.loading.get(k) ?? 0) + 1);
+  const loaded = (k: string) => {
+    if (!left.delete(k)) return;
+    const others = (st.loading.get(k) ?? 1) - 1;
+    if (others > 0) st.loading.set(k, others);
+    else st.loading.delete(k);
+  };
+  let n = 0;
+  let failed = false;
+  const fetchNext = async (): Promise<void> => {
+    for (let t = todo.shift(); t && !failed; t = todo.shift()) {
+      const k = pricesKey(t);
+      const market = needs(t);
+      if (market !== null) {
+        try {
+          const got = await part("waiting", () => fetchShared(env, ebay, userId, t as CompsTarget));
+          if (got) st.empty.delete(k);
+          else st.empty.set(k, { until: nowMs() + EMPTY_FOR_MS, market });
+          d = pricingData(env.db, env.now().toISOString());
+          n++;
+        } catch (err) {
+          logAskingFailure(env, err);
+          st.failedAt = nowMs();
+          failed = true;
+        }
+      }
+      loaded(k);
     }
-    d = pricingData(env.db, env.now().toISOString());
-    n++;
+  };
+  try {
+    await Promise.all(Array.from({ length: ASKING_AT_ONCE }, fetchNext));
+  } finally {
+    for (const k of [...left]) loaded(k);
   }
   return n;
 }
@@ -337,7 +369,7 @@ export async function refreshAskingForWants(env: Env, userId: number): Promise<n
     const all = new Map<string, CompsTarget>();
     for (const w of listWants(env.db, userId).filter((x) => x.status === "active")) {
       for (const t of wantPricingTargets(env.db, userId, w.id, now)) {
-        const k = `${t.modelId}|${t.condition}`;
+        const k = pricesKey(t);
         if (!all.has(k)) all.set(k, t);
       }
     }

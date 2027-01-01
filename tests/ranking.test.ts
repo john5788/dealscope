@@ -496,6 +496,21 @@ describe("base score", () => {
     expect(s.reasons).toContain("compared with the other results: no comparables yet");
   });
 
+  test("while its prices are fetched, it says they're loading, with the same score", () => {
+    const over = { comparable: null, peerPrices: [500, 540, 560], price: 480 };
+    const s = rank(base({ ...over, pricesLoading: true }));
+    expect(s.reasons).toContain(
+      "compared with the other results: eBay's prices for it are still loading",
+    );
+    expect(s.value).toBe(rank(base(over)).value);
+  });
+
+  test("a cent off since first seen earns nothing", () => {
+    const s = rank(base({ price: 44.98, firstPrice: 44.99 }));
+    expect(s.reasons.join()).not.toContain("since first seen");
+    expect(s.value).toBe(rank(base({ price: 44.98, firstPrice: 44.98 })).value);
+  });
+
   test("an outlier is flagged, not rewarded", () => {
     const cheap = rank(base({ price: 250, outlier: true }));
     expect(cheap.warnings).toContain(

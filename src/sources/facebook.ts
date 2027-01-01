@@ -303,7 +303,8 @@ export const facebook: Source<FacebookSettings> = {
   capabilities: new Set(["search", "paging", "availability", "details"]),
   settings: facebookSettings,
   // It has refused requests after about 20 in an hour. This leaves one run's for someone who asks.
-  pace: { perHour: 16, perRun: 4 },
+  // A run asks for a token, then each page.
+  pace: { perHour: 15, perRun: (pages) => pages + 1 },
   configured: (env) =>
     env.facebook.docId
       ? { ok: true }

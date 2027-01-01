@@ -5,10 +5,12 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { getAgentState } from "../src/db/repo/agent-state.ts";
+import { insertChange } from "../src/db/repo/changes.ts";
 import { putDetails } from "../src/db/repo/listings.ts";
+import { addRequest } from "../src/db/repo/usage.ts";
 import { CURSOR_KEY, type FindDealsResult, type ListingPhotos } from "../src/services/agent.ts";
 import { T0 } from "./helpers/db.ts";
-import { item, page } from "./helpers/fake-source.ts";
+import { fakeSource, item, page } from "./helpers/fake-source.ts";
 import { opsWorld } from "./helpers/ops.ts";
 import { makeTempDir } from "./helpers/tmp.ts";
 
@@ -165,7 +167,7 @@ describe("find_deals", () => {
   test("the refresh behind it keeps to the pace a site allows, the oldest searches first", async () => {
     const { w, s, deals } = await world();
     for (const query of ["one", "two", "three"]) await w.call("create_search", w.owner, { query });
-    w.facebook.pace = { perHour: 8, perRun: 4 };
+    w.facebook.pace = { perHour: 8, perRun: () => 4 };
     w.env.now = () => new Date(Date.parse(T0) + 3 * HOUR);
     const r = await deals();
     expect(r.asOf).toBeNull();
@@ -178,6 +180,85 @@ describe("find_deals", () => {
       "garmin fenix",
       "three",
     ]);
+  });
+
+  test("only the site that's had its share is left out, and goes first to who went without", async () => {
+    const { w, s, deals } = await world();
+    const offerup = fakeSource("offerup");
+    w.env.sources = [w.facebook, offerup];
+    for (const query of ["one", "two"]) await w.call("create_search", w.owner, { query });
+    // A run asks for a token and 3 pages: room for one.
+    w.facebook.pace = { perHour: 7, perRun: (pages) => pages + 1 };
+    const sent = w.facebook.queries.length;
+    let now = Date.parse(T0) + 3 * HOUR;
+    w.env.now = () => new Date(now);
+    const r = await deals();
+    expect(r.notRefreshed).toEqual([]);
+    expect(r.refreshing.map((x) => [x.name, x.without])).toEqual([
+      ["one", undefined],
+      ["two", ["facebook"]],
+      ["garmin fenix", ["facebook"]],
+    ]);
+    await w.env.queue.idle();
+    expect(w.facebook.queries.length - sent).toBe(1);
+    expect(offerup.queries).toHaveLength(3);
+    // Its listings weren't looked for, so they aren't missing.
+    const left = await w.call<{ items: { missing: boolean }[] }>("get_results", w.owner, {
+      searchId: s.id,
+    });
+    expect(left.items).toHaveLength(5);
+    expect(left.items.every((i) => !i.missing)).toBe(true);
+    now += 3 * HOUR;
+    const next = await deals();
+    expect(next.refreshing.filter((x) => !x.without).map((x) => x.name)).toEqual(["two"]);
+    await w.env.queue.idle();
+  });
+
+  test("a run without some sites isn't the one a person's own run joins", async () => {
+    const { w, s, deals } = await world();
+    const offerup = fakeSource("offerup");
+    w.env.sources = [w.facebook, offerup];
+    w.facebook.pace = { perHour: 1, perRun: () => 1 };
+    addRequest(w.db, "facebook", 1, new Date(Date.parse(T0) + 3 * HOUR).toISOString());
+    w.env.now = () => new Date(Date.parse(T0) + 3 * HOUR);
+    let finish!: () => void;
+    offerup.script.push(
+      () =>
+        new Promise((r) => {
+          finish = () => r(page());
+        }),
+    );
+    const sent = w.facebook.queries.length;
+    expect((await deals()).refreshing[0]?.without).toEqual(["facebook"]);
+    const own = w.call("run_search", w.owner, { searchId: s.id });
+    finish();
+    await own;
+    expect(w.facebook.queries.length - sent).toBe(1);
+  });
+
+  test("a change of a cent isn't a price drop", async () => {
+    const { w, s, id, deals } = await world();
+    const since = (await deals()).cursor;
+    w.facebook.script.push(
+      page(item("a", 299.99), item("b", 248), item("c", 400), item("d", 500), item("e", 350)),
+    );
+    await w.call("run_search", w.owner, { searchId: s.id });
+    const log = await w.call<{ changes: unknown[] }>("whats_changed", w.owner, { since });
+    // $2 off $250 is under 1%.
+    expect(log.changes).toEqual([]);
+    // One logged by an earlier release isn't told either.
+    insertChange(w.db, {
+      userId: w.owner.userId,
+      searchId: s.id,
+      listingId: id("a"),
+      kind: "price_drop",
+      oldValue: 300,
+      newValue: 299.99,
+      runId: null,
+      createdAt: T0,
+    });
+    const r = await deals({ refresh: false });
+    expect(r.deals.flatMap((d) => d.why).filter((x) => x.includes("dropped"))).toEqual([]);
   });
 
   test("a price drop is logged with the old price and the new, and find_deals says by how much", async () => {

@@ -186,14 +186,20 @@ export function createScheduler(
       return result;
     }
     lastSkip = null;
-    const waitsFor = pacer(env);
+    const turnOf = pacer(env);
     for (const item of due) {
       if (env.queue.waiting("schedule") >= MAX_WAITING_SCHEDULED) {
         result.deferred++;
         continue;
       }
-      // Spread out, for a site that refuses requests when they come too fast.
-      const searchIds = item.searchIds.filter((id) => waitsFor(item.userId, id) === null);
+      // Spread out, for a site that refuses requests when they come too fast. Nobody is waiting, so
+      // it runs when it can search every site, rather than now without some.
+      const searchIds = item.searchIds.filter((id) => {
+        const turn = turnOf(item.userId, id);
+        if (turn.full.length) return false;
+        turn.take();
+        return true;
+      });
       if (searchIds.length < item.searchIds.length) result.deferred++;
       if (!searchIds.length) continue;
       queueItem({ ...item, searchIds });

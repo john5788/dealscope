@@ -52,6 +52,29 @@ const listingId = (sourceId: string) =>
     .get(sourceId)?.id ?? -1;
 
 describe("the pass after a run", () => {
+  test("behind an answer it waits until the runs are done, and for a site with room", async () => {
+    const s = search();
+    cl.script = [page(...ids("a", "b")), page(...ids("a")), page(...ids("a"))];
+    await run(s);
+    const left: (() => Promise<unknown>)[] = [];
+    let room = false;
+    const behind = () =>
+      executeRun(fakeDeps(db, [cl], { later: (work) => left.push(work), hasRoom: () => room }), {
+        userId: me,
+        searchId: s,
+        trigger: "agent",
+        background: true,
+      });
+    await behind();
+    expect(checked).toEqual([]);
+    await left.shift()?.();
+    expect(checked).toEqual([]); // the site has had its share
+    room = true;
+    await behind();
+    await left.shift()?.();
+    expect(checked).toEqual(["b"]);
+  });
+
   test("checks this search's missing listings: live stays missing (still up), gone is gone, unknown is neither", async () => {
     const s = search();
     cl.script = [page(...ids("a", "b", "c", "d")), page(...ids("a"))];

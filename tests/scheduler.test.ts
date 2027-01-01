@@ -311,7 +311,7 @@ describe("the scheduler", () => {
 
   test("runs are spread out for a site that refuses requests when they come too fast", async () => {
     const { w, scheduler, advance, at } = world();
-    w.facebook.pace = { perHour: 16, perRun: 4 };
+    w.facebook.pace = { perHour: 16, perRun: () => 4 };
     const c = await w.call<{ want: { id: number } }>("create_want", w.owner, {
       spec: "acme zap",
       scheduleMinutes: 120,

@@ -33,6 +33,8 @@ export interface HttpOptions {
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** Minimum gap between the starts of two requests. */
   minIntervalMs?: number;
+  /** Requests that may be going at once (1). */
+  concurrent?: number;
   timeoutMs?: number;
   /** Retries for network errors, 5xx and 429. */
   retries?: number;
@@ -101,14 +103,18 @@ export function createHttpClient(opts: HttpOptions): HttpClient {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = opts.now ?? (() => Date.now());
 
-  let queue: Promise<unknown> = Promise.resolve();
+  const concurrent = opts.concurrent ?? 1;
+  let going = 0;
+  const waiting: (() => void)[] = [];
   let lastStart = Number.NEGATIVE_INFINITY;
 
   const once = async (req: HttpRequest): Promise<HttpResponse> => {
-    const wait = lastStart + minInterval - now();
+    // Taken before waiting, so requests going at once keep the gap between them too.
+    const start = Math.max(now(), lastStart + minInterval);
+    lastStart = start;
+    const wait = start - now();
     if (wait > 0) await sleep(wait);
     opts.onRequest?.();
-    lastStart = now();
     const init: RequestInit = {
       method: req.method ?? "GET",
       headers: req.headers ?? {},
@@ -168,11 +174,18 @@ export function createHttpClient(opts: HttpOptions): HttpClient {
   };
 
   return {
-    request(req) {
-      // Serialize: one request at a time for this source.
-      const run = queue.then(() => withRetries(req));
-      queue = run.catch(() => undefined);
-      return run;
+    async request(req) {
+      // In order, one at a time for this source unless it allows more.
+      if (going < concurrent) going++;
+      else await new Promise<void>((r) => waiting.push(r));
+      try {
+        return await withRetries(req);
+      } finally {
+        // Whoever waits next takes this one's place.
+        const next = waiting.shift();
+        if (next) next();
+        else going--;
+      }
     },
   };
 }

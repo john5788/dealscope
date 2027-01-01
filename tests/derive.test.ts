@@ -206,6 +206,21 @@ describe("prices", () => {
     expect(priceChange(undefined, 250)).toBeNull();
   });
 
+  test("a change under $1, or under 1%, isn't one", () => {
+    expect(priceChange(44.99, 44.98)).toBeNull();
+    expect(priceChange(44.98, 44.99)).toBeNull();
+    expect(priceChange(20, 19.01)).toBeNull();
+    expect(priceChange(20, 19)).toBe("price_drop");
+    expect(priceChange(45.99, 44.99)).toBe("price_drop");
+    expect(priceChange(500, 496)).toBeNull();
+    expect(priceChange(500, 495)).toBe("price_drop");
+    expect(priceState([obs(1, 1, 44.99), obs(2, 1, 44.98)], 2)).toMatchObject({
+      current: 44.98,
+      droppedThisRun: false,
+      dropOverall: false,
+    });
+  });
+
   test("target met: at or below the target", () => {
     expect(targetMet(600, 600)).toBe(true);
     expect(targetMet(600, 599)).toBe(true);

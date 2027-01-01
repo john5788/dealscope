@@ -12,6 +12,7 @@ import { getUser } from "../db/repo/users.ts";
 import { listWants } from "../db/repo/wants.ts";
 import { targetMet } from "../domain/derive.ts";
 import { sourceHold } from "../domain/schedule.ts";
+import { loadingPrices } from "./comparables.ts";
 import type { Env } from "./env.ts";
 import { rankAhead, results } from "./results.ts";
 import { type SearchSummary, searchSummaries } from "./searches.ts";
@@ -81,10 +82,13 @@ export async function getContext(env: Env, userId: number, now: string): Promise
     active.map((w) => ({ wantId: w.id })),
     now,
     weights,
+    loadingPrices(env),
   );
   const wants = listWants(db, userId).map((w) => {
     const found =
-      w.status === "active" ? results(db, userId, { wantId: w.id }, now, weights).items : [];
+      w.status === "active"
+        ? results(db, userId, { wantId: w.id }, now, weights, loadingPrices(env)).items
+        : [];
     const top = found.filter((r) => r.level !== "mismatch").slice(0, CONTEXT_BEST);
     const ls = getListings(
       db,

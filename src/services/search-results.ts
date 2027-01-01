@@ -41,6 +41,8 @@ export interface SearchResultListing {
   warnings: string[];
   /** The comparable price it was judged against, when there was one. */
   typical: { price: number; label: string } | null;
+  /** eBay's prices for its product are still being fetched. */
+  pricesLoading: boolean;
   /** How the score was reached, part by part. */
   parts: ScorePart[];
 }
@@ -54,7 +56,12 @@ export function searchResults(
   db: Database,
   userId: number,
   searchId: number,
-  opts: { now?: string; sort?: "score"; weights?: RankingWeights } = {},
+  opts: {
+    now?: string;
+    sort?: "score";
+    weights?: RankingWeights;
+    loading?: ReadonlySet<string>;
+  } = {},
 ): SearchResults {
   const now = opts.now ?? new Date().toISOString();
   const search = getSearch(db, userId, searchId);
@@ -81,6 +88,7 @@ export function searchResults(
     wrongHere: wrongInSearch(db, searchId),
     now,
     ...(opts.weights ? { weights: opts.weights } : {}),
+    ...(opts.loading ? { loading: opts.loading } : {}),
   });
   const prices = pricesFor(db, ids);
   const marks = getMarks(db, userId, ids);
@@ -116,6 +124,7 @@ export function searchResults(
         reasons: scores.get(s.listingId)?.reasons ?? [],
         warnings: scores.get(s.listingId)?.warnings ?? [],
         typical: scores.get(s.listingId)?.typical ?? null,
+        pricesLoading: !!scores.get(s.listingId)?.pricesLoading,
         parts: scores.get(s.listingId)?.parts ?? [],
       };
     }),
