@@ -86,6 +86,8 @@ const titles = [
     "Milwaukee M18™ REDLITHIUM™ XC5.0 Battery 48-11-1850",
     "Garmin™ Fenix™ 8 51mm AMOLED",
     "Straight Leg Jeans 34x32 Fits 33x31 Button Fly",
+    "Straight Leg Jeans Tag 34x32 Fits 34x29.5 Button Fly",
+    "Table and Chairs Set for 4, Dining Table M3 Chairs",
     "King Mattress Available for pickup Tuesday 10/27",
     "Work Jeans 34x32 $15 each or both for 35",
     "Tonneau Cover for Pickup Ford F150",
@@ -104,8 +106,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 31,
-      answers: "a18d51b591fd81bb",
+      rules: 32,
+      answers: "2fd7b27701bb9e3b",
     });
   });
 });

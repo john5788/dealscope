@@ -302,6 +302,52 @@ describe("failures are isolated", () => {
     expect(states(s)["facebook:f1"]).toMatchObject({ seen: true, new: true });
   });
 
+  test("a site fails partway: the others finish, and what it didn't get to isn't missing or gone", async () => {
+    const s = newSearch();
+    fb.script = [{ listings: [item("f1", 300)], nextCursor: "p2" }, page(item("f2", 310))];
+    cl.script = [page(item("c1", 320), item("c2", 330))];
+    await run(s);
+    const secondRun = async (facebook: FakeSource["script"]) => {
+      fb.script = facebook;
+      cl.script = [page(item("c1", 290), item("c3", 340))];
+      return run(s);
+    };
+    const r = await secondRun([
+      { listings: [item("f1", 280), item("f3", 350)], nextCursor: "p2" },
+      new SourceError("facebook: HTTP 500"),
+    ]);
+    expect(r.status).toBe("partial");
+    expect(r.sources.map((x) => [x.source, x.status, x.complete])).toEqual([
+      ["facebook", "error", false],
+      ["craigslist", "ok", true],
+    ]);
+    const st = states(s);
+    // Both sites' finds are in, Facebook's first page too.
+    expect(Object.keys(st).sort()).toEqual([
+      "craigslist:c1",
+      "craigslist:c2",
+      "craigslist:c3",
+      "facebook:f1",
+      "facebook:f2",
+      "facebook:f3",
+    ]);
+    expect(st["facebook:f2"]).toMatchObject({ unchecked: true, missing: false });
+    expect(st["craigslist:c2"]).toMatchObject({ unchecked: false, missing: true });
+    const logged = listChanges(db, me).filter((c) => c.runId === r.runId);
+    expect(logged.map((c) => [c.kind, c.oldValue, c.newValue])).toContainEqual([
+      "price_drop",
+      300,
+      280,
+    ]);
+    expect(logged.filter((c) => c.kind === "gone" || c.kind === "back")).toEqual([]);
+    // Once its pause is over and it answers again, the one it hadn't got to is neither new nor back.
+    deps.now = () => new Date(Date.parse(T0) + 24 * 3600_000);
+    const again = await secondRun([page(item("f1", 280), item("f2", 310), item("f3", 350))]);
+    expect(again.status).toBe("ok");
+    expect(states(s)["facebook:f2"]).toMatchObject({ unchecked: false, missing: false });
+    expect(listChanges(db, me).filter((c) => c.runId === again.runId)).toEqual([]);
+  });
+
   test("blocked three runs in a row: the source is marked blocked", async () => {
     const s = newSearch();
     for (let i = 0; i < 3; i++) {

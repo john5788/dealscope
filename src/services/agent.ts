@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The assistant's own operations (design §10): find_deals, "did you find anything good for me?" in one call,
 // and a listing's photos as images. Personal: everything here is the caller's view.
+import type { Database } from "bun:sqlite";
 import { getAgentState, setAgentState } from "../db/repo/agent-state.ts";
 import { listChanges, newestChangeId } from "../db/repo/changes.ts";
 import { userFeedbackFor } from "../db/repo/feedback.ts";
@@ -9,8 +10,9 @@ import { listRuns } from "../db/repo/runs.ts";
 import { getSearch, listSearches } from "../db/repo/searches.ts";
 import { listWants } from "../db/repo/wants.ts";
 import { latestRun } from "../domain/derive.ts";
+import { sameItems } from "../domain/same-item.ts";
 import { refreshAskingForWants } from "./comparables.ts";
-import { listingPricing } from "./comps.ts";
+import { listingPricing, postedLocally } from "./comps.ts";
 import type { Env } from "./env.ts";
 import { type ResultItem, results } from "./results.ts";
 import { runAllTargets, runSearchNow } from "./searches.ts";
@@ -54,7 +56,10 @@ export interface DealCandidate {
   location: string | null;
   price: number | null;
   score: number;
-  /** Why it's on the list: new, a drop, a target met, a want match, or not reviewed yet. */
+  /**
+   * Why it's on the list: new, a drop, a target met, a want match, or not reviewed yet. And that its price
+   * isn't judged, when there's nothing to compare it with.
+   */
   why: string[];
   /** The score's reasons, strongest first. */
   reasons: string[];
@@ -82,7 +87,10 @@ export interface DealCandidate {
 export interface FindDealsResult {
   refreshed: { searchId: number; name: string; status: string; error: string | null }[];
   notRefreshed: { searchId: number; name: string; reason: string }[];
-  /** Your wants' matches first (design §10.1), then your saved searches, then targets met. */
+  /**
+   * Those whose price was judged first, then the rest ("price not judged" in `why`); in each, your wants'
+   * matches, then your saved searches, then targets met (design §10.1).
+   */
   deals: DealCandidate[];
   /** Candidates that didn't fit under the limit. */
   more: number;
@@ -98,6 +106,50 @@ const KIND_LABEL = {
 } as const;
 
 const money = (n: number) => `$${Math.round(n)}`;
+
+/**
+ * Whether something says what a listing is worth: comparable prices, or a target of yours that it meets.
+ * Next to a search's other results alone, a cheap part looks like a bargain.
+ */
+const isJudged = (i: ResultItem) => i.typical !== null || i.targetMet;
+
+interface Picked {
+  item: ResultItem;
+  why: string[];
+  want: DealCandidate["want"];
+  search: DealCandidate["search"];
+}
+
+/**
+ * One item on two sites, or taken down and posted again, is one deal (sameItems), whichever searches found
+ * its listings: the first picked, or the newest posting on its own site. `alsoOn`: the other sites it's on.
+ */
+function eachItemOnce(db: Database, candidates: Picked[]) {
+  const ids = candidates.flatMap(({ item: i }) => [
+    i.listingId,
+    ...i.sameItem.map((s) => s.listingId),
+  ]);
+  const listings = getListings(db, [...new Set(ids)]);
+  const same = sameItems(postedLocally(listings.values()));
+  const among = new Set(candidates.map((p) => p.item.listingId));
+  const kept = new Set<number>();
+  const all = candidates.filter(({ item: i }) => {
+    const mine = listings.get(i.listingId);
+    const others = (same.get(i.listingId) ?? []).filter((x) => among.has(x));
+    const postedSince = others.some((x) => {
+      const l = listings.get(x);
+      return !!l && !!mine && l.source === mine.source && l.first_seen_at > mine.last_seen_at;
+    });
+    if (postedSince || others.some((x) => kept.has(x))) return false;
+    kept.add(i.listingId);
+    return true;
+  });
+  const alsoOn = (i: ResultItem) =>
+    [
+      ...new Set((same.get(i.listingId) ?? []).map((x) => listings.get(x)?.source ?? i.source)),
+    ].filter((source) => source !== i.source);
+  return { all, alsoOn };
+}
 
 /** Searches find_deals refreshes: every saved search and active want's, if its last run is stale. */
 function staleTargets(env: Env, userId: number, maxAgeHours: number) {
@@ -169,12 +221,6 @@ export async function findDeals(
   }
 
   const seen = new Set<number>();
-  type Picked = {
-    item: ResultItem;
-    why: string[];
-    want: DealCandidate["want"];
-    search: DealCandidate["search"];
-  };
   const picked: Picked[] = [];
   // Past a group's first PER_GROUP: used only when the limit has room.
   const spill: Picked[] = [];
@@ -210,6 +256,7 @@ export async function findDeals(
     if (level === "likely" && !why.some((w) => w.includes("likely")))
       why.push("likely match: check the details");
     if (!reviewed) why.push("not reviewed by you yet");
+    if (!isJudged(i)) why.push("price not judged: no comparable prices for it yet");
     return why;
   };
   const take = (
@@ -290,14 +337,18 @@ export async function findDeals(
     spilled.add(p.item.listingId);
     return keep;
   });
-  const all = [...picked, ...rest];
-  const shown = all.slice(0, o.limit);
+  const { all, alsoOn } = eachItemOnce(db, [...picked, ...rest]);
+  // What fits is chosen in the order above, so a want's match isn't dropped for an unknown price.
+  const fits = all.slice(0, o.limit);
+  const shown = [...fits.filter((p) => isJudged(p.item)), ...fits.filter((p) => !isJudged(p.item))];
   const more = all.length - shown.length;
   const listings = getListings(
     db,
     shown.map((p) => p.item.listingId),
   );
   const fb = feedbackOf(shown.map((p) => p.item.listingId));
+  const siteName = (source: string) =>
+    env.sources.find((s) => s.name === source)?.displayName ?? source;
   const deals = shown.map(({ item: i, why, want, search }): DealCandidate => {
     const pricing = listingPricing(db, userId, i.listingId, now);
     const range = pricing?.comparables?.range ?? null;
@@ -329,7 +380,7 @@ export async function findDeals(
       location: listings.get(i.listingId)?.location ?? i.location,
       price: i.price,
       score: Math.round(i.score),
-      why,
+      why: [...why, ...alsoOn(i).map((source) => `also on ${siteName(source)}`)],
       reasons: i.reasons.slice(0, 6),
       warnings: [...new Set([...i.warnings, ...(pricing?.scam ?? [])])],
       want,

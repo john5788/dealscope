@@ -12,6 +12,8 @@ import { type Buying, buyingOf } from "../domain/buying.ts";
 import { priceState, targetMet } from "../domain/derive.ts";
 import { matchOrder } from "../domain/matching.ts";
 import { byExactScore, type RankingWeights, type ScorePart } from "../domain/ranking.ts";
+import { sameItems } from "../domain/same-item.ts";
+import { postedLocally } from "./comps.ts";
 import { distancesFor } from "./distance.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { scoreListings } from "./ranking.ts";
@@ -86,6 +88,8 @@ export interface ResultItem {
   /** Your own 👍/👎 (not your assistant's). */
   vote: 1 | -1 | null;
   noteCount: number;
+  /** Other local listings here that are likely this same item: on another site, or posted again. */
+  sameItem: { listingId: number; source: string }[];
 }
 
 export interface Results {
@@ -224,6 +228,7 @@ export function results(
   const notes = noteCounts(db, userId, ids);
   const names = new Map(catalog.models.map((m) => [m.id, m.displayName]));
   const distances = distancesFor(db, userId, listings);
+  const same = sameItems(postedLocally(listings.values()));
   let items: ResultItem[] = b.rows.map((r) => {
     const l = listings.get(r.listingId);
     const obs = listingPrices(db, r.listingId);
@@ -266,6 +271,10 @@ export function results(
       buying: buyingOf(l?.source ?? "", raws.get(r.listingId)),
       vote: feedback.get(r.listingId)?.mine?.vote ?? null,
       noteCount: notes.get(r.listingId) ?? 0,
+      sameItem: (same.get(r.listingId) ?? []).map((id) => ({
+        listingId: id,
+        source: listings.get(id)?.source ?? "",
+      })),
     };
   });
   items = items.filter(

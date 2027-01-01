@@ -5,6 +5,7 @@ import {
   FILLER_WORDS,
   findPhrase,
   gluedWord,
+  LISTING_WORDS,
   plainMarks,
   titleTokens,
   unitOf,
@@ -77,8 +78,8 @@ function sequenceRatio(a: string, b: string): number {
   return (2 * matched(a, b)) / total;
 }
 
-/** The larger of token overlap (shared ÷ query tokens) and 0.8 × sequence similarity. */
-export function titleSimilarity(query: string, title: string): number {
+/** The share of the query's words that a title has. */
+export function wordsShared(query: string, title: string): number {
   const q = normalizeText(query).replace(GENERATION, "$1$2");
   const t = normalizeText(title).replace(GENERATION, "$1$2");
   if (!q || !t) return 0;
@@ -90,7 +91,15 @@ export function titleSimilarity(query: string, title: string): number {
   const things = new Set([...tTokens].filter((w) => A_WORD.test(w)).map(singular));
   for (const tok of qTokens)
     if (tTokens.has(tok) || (A_WORD.test(tok) && things.has(singular(tok)))) shared++;
-  return Math.max(shared / qTokens.size, sequenceRatio(q, t) * 0.8);
+  return shared / qTokens.size;
+}
+
+/** The larger of word overlap (wordsShared) and 0.8 × sequence similarity. */
+export function titleSimilarity(query: string, title: string): number {
+  const q = normalizeText(query).replace(GENERATION, "$1$2");
+  const t = normalizeText(title).replace(GENERATION, "$1$2");
+  if (!q || !t) return 0;
+  return Math.max(wordsShared(query, title), sequenceRatio(q, t) * 0.8);
 }
 
 const A_WORD = /^[a-z]{3,}$/;
@@ -324,6 +333,8 @@ export interface Unstated {
 export interface ModelCheck {
   mismatch: ModelMismatch | null;
   unstated: Unstated;
+  /** The one searched word the title leaves out, when all the rest says it's the one (see leftOut). */
+  missing?: string;
 }
 
 /** "m18" → "m#", "1000xm5" → "#xm#": codes of one shape differ only in their numbers. */
@@ -652,6 +663,15 @@ function decimalStates(title: readonly string[], n: number): boolean {
   });
 }
 
+/** "93% Battery", "100% genuine": never a model number. */
+const A_SHARE = /(?<![\w.])\d+(?:\.\d+)?\s*%/g;
+/** How long something on it is, not its size: 'TV Mount with Extra Long 40.9" Extension Arm'. */
+const LENGTH_WITH_IT =
+  /(\bwith\s+(?:[a-z]+\s+){0,2}?long\s+)\d+(?:\.\d+)?\s*(?:["”″]|''|(?:in|inch|inches|ft|feet|cm|mm)\b)/gi;
+/** "256G" as 256GB, where the search has gigabytes. Not "5G", a network. */
+const gigabytes = (query: string, title: string) =>
+  /\d\s*gb\b/i.test(query) ? title.replace(/(?<![\w.])(\d{2,4})\s?G(?!\w)/gi, "$1GB") : title;
+
 /**
  * How the title compares with the model the query names.
  *   - The word right before a model number ("fenix" in "fenix 8") is its product line: a title
@@ -685,7 +705,13 @@ export function modelCheck(
   makers: ReadonlySet<string> = makersSearchedFor(query, []),
   numbered: ReadonlySet<string> = new Set(),
 ): ModelCheck {
-  const title = given.replace(/\$\s*\d[\d,.]*/g, " ");
+  const title = gigabytes(
+    query,
+    given
+      .replace(/\$\s*\d[\d,.]*/g, " ")
+      .replace(A_SHARE, " ")
+      .replace(LENGTH_WITH_IT, "$1 "),
+  );
   if (otherPartNumber(query, title))
     return { mismatch: { kind: "number" }, unstated: { model: false, size: false } };
   const measures = checkMeasures(query, title);
@@ -1247,6 +1273,10 @@ export interface SearchReading {
   numbered: ReadonlySet<string>;
   /** "Jordan 11s" is more than one Jordan 11, and not a model of its own (see numbersInPlural). */
   plural: boolean;
+  /** The maker or line it opens with, which a seller may leave out (see openingSearched). */
+  opening: Opening | null;
+  /** The size searched for, when the results say it's that of several together (see totalSearched). */
+  total: { number: number; unit: string } | null;
 }
 interface Family {
   word: string;
@@ -1302,15 +1332,165 @@ export function readSearch(query: string, titles: Iterable<string>): SearchReadi
     family: familySearched(withoutSize(full), read),
     numbered: numberedWords(withoutSize(full), read),
     plural,
+    opening: openingSearched(full, read),
+    total: totalSearched(full, read),
   };
 }
 
-/** A title as the search's results teach to read it: "PS5" with the full name, "Jordan 11s" as the 11. */
-export const readTitle = (search: SearchReading, title: string): string =>
-  withShortName(search.plural ? title.replace(NUMBER_S, "$1") : title, search.short);
+/** How many and how big each, before or after: "2x16GB", "2 x 16GB", "16GB … x2". */
+const SEVERAL_OF =
+  /(?<![\w.])(\d)\s*x\s*(\d+(?:\.\d+)?\s?[a-z]{1,3})(?!\w)|(?<![\w.])(\d+(?:\.\d+)?\s?[a-z]{1,3})(?!\w)[^,;|]*?(?<!\w)x\s?(\d)(?![\w.])/gi;
 
-/** modelCheck for a title so read (see readTitle). */
+/** What several in a title come to together: 32GB for "2x16GB". */
+const totalsIn = (title: string) =>
+  [...title.matchAll(SEVERAL_OF)].flatMap(([, n1, each1, each2, n2]) => {
+    const each = unitOf(titleTokens((each1 ?? each2 ?? "").replace(/\s/g, ""))[0] ?? "");
+    return each ? [{ number: Number(n1 ?? n2) * each.number, unit: each.unit }] : [];
+  });
+
+/** Titles that say a size and what it's made of: fewer may only be counting ("2x 5Ah"). */
+const TOTAL_MIN_TITLES = 3;
+
+/**
+ * The size searched for, when titles of the results add it up: "32GB (2x16GB)" in "32gb ddr5 ram". Then "16GB
+ * DDR5 x2" has it too. Two phones of 128GB aren't one of 256GB, and no title says so.
+ */
+function totalSearched(query: string, titles: readonly string[]): SearchReading["total"] {
+  const size = titleTokens(query)
+    .map(unitOf)
+    .find((u) => u !== null);
+  if (!size) return null;
+  const same = (x: { number: number; unit: string } | null) =>
+    x !== null && x.unit === size.unit && x.number === size.number;
+  const adding = [...new Set(titles)].filter(
+    (t) => titleTokens(t).some((w) => same(unitOf(w))) && totalsIn(t).some(same),
+  );
+  return adding.length >= TOTAL_MIN_TITLES ? { number: size.number, unit: size.unit } : null;
+}
+
+/** What a search opens with: a maker or a line, and the number or size after it ("rtx 4070", "dewalt 20v battery"). */
+interface Opening {
+  name: string;
+  /** As titles' words have it: "4070", "20v". A part number has its digits alone. */
+  number: string;
+  /** What's after the number in the search: "pro" in "iphone 14 pro". */
+  next: string | undefined;
+  /** The search's other words, which a title without the name must have. */
+  others: readonly string[];
+  kind: "part" | "model" | "short" | "size";
+  /** What the results' titles say of it after the name and with the number, each in a few at least. */
+  known: ReadonlySet<string>;
+}
+
+/** A word in fewer titles with the name than this may be anyone's. */
+const KNOWN_MIN_TITLES = 3;
+/** Past LISTING_WORDS, what says as little of who made it: "like new", "for sale", "$40 OBO", "2 pack". */
+const SALES_TALK =
+  /^(?:like|very|sale|obo|firm|asking|cheap|deal|price|pickup|packs?|pcs?|pieces?|pairs?|sets?)$/;
+const saysNothing = (w: string) =>
+  FILLER_WORDS.has(w) || LISTING_WORDS.has(w) || SALES_TALK.test(w);
+
+/** A title's words as a search compares them, with "14pro" apart for "iphone 14 pro". */
+const comparedWords = (q: readonly string[], title: string) => {
+  const asked = new Set(q);
+  return spelledAs(
+    q,
+    titleTokens(title)
+      .flatMap((w) => unglued(w, asked))
+      .flatMap(splitNumbered),
+  );
+};
+
+/**
+ * The maker or line that a search opens with, when a seller who leaves it out still says what it is by the
+ * number after it. Not the item itself: "monitor 27" and "tent 6 person" say nothing without theirs, nor does
+ * a year ("civic 2015"). What a title needs instead depends on the number (see leftOut).
+ */
+function openingSearched(query: string, titles: Iterable<string>): Opening | null {
+  const q = titleTokens(query).flatMap(splitNumbered);
+  const [name, after = ""] = q;
+  if (!isName(name) || !/\d/.test(after) || isYear(after)) return null;
+  const [part] = digitCodes(query);
+  const isPart = part?.startsWith(after) ?? false;
+  const others = q.slice(1).filter(isName).map(singular);
+  const size = unitOf(after) !== null;
+  if (size && others.length === 0) return null;
+  const number = isPart ? (part as string) : after;
+  const count = new Map<string, number>();
+  for (const title of titles) {
+    const t = comparedWords(q, title);
+    const at = t.indexOf(name);
+    if (at < 0 || t.slice(Math.max(0, at - FOR_REACH), at).some((w) => FOR_WORDS.has(w))) continue;
+    if (isPart ? !digitCodes(title).includes(number) : !t.includes(number)) continue;
+    for (const w of new Set(t.slice(at + 1).map(singular))) count.set(w, (count.get(w) ?? 0) + 1);
+  }
+  return {
+    name,
+    number,
+    next: isPart ? undefined : q[2],
+    others,
+    kind: isPart ? "part" : size ? "size" : /\d{3}/.test(number) ? "model" : "short",
+    known: new Set([...count].filter(([, n]) => n >= KNOWN_MIN_TITLES).map(([w]) => w)),
+  };
+}
+
+/**
+ * The title as it would be with the search's first word, when that's all it leaves out: "4070 12GB Gaming
+ * PC" for "rtx 4070", "501 jeans 34x32" for "levis 501 34x32". Every other word of the search must be there.
+ * A part number or a model of three digits and more is enough then. A shorter number ("14") must have what
+ * the search has after it ("14 Pro"), and a size ("20V") may be any maker's: there, every word must be one the
+ * results say of the searched one, so "Meike 50mm Lens" isn't a "canon 50mm lens". So it must, numbers
+ * too, in a title without the part number: "M18 5.0 Batteries" for "milwaukee 48-11-1850 battery".
+ */
+function leftOut(search: SearchReading, title: string): string | null {
+  const o = search.opening;
+  if (!o) return null;
+  const q = titleTokens(search.full).flatMap(splitNumbered);
+  const t = comparedWords(q, title);
+  const has = new Set(t.map(singular));
+  if (t.includes(o.name) || !o.others.every((w) => has.has(w))) return null;
+  const own = new Set(q.map(singular));
+  const isKnown = (w: string) => own.has(singular(w)) || o.known.has(singular(w));
+  const says = t.filter(
+    (w) => !saysNothing(w) && (isName(w) || (/\d/.test(w) && /[a-z]/.test(w) && !unitOf(w))),
+  );
+  const at = o.kind === "part" ? -1 : t.indexOf(o.number);
+  const given = o.kind === "part" ? digitCodes(title).includes(o.number) : at >= 0;
+  if (!given) {
+    if (o.kind !== "part" || o.others.length === 0) return null;
+    return t.every((w) => saysNothing(w) || isKnown(w)) ? `${o.name} ${title}` : null;
+  }
+  if (o.kind === "short" && (o.next === undefined || t[at + 1] !== o.next)) return null;
+  if ((o.kind === "short" || o.kind === "size") && !says.every(isKnown)) return null;
+  const digits = /^[a-z]*\d+/.exec(o.number)?.[0] ?? o.number;
+  const written = new RegExp(
+    `(?<![\\w.])${digits.replace(/(?<=[a-z])(?=\d)/, "[\\s-]?")}(?!\\d)`,
+    "i",
+  );
+  return o.kind !== "part" && written.test(title)
+    ? title.replace(written, `${o.name} $&`)
+    : `${o.name} ${title}`;
+}
+
+/** A title as the search's results teach to read it: "PS5" with the full name, "Jordan 11s" as the 11, "16GB x2" with its 32GB. */
+export const readTitle = (search: SearchReading, title: string): string => {
+  const read = withShortName(search.plural ? title.replace(NUMBER_S, "$1") : title, search.short);
+  const { total } = search;
+  const adds =
+    total && totalsIn(read).some((x) => x.unit === total.unit && x.number === total.number);
+  return adds ? `${read} ${total.number}${total.unit}` : read;
+};
+
+/** modelCheck for a title so read (see readTitle), or for one that leaves out only the search's first word. */
 export function checkTitle(search: SearchReading, title: string): ModelCheck {
+  const check = checkWhole(search, title);
+  if (check.mismatch?.kind !== "name" || check.mismatch.name !== search.opening?.name) return check;
+  const named = leftOut(search, title);
+  const whole = named === null ? null : checkWhole(search, named);
+  return whole && !whole.mismatch ? { ...whole, missing: check.mismatch.name } : check;
+}
+
+function checkWhole(search: SearchReading, title: string): ModelCheck {
   const { typed, full, sized, makers, family, numbered } = search;
   if (family && otherFamily(family, title))
     return {
@@ -1452,8 +1632,8 @@ const A_COUNT = /^(?:packs?|pk|pcs?|pieces?|count|ct)$/;
 export const FOR_REACH = 3;
 
 const isYear = (token: string | undefined) => /^(?:19|20)\d\d$/.test(token ?? "");
-/** How big something is, not a model: "Fits 34x32", "for 8x10 photos". */
-const DIMENSIONS = /^\d+x\d+$/;
+/** How big something is, not a model: "Fits 34x32", "Fits 34x29.5", "for 8x10 photos". */
+const DIMENSIONS = /^\d+(?:\.\d+)?x\d+(?:\.\d+)?$/;
 /** "Table by a designer for Ikea, 1990s": when, not a model. */
 const A_DECADE = /^(?:(?:19|20)\d|\d)0s$/;
 
@@ -1507,16 +1687,20 @@ const A_PICKUP = new RegExp(
 const A_BARE_PRICE =
   /\b(?:both|all|everything|each|them|two|three|four|five|asking|selling)\s+for\s+(?:only\s+|just\s+)?\d{1,4}(?=\s*(?:$|[,;!)]|\.(?!\d)|(?:or|obo|firm|cash|total|dollars|bucks)\b))/gi;
 
+/** How many it's for, and no more: "Table and Chairs Set for 4, Dining Table". Not a list: "for 11, 12". */
+const SO_MANY = /\bfor\s+(?:[2-9]|1[0-2])\s*(?=[,;|]\s*[a-z])/gi;
+
 /**
- * A title without what it's sold for, how to get it, or the age it's for: "Side table $35, two for $59",
- * "King mattress for pickup only" and "Building set for 14+" aren't "for" a product.
+ * A title without what it's sold for, how to get it, or the age or number of people it's for: "Side table
+ * $35, two for $59", "King mattress for pickup only" and "Building set for 14+" aren't "for" a product.
  */
 export const withoutPricesOrAges = (title: string) =>
   title
     .replace(A_PICKUP, " ")
     .replace(A_BARE_PRICE, " ")
     .replace(/\bfor\s*(?:only\s*)?(?:\$\s*\d[\d,.]*|\d[\d,.]*\s*\$)/gi, " ")
-    .replace(/\bfor\s+(?:ages?\s*)?\d{1,2}\s*\+(?!\s*\d)/gi, " ");
+    .replace(/\bfor\s+(?:ages?\s*)?\d{1,2}\s*\+(?!\s*\d)/gi, " ")
+    .replace(SO_MANY, " ");
 
 /** A title's words, with "Therma-FIT" and "Slim-Fit" as one: a "fit" so joined never means "made for". */
 const forTokens = (title: string) =>
@@ -2056,8 +2240,8 @@ export function productWords(search: SearchReading, titles: Iterable<string>): P
       const item = itemBefore(t, forAfterStart(t));
       if (isName(item) && !own.has(item)) parts.set(item, (parts.get(item) ?? 0) + 1);
     }
-    const { mismatch, unstated } = checkTitle(search, title);
-    if (mismatch || unstated.model) continue;
+    const { mismatch, unstated, missing } = checkTitle(search, title);
+    if (mismatch || missing || unstated.model) continue;
     right++;
     // What comes "with" it isn't what it is.
     const end = t.findIndex((w) => /^(?:with|and|plu|include)$/.test(w));
@@ -2068,6 +2252,83 @@ export function productWords(search: SearchReading, titles: Iterable<string>): P
     if (n >= Math.max(CALLED_MIN_TITLES, right * CALLED_SHARE))
       if ((parts.get(w) ?? 0) < PARTS_MIN_TITLES) called.add(w);
   return { called, parts: new Set([...parts.keys()].filter((w) => !called.has(w))) };
+}
+
+/** The titles with a word that must have it right before "for" for it to be an item's name there. */
+const ITEM_SHARE = 0.15;
+/** What comes with an item isn't what it is: "Console with Controller", "Mixer + Bowl". */
+const COMES_WITH = /^(?:with|and|plu|include)$/;
+
+/** A title's words up to what comes with the item, singular. */
+const wordsOfItem = (title: string) => {
+  const t = joinedTokens(title).map(singular);
+  const end = t.findIndex((w) => COMES_WITH.test(w));
+  return end < 0 ? t : t.slice(0, end);
+};
+
+/** What the results name right before "for": other things than what was searched, and the searched one. */
+export interface ItemsNamed {
+  /** "tube", "adapter" and "cover" in "bob duallie stroller". */
+  others: ReadonlySet<string>;
+  /** "battery" in "dyson v10 battery": the search is for that, not for the vacuum. */
+  own: ReadonlySet<string>;
+}
+
+/**
+ * The items that the results' titles name right before "for", each in two at least: "Inner Tube for BOB Duallie",
+ * "Adapter for Graco Car Seats". In other titles too the word says what they are ("BOB Duallie Snack Tray"),
+ * unless it mostly stands elsewhere. Whether it's a part of the searched one or another name for it ("Tail Light
+ * Assembly for Toyota Tacoma") only the prices can tell (see readPrices). The searched one is also what
+ * titles say comes with something else: "Console with Controller" in "ps5 controller".
+ */
+export function itemsNamed(search: SearchReading, titles: Iterable<string>): ItemsNamed {
+  const q = titleTokens(search.full).flatMap(splitNumbered).map(singular);
+  // What a search is for comes last, but for its numbers and sizes.
+  const names = q.filter(isName);
+  const head = names.length > 1 || /\d/.test(q[0] ?? "") ? names.at(-1) : undefined;
+  const named = new Map<string, number>();
+  /** In these it only says more of the searched one: "Tail Light Left Side for", not "Battery Charger for". */
+  const apart = new Map<string, number>();
+  const has = new Map<string, number>();
+  let own = 0;
+  for (const title of new Set(titles)) {
+    const t = joinedTokens(title).map(singular);
+    for (const w of new Set(wordsOfItem(title))) has.set(w, (has.get(w) ?? 0) + 1);
+    const item = itemBefore(t, forAfterStart(t));
+    if (item === head && head !== undefined) {
+      if (searchedAfterFor(search.full, title, true) !== null) own++;
+    } else if (isName(item) && !OPENING.test(item) && !LISTING_WORDS.has(item)) {
+      named.set(item, (named.get(item) ?? 0) + 1);
+      const at = head === undefined ? -1 : t.indexOf(head);
+      if (at >= 0 && at < t.indexOf(item) - 1) apart.set(item, (apart.get(item) ?? 0) + 1);
+    }
+    const at = t.findIndex((w, i) => w === "with" && !FOR_WORDS.has(t[i - 1] as string));
+    if (head === undefined || item === head || at <= 0 || t.slice(0, at).includes(head)) continue;
+    if (t.slice(at + 1, at + 1 + FOR_REACH).includes(head)) own++;
+  }
+  const searched = new Set(q);
+  const goesWith = head !== undefined && own >= PARTS_MIN_TITLES;
+  const others = [...named].filter(([w, all]) => {
+    const n = goesWith ? all - (apart.get(w) ?? 0) : all;
+    return (
+      !searched.has(w) && n >= PARTS_MIN_TITLES && n / Math.max(n, has.get(w) ?? 0) >= ITEM_SHARE
+    );
+  });
+  return { others: new Set(others.map(([w]) => w)), own: new Set(goesWith ? [head] : []) };
+}
+
+/** The one of these items that a title names as what it is, or null: not "Console with Controller". */
+export const itemIn = (title: string, items: ReadonlySet<string>): string | null =>
+  wordsOfItem(title).find((w) => items.has(w)) ?? null;
+
+/** A title's words that may say what kind of thing it is: names and codes, without the search's own. */
+export function kindWords(search: SearchReading, title: string): Set<string> {
+  const searched = new Set(titleTokens(search.full).flatMap(splitNumbered).map(singular));
+  return new Set(
+    wordsOfItem(title).filter(
+      (w) => w.length > 1 && /[a-z]/.test(w) && !FILLER_WORDS.has(w) && !searched.has(w),
+    ),
+  );
 }
 
 /**

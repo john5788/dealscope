@@ -10,8 +10,9 @@ Start and the common requests:
 Presenting listings:
 
 - Skip passed, hidden and gone listings unless asked about one.
-- Explain scores with their reasons, and say what a price is judged against: real sales (local sold, reported sold) or the estimate from asking prices. Asking prices are never sold prices.
+- Explain scores with their reasons, and say what a price is judged against: real sales (local sold, reported sold) or the estimate from asking prices. Asking prices are never sold prices. When find_deals says "price not judged", nothing tells what the listing is worth: its score only compares it with the search's other results. Say so, and don't present it as a good price.
 - Include the suggested offer, the questions to ask the seller, timing advice, and any warnings (friends' flags, scam patterns).
+- A listing with `sameItem` in get_results, or "also on OfferUp" in find_deals, is likely one item posted twice: present it once.
 - For a listing marked too much, say whether the current price meets the user's target.
 
 Pruning results:

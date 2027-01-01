@@ -170,6 +170,11 @@ export const ResultItemOut = z.object({
   warnings: z.array(z.string()),
   vote: z.union([z.literal(1), z.literal(-1)]).nullable(),
   noteCount: z.number(),
+  sameItem: z
+    .array(z.object({ listingId: z.number(), source: z.string() }))
+    .describe(
+      "Other listings in these results that are likely this same item: the same title and price on another local site, or taken down and posted again. Estimates count it once.",
+    ),
 });
 
 export const MarkOut = z

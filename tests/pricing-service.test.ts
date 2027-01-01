@@ -65,7 +65,7 @@ beforeEach(() => {
 async function observe(
   userId: number,
   listings: RawListing[],
-  source: "craigslist" | "ebay" = "craigslist",
+  source: "craigslist" | "ebay" | "offerup" = "craigslist",
 ): Promise<number[]> {
   const cl = fakeSource(source);
   cl.script = [page(...listings)];
@@ -429,6 +429,32 @@ describe("real sales", () => {
       line: null,
     });
     expect(c?.sales.local).toBe(5);
+  });
+
+  test("one item on two sites, or posted again, was sold once, and only when its last posting is gone", async () => {
+    const title = "Garmin Fenix 8 51mm AMOLED, barely worn";
+    const on = async (source: "craigslist" | "offerup", day: number) => {
+      const [id] = await observe(me, [fenix(600, title)], source);
+      const at = `2026-12-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+      db.run("UPDATE listings SET first_seen_at = ?, last_seen_at = ? WHERE id = ?", [
+        at,
+        at,
+        id as number,
+      ]);
+      return id as number;
+    };
+    const sold = () => comparables(db, me, target, NOW)?.sales.local;
+    const [first, elsewhere, again] = [
+      await on("craigslist", 5),
+      await on("offerup", 8),
+      await on("craigslist", 10),
+    ];
+    gone(first as number);
+    gone(elsewhere as number);
+    // Taken down, but up again since: not sold.
+    expect(sold()).toBe(0);
+    gone(again as number);
+    expect(sold()).toBe(1);
   });
 
   test("a gone eBay listing isn't a sale: eBay listings aren't kept as price history", async () => {
@@ -880,6 +906,43 @@ describe("the live market sets the estimate (design §8.2)", () => {
       ...Array(6).fill("craigslist"),
       ...Array(4).fill("ebay"),
     ]);
+  });
+
+  test("one item on two local sites, or posted again, is one asking price", async () => {
+    const title = "Garmin Fenix 8 51mm AMOLED, barely worn";
+    const [cl] = await observe(me, [fenix(450, title), fenix(500), fenix(520)]);
+    const [ou] = await observe(me, [fenix(450, title), fenix(540, title)], "offerup");
+    const market = () =>
+      comparables(db, me, target, NOW)
+        ?.market.map((m) => m.price)
+        .sort((a, b) => a - b);
+    expect(market()).toEqual([450, 500, 520, 540]);
+    // Posted again on the one site: still one.
+    db.run("UPDATE listings SET first_seen_at = ?, last_seen_at = ? WHERE id IN (?, ?)", [
+      "2026-12-05T10:00:00.000Z",
+      "2026-12-06T10:00:00.000Z",
+      cl as number,
+      ou as number,
+    ]);
+    await observe(me, [fenix(450, title)]);
+    expect(market()).toEqual([450, 500, 520, 540]);
+  });
+
+  test("a seller's many alike all count, on a local site or eBay: each is one you can buy", async () => {
+    const title = "Garmin Fenix 8 51mm AMOLED, brand new in box";
+    const many = (source: "craigslist" | "ebay") =>
+      observe(
+        me,
+        [1, 2, 3].map(() => fenix(700, title)),
+        source,
+      );
+    await many("craigslist");
+    await many("ebay");
+    seenNowOnEbay();
+    expect(comparables(db, me, { modelId: f51, condition: "new" }, NOW)?.market.length).toBe(0);
+    expect(comparables(db, me, target, NOW)?.market.map((m) => m.price)).toEqual(
+      Array(6).fill(700),
+    );
   });
 
   test("one whose end has passed isn't in it, though it was seen an hour ago", async () => {

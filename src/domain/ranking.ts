@@ -10,6 +10,7 @@ import {
   warningTexts,
 } from "./feedback.ts";
 import type { MatchLevel } from "./matching.ts";
+import type { PeerPrices } from "./peers.ts";
 import {
   checkTitle,
   forTheSearched,
@@ -21,7 +22,7 @@ import {
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
-  version: 8,
+  version: 9,
   relevance: 20,
   relevanceWithoutQuery: 15,
   priceNeutral: 25,
@@ -46,6 +47,15 @@ export const RANKING_WEIGHTS = {
    * calls a possible scam (estimate.ts isOutlier), without calling it one.
    */
   candidatesFloorShare: 0.7,
+  /**
+   * Where a search brought two kinds of things and only their prices tell them apart (consoles and games),
+   * this share of the price counts, against the dearer.
+   */
+  variedPriceShare: 0.4,
+  /** A part named in the title is cheap next to the item under this share of its price. */
+  partShare: 0.5,
+  /** What a low price earns when it's a part's, or another kind of item's: nothing. */
+  otherKindPrice: 0,
   conditionNew: 8,
   conditionUsed: 4,
   freeShipping: 5,
@@ -57,6 +67,13 @@ export const RANKING_WEIGHTS = {
   modelNotStated: -20,
   /** The title doesn't give the size searched for ("M18 battery" for "m18 6ah"). */
   sizeNotStated: -8,
+  /**
+   * The title leaves out only the maker or line searched for ("4070 12GB Gaming PC" for "rtx 4070"). The cap
+   * keeps a cheap one below those that say everything; the model number, when that's missing too, costs more
+   * and counts instead.
+   */
+  nameNotStated: -10,
+  nameNotStatedCap: 40,
   priceDropMax: 12,
   priceDropFull: 0.2,
   tooMuch: -35,
@@ -122,6 +139,8 @@ export interface RankInput {
   comparable: { typical: number; low: number; high: number; count: number; label: string } | null;
   /** Other results' prices (accessories, wanted ads and $0 left out), for when there are no comparables. */
   peerPrices: readonly number[];
+  /** What the results say those prices are of (see readPrices); without it, their middle is compared with. */
+  peers?: PeerPrices | null;
   outlier: boolean;
   /** An accessory, and just what was searched for: a case in a search for "iphone 15 case". */
   searchedFor?: boolean;
@@ -304,12 +323,16 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
         }
       : input.peerPrices.length >= 2
         ? {
-            price: [...input.peerPrices].sort((a, b) => a - b)[
-              Math.floor(input.peerPrices.length / 2)
-            ] as number,
+            price:
+              input.peers?.typical ??
+              ([...input.peerPrices].sort((a, b) => a - b)[
+                Math.floor(input.peerPrices.length / 2)
+              ] as number),
             text: null,
           }
         : null;
+    const peer =
+      input.comparable || accessory ? null : (input.peers?.kindOf(input.title, total) ?? null);
     // A low bid isn't a sign of a scam or a broken unit.
     if (input.outlier && !input.auction) {
       pricePoints = w.outlierPrice;
@@ -330,6 +353,17 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       // Given away, and the title says so: no placeholder and no scam.
       pricePoints = w.priceNeutral + sure * (w.priceSpan - w.priceNeutral);
       priceReasons.push("free");
+    } else if (against && peer?.kind === "part") {
+      pricePoints =
+        total < w.partShare * against.price && !input.auction ? w.otherKindPrice : w.priceNeutral;
+      priceReasons.push(
+        `not compared with the other results: the title says “${peer.item}”, which these sell for the item`,
+      );
+    } else if (against && peer?.kind === "cheaper" && !input.auction) {
+      pricePoints = w.otherKindPrice;
+      priceReasons.push(
+        "priced and worded like the cheaper of these results: likely a part or another kind of item",
+      );
     } else if (
       !input.comparable &&
       // An accessory costs less than what the others are: that's no sign of a scam.
@@ -350,9 +384,12 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     } else if (against) {
       const ratio = total / against.price;
       const full = clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);
-      pricePoints = w.priceNeutral + sure * (full - w.priceNeutral);
-      const counting =
-        sure >= 1
+      const varied = !input.comparable && input.peers?.varied;
+      const share = varied ? sure * w.variedPriceShare : sure;
+      pricePoints = w.priceNeutral + share * (full - w.priceNeutral);
+      const counting = varied
+        ? `, counting ${Math.round(share * 100)}%: prices vary a lot, so it's with the dearer ones`
+        : sure >= 1
           ? ""
           : input.identity === "candidates"
             ? `, counting ${Math.round(sure * 100)}%: one of several products`
@@ -416,7 +453,7 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     const before = base;
     base = Math.min(base + penalty, cap);
     parts.push({
-      label: `${label} (${penalty}, base at most ${cap})`,
+      label: `${label} (${penalty ? `${penalty}, ` : ""}base at most ${cap})`,
       points: base - before,
       kind: "base",
     });
@@ -444,6 +481,11 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     if (check.unstated.size) {
       addBase(w.sizeNotStated, "size not stated");
       reasons.push("size not stated");
+    }
+    if (check.missing) {
+      const why = `the title doesn't say “${check.missing}”`;
+      capBy(check.unstated.model ? 0 : w.nameNotStated, w.nameNotStatedCap, why);
+      reasons.push(why);
     }
   }
   if (mismatch) {

@@ -22,6 +22,7 @@ import {
   confirmedGone,
   currentPrice,
   getListings,
+  type ListingRow,
   listingGone,
   listingPrices,
   rawJsonFor,
@@ -72,9 +73,11 @@ import {
 } from "../domain/market.ts";
 import { sellerName } from "../domain/matching.ts";
 import { isUnitToken, titleTokens } from "../domain/normalize.ts";
+import { type Posted, sameItems } from "../domain/same-item.ts";
 import { unitCount } from "../domain/text.ts";
 import type { AskingComp, EbaySource } from "../sources/ebay.ts";
 import type { SourceContext } from "../sources/types.ts";
+import { isLocalSource } from "./distance.ts";
 import { loadFacts, modelResolver, viewsFor } from "./listing-facts.ts";
 import { partNumberQueries } from "./part-numbers.ts";
 
@@ -112,7 +115,8 @@ function lineProducts(db: Database, model: CatalogModel): CatalogModel[] {
  * Local sales: listings confirmed gone (their last price), weighted up when the price dropped
  * first or someone said it sold (design §8.1). Accessories, damaged,
  * for-parts, scam-flagged and disputed listings are left out, and so are listings that could be
- * one of several products (design §8.4). eBay listings never count: an ended eBay listing isn't
+ * one of several products (design §8.4). One posted again, or seen since on another site, wasn't sold, and an
+ * item gone from two sites was sold once (sameItems). eBay listings never count: an ended eBay listing isn't
  * kept as price history (design §7.7), and "ended" there is as often unsold as sold.
  */
 function localSold(
@@ -130,6 +134,8 @@ function localSold(
   const own = ownCodes(catalog, model.id);
   const soldSaid = soldReported(db, ids);
   const views = viewsFor(db, SHARED_VIEW, ids, catalog);
+  const same = sameItems(postedLocally(listings.values()));
+  const counted = new Set<number>();
   const out: CompPoint[] = [];
   for (const [id, facts] of loadFacts(db, ids)) {
     const l = listings.get(id);
@@ -139,6 +145,10 @@ function localSold(
     const history = listingPrices(db, id);
     const last = history.at(-1);
     if (!last || last.price === null || !confirmedGone(db, id)) continue;
+    const others = same.get(id) ?? [];
+    const seenSince = (x: number) => (listings.get(x)?.last_seen_at ?? "") > l.last_seen_at;
+    if (others.some((x) => counted.has(x) || seenSince(x))) continue;
+    counted.add(id);
     const first = history.find((o) => o.price !== null)?.price ?? last.price;
     // Sold around when it was last seen.
     out.push({
@@ -150,6 +160,19 @@ function localSold(
   }
   return out;
 }
+
+/** What the local sites' listings say of which item each is (see sameItems). eBay's may be one of many. */
+export const postedLocally = (listings: Iterable<ListingRow>): Posted[] =>
+  [...listings]
+    .filter((l) => isLocalSource(l.source))
+    .map((l) => ({
+      listingId: l.id,
+      source: l.source,
+      title: l.title,
+      price: l.price,
+      firstSeenAt: l.first_seen_at,
+      lastSeenAt: l.last_seen_at,
+    }));
 
 /**
  * Whether a listing of the product says what one of it is worth (design §8.4): not an accessory,
@@ -205,7 +228,8 @@ export interface MarketPoint {
  * marketplace and from anyone's searches, seen in the last MARKET_LIVE_DAYS (eBay's in the last 6
  * hours) and not gone, priced
  * (an auction's current bid isn't an asking price), and saying what one of it is worth. A product
- * is a product, wherever it's listed.
+ * is a product, wherever it's listed. One item posted on two local sites, or posted again, is one (see
+ * sameItems): its newest sighting counts.
  */
 export function marketListings(
   db: Database,
@@ -215,7 +239,15 @@ export function marketListings(
 ): MarketPoint[] {
   // eBay's listing data may be at most 6 hours old in an estimate (design §7.7): an older eBay
   // sighting is left to the eBay search, which finds it again if it's still up.
-  return foundListings(db, model, cond, now, ASKING_TTL_MS);
+  const found = foundListings(db, model, cond, now, ASKING_TTL_MS);
+  const rows = getListings(
+    db,
+    found.map((m) => m.listingId),
+  );
+  const same = sameItems(postedLocally(rows.values()));
+  const seenAt = (id: number) => rows.get(id)?.last_seen_at ?? "";
+  const newer = (a: number, b: number) => seenAt(a).localeCompare(seenAt(b)) || a - b;
+  return found.filter((m) => (same.get(m.listingId) ?? []).every((x) => newer(m.listingId, x) > 0));
 }
 
 /**

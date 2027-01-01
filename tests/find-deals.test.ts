@@ -39,6 +39,9 @@ async function world() {
   return { w, s, id, deals };
 }
 
+/** Said of a listing with no comparable price: these tests' catalog is empty. */
+const unjudged = "price not judged: no comparable prices for it yet";
+
 const titles = (r: FindDealsResult) => r.deals.map((d) => d.title.replace("Garmin Fenix ", ""));
 
 describe("find_deals", () => {
@@ -62,7 +65,7 @@ describe("find_deals", () => {
       price: 300,
       reviewedByAgent: false,
     });
-    expect(r.deals[0]?.why).toEqual(["new", "not reviewed by you yet"]);
+    expect(r.deals[0]?.why).toEqual(["new", "not reviewed by you yet", unjudged]);
     expect(r.deals[0]?.reasons.length).toBeGreaterThan(0);
   });
 
@@ -78,7 +81,9 @@ describe("find_deals", () => {
     const second = await deals();
     expect(second.previousCursor).toBe(first.cursor);
     expect(second.deals).toHaveLength(3);
-    expect(second.deals.every((d) => d.why.join() === "not reviewed by you yet")).toBe(true);
+    expect(second.deals.every((d) => d.why.join() === `not reviewed by you yet,${unjudged}`)).toBe(
+      true,
+    );
 
     for (const d of second.deals)
       await w.call("give_feedback", w.ownerAgent, {
@@ -126,6 +131,31 @@ describe("find_deals", () => {
     expect(a?.price).toBe(260);
   });
 
+  test("a price drop is logged with the old price and the new, and find_deals says by how much", async () => {
+    const { w, s, id, deals } = await world();
+    const since = (await deals()).cursor;
+    // The assistant judged them all, so only what changed is news.
+    for (const x of ["a", "b", "c", "d", "e"])
+      await w.call("give_feedback", w.ownerAgent, { listingId: id(x), vote: 1, note: "fine" });
+    w.facebook.script.push(
+      page(item("a", 260), item("b", 275), item("c", 400), item("d", 500), item("e", 350)),
+    );
+    await w.call("run_search", w.owner, { searchId: s.id });
+    const log = await w.call<{
+      changes: { kind: string; listingId: number; oldValue: number; newValue: number }[];
+    }>("whats_changed", w.owner, { since });
+    expect(log.changes.map((c) => [c.kind, c.listingId, c.oldValue, c.newValue])).toEqual([
+      ["price_drop", id("a"), 300, 260],
+      ["price_rise", id("b"), 250, 275],
+    ]);
+    const r = await deals({ refresh: false });
+    expect(r.deals.map((d) => [d.listingId, d.price, d.why[0]])).toEqual([
+      [id("a"), 260, "price dropped $40"],
+    ]);
+    // Told once: with no new drop, it isn't news again.
+    expect((await deals({ refresh: false })).deals).toEqual([]);
+  });
+
   test("your wants' matches come first", async () => {
     const { w, deals } = await world();
     const want = await w.call<{ want: { id: number; name: string } }>("create_want", w.owner, {
@@ -140,6 +170,62 @@ describe("find_deals", () => {
     // A listing appears once, under the want.
     const ids = r.deals.map((d) => d.listingId);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  test("listings with no comparable price come after the judged ones, and say so", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    await w.call("add_product", w.owner, {
+      brand: "Milwaukee",
+      name: "M18 REDLITHIUM XC5.0 Battery",
+      line: "Milwaukee M18",
+      partNumber: "48-11-1850",
+    });
+    const battery = (n: number, price: number) =>
+      item(`k${n}`, price, `Milwaukee M18 REDLITHIUM XC5.0 Battery 48-11-1850 #${n}`);
+    w.facebook.script = [
+      page(
+        // Cheap next to the others, and nothing says what it's worth.
+        item("x", 35, "Milwaukee M18 Thumbstick Kit"),
+        ...[80, 85, 90, 95, 120, 150].map((price, i) => battery(i, price)),
+      ),
+    ];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "milwaukee m18" });
+    await w.call("run_search", w.owner, { searchId: s.id });
+    const scores = await w.call<{ items: { title: string; score: number }[] }>(
+      "get_results",
+      w.owner,
+      { searchId: s.id },
+    );
+    const r = await w.call<FindDealsResult>("find_deals", w.ownerAgent, { refresh: false });
+    expect(r.deals).toHaveLength(7);
+    expect(r.deals.slice(0, 6).every((d) => d.comparable !== null)).toBe(true);
+    expect(r.deals.slice(0, 6).flatMap((d) => d.why)).not.toContain(unjudged);
+    expect(r.deals[6]).toMatchObject({ title: "Milwaukee M18 Thumbstick Kit", comparable: null });
+    expect(r.deals[6]?.why).toContain(unjudged);
+    // It's first in the search itself, where it's only the cheapest.
+    expect(scores.items[0]?.title).toContain("Kit");
+
+    // A target of yours that it meets is a judgment too.
+    await w.call("mark_listing", w.owner, {
+      listingId: r.deals[6]?.listingId,
+      targetPrice: 40,
+    });
+    const again = await w.call<FindDealsResult>("find_deals", w.ownerAgent, { refresh: false });
+    const kit = again.deals.find((d) => d.title.includes("Kit"));
+    expect(kit?.why).not.toContain(unjudged);
+  });
+
+  test("a want's match keeps its place under the limit, judged or not", async () => {
+    const { w, deals } = await world();
+    const want = await w.call<{ want: { id: number } }>("create_want", w.owner, {
+      spec: "garmin fenix",
+    });
+    w.facebook.script.push(page(item("a", 300), item("f", 280)));
+    await w.call("run_want", w.owner, { wantId: want.want.id });
+    const r = await deals({ refresh: false, limit: 1 });
+    expect(r.deals[0]?.want?.id).toBe(want.want.id);
+    expect(r.deals[0]?.why).toContain(unjudged);
   });
 
   test("the limit, with how many more there were", async () => {

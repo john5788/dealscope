@@ -93,6 +93,7 @@ export interface Badge {
     | "new"
     | "gone"
     | "missing"
+    | "same"
     | "up"
     | "drop"
     | "toomuch"
@@ -165,7 +166,7 @@ export function buyingBadges(
   return out;
 }
 
-/** The title badges (design §13): new, gone, not in latest results, ↓ $X this run, too much, at or under your $X. */
+/** The title badges (design §13): new, gone, not in latest results, also on another site, ↓ $X this run, too much, at or under your $X. */
 export function badges(i: ResultItem, now = Date.now()): Badge[] {
   const out: Badge[] = [];
   if (i.new) out.push({ text: "new", kind: "new", title: "Found by the latest refresh" });
@@ -182,6 +183,12 @@ export function badges(i: ResultItem, now = Date.now()): Badge[] {
       kind: "missing",
       title: "The latest refresh didn't return it",
     });
+  for (const text of new Set(
+    i.sameItem.map((s) =>
+      s.source === i.source ? "posted twice" : `also on ${sourceLabel(s.source)}`,
+    ),
+  ))
+    out.push({ text, kind: "same", title: "Likely the same item: the same title and price" });
   if (i.droppedThisRun && i.previousPrice !== null && i.price !== null)
     out.push({ text: `↓ ${money(i.previousPrice - i.price)} this run`, kind: "drop" });
   if (i.targetMet && i.targetPrice !== null)

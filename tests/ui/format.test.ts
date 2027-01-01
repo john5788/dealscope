@@ -63,6 +63,7 @@ export function row(over: Partial<ResultItem> = {}): ResultItem {
     warnings: [],
     vote: null,
     noteCount: 0,
+    sameItem: [],
     ...over,
   };
 }

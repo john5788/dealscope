@@ -19,6 +19,7 @@ const SAYS = {
   other: "a different product",
   noModel: "model number not stated",
   noSize: "size not stated",
+  noName: "; the title doesn't say",
   wanted: "a wanted ad",
 } as const;
 type Verdict = "match" | keyof typeof SAYS;
@@ -497,6 +498,229 @@ describe("the searches checked before a release", () => {
     expect(broken?.reasons).toContain("parts");
     expect(broken?.value).toBeLessThan(saw?.value as number);
   });
+});
+
+describe("a title that leaves out only the searched maker or line", () => {
+  const searches: Record<string, Results> = {
+    "rtx 4070": {
+      match: [
+        "MSI GeForce RTX 4070 Ventus 2X 12GB",
+        "Gaming PC Ryzen 7 RTX 4070 32GB RAM",
+        "Alienware Aurora R16 RTX 4070",
+      ],
+      noName: ["4070 12GB Gaming Pc", "alienware r15 4070"],
+      other: ["RX 7800 XT 16GB Gaming PC", "GeForce GTX 1660 Super"],
+    },
+    "iphone 14 pro 256gb unlocked": {
+      match: [
+        "Apple iPhone 14 Pro Max 256GB Unlocked 90% Battery",
+        "iPhone 14 Pro Max 256GB Unlocked Battery 88%",
+        "Apple iPhone 14 Pro 256GB Unlocked, Battery Health 91%",
+        "iPhone 14 Pro Max 256GB Unlocked Gold",
+      ],
+      noName: ["14 Pro Max 256gb like New Unlocked 84% Battery", "14 pro 256gb unlocked"],
+      // The model is what's missing, or more than the line is.
+      other: ["iPhone 14 256GB Unlocked", "Galaxy 14 Pro 256GB Unlocked", "14 256gb unlocked"],
+    },
+    "levis 501 34x32": {
+      match: [
+        "Levi's 501 Original Fit Jeans Men's 34x32 Blue",
+        "Levis 501 Jeans 34 x 32 Dark Wash",
+      ],
+      noName: ["501,original fit,dark blue,34x32"],
+      other: ["Wrangler Jeans 34x32", "Dark Wash Jeans 34x32"],
+    },
+    "dewalt 20v battery": {
+      match: [
+        "DeWalt 20V MAX XR 5.0Ah Lithium-Ion Battery DCB205",
+        "DEWALT DCB205 20V Max XR 5Ah Lithium Ion Battery",
+        "New DeWalt 20V MAX XR Battery DCB205 2 Pack Lithium-Ion",
+      ],
+      noName: ["2 Pack DCB205 20V Max XR 5.0Ah Lithium-Ion Battery New"],
+      other: [
+        "Craftsman V20 20V Battery 4.0Ah",
+        "Waitley 20V 6.0Ah Battery",
+        "Porter Cable 20V Max Lithium Battery",
+      ],
+    },
+    "canon 50mm lens": {
+      match: [
+        "Canon EF 50mm f/1.8 STM Lens",
+        "Canon RF 50mm F1.8 STM Lens",
+        "Canon EF 50mm f/1.4 USM Lens",
+        "Canon 50mm f1.8 STM Lens",
+        "Canon EF 50mm F1.8 STM Lens",
+      ],
+      noName: ["50mm f1.8 STM lens"],
+      other: ["Meike 50mm T2.1 RF Lens", "Meike 50mm T2.1 RF", "Sigma 50mm 1.4 Art Lens"],
+    },
+    // Neither opens with a maker or a line and its number.
+    "charizard psa 10": {
+      match: ["Charizard Base Set PSA 10", "Charizard VMAX PSA 10 Gem Mint"],
+      other: ["Charizard TAG 10", "Charizard VMAX CGC 10"],
+    },
+    "tv wall mount 65": {
+      match: ["TV Wall Mount 32-65 Inch", "Full Motion TV Wall Mount 65"],
+      other: ["Samsung 65 inch Smart TV"],
+    },
+  };
+  for (const [query, { noName = [], other = [], match = [] }] of Object.entries(searches))
+    test(query, async () => {
+      await check(query, { match, noName, other });
+      const scored = await results(query, [...match, ...noName, ...other]);
+      const of = (t: string) => scored.find((s) => s.title === t)?.value;
+      for (const t of noName) expect([t, (of(t) as number) >= 20]).toEqual([t, true]);
+      for (const t of other) expect([t, (of(t) as number) <= 5]).toEqual([t, true]);
+    });
+
+  test("without the part number too: as far down as with the maker and no number", async () => {
+    const [, , , left, maker, other] = await results("milwaukee 48-11-1850 battery", [
+      "Milwaukee 48-11-1850 M18 18V XC 5.0 Ah Lithium-Ion Battery Extended Capacity",
+      "Milwaukee M18 18-Volt 5.0 Ah Lithium-Ion XC Extended Capacity Battery 48-11-1850",
+      "Milwaukee 48-11-1850 M18 18-Volt 5.0 Ah Lithium-Ion XC Extended Capacity Battery",
+      "M18 18-Volt 5.0 Ah Lithium-Ion XC Extended Capacity Battery",
+      "Milwaukee M18 XC 5.0 Battery",
+      "M12 3.0 Battery",
+    ]);
+    expect(left?.reasons).toContain("model number not stated; the title doesn't say “milwaukee”");
+    expect(left?.value).toBeGreaterThan(10);
+    expect(left?.value).toBeLessThan(maker?.value as number);
+    expect(other?.reasons).toContain("a different product: the title doesn't say “milwaukee”");
+    expect(other?.value).toBe(0);
+  });
+
+  test("a cheap one stays below those that say everything", async () => {
+    const [full, , , cheap] = await results(
+      "rtx 4070",
+      [
+        "MSI GeForce RTX 4070 12GB",
+        "ASUS Dual RTX 4070 12GB",
+        "Gigabyte RTX 4070 Windforce",
+        "4070 12GB",
+      ],
+      [500, 520, 480, 200],
+    );
+    expect(cheap?.value).toBe(40);
+    expect(cheap?.value).toBeLessThan(full?.value as number);
+  });
+});
+
+describe("cheap parts don't outrank the item", () => {
+  /** The titles of a search's first results, best first. */
+  const first = async (query: string, listings: readonly [string, number][], n: number) =>
+    (
+      await results(
+        query,
+        listings.map(([t]) => t),
+        listings.map(([, p]) => p),
+      )
+    )
+      .sort((a, b) => b.value - a.value)
+      .slice(0, n)
+      .map((r) => r.title);
+
+  test("dyson v10 battery: chargers and screws", async () => {
+    const batteries = [30, 32, 35, 38, 40, 42, 45, 48].map((p, i): [string, number] => [
+      `Battery for Dyson V10 SV12 ${4000 + i * 500}mAh`,
+      p,
+    ]);
+    const parts: [string, number][] = [
+      ["Dyson V10 Battery Charger for V10 Vacuum", 12],
+      ["Dyson V10 Battery Wall Charger", 11],
+      ["Battery Charger for Dyson V10 V11", 13],
+      ["Dyson V10 Battery Screws for V10", 5],
+      ["Dyson V10 Battery Screws Set", 4],
+      ["Battery Screws for Dyson V10", 5],
+    ];
+    const top = await first("dyson v10 battery", [...parts, ...batteries], 8);
+    expect(top.filter((t) => /Charger|Screws/.test(t))).toEqual([]);
+  });
+
+  test("xbox series x: games and controllers", async () => {
+    const consoles = [300, 380, 420, 450, 400, 430].map((p, i): [string, number] => [
+      `Microsoft Xbox Series X 1TB Console ${["Black", "White", "Disc", "Sealed", "Used", "Boxed"][i]}`,
+      p,
+    ]);
+    const others: [string, number][] = [
+      ["Star Racer Xbox Series X Game", 15],
+      ["Dark Tower Xbox Series X Game", 20],
+      ["Iron Keep Xbox Series X Game", 25],
+      ["Sky Fort Xbox Series X Game", 30],
+      ["Controller for Xbox Series X", 30],
+      ["Wireless Controller for Xbox Series X", 35],
+      ["Xbox Series X Controller Red", 40],
+    ];
+    const top = await first("xbox series x", [...others, ...consoles], 6);
+    expect(top.filter((t) => !t.includes("Console"))).toEqual([]);
+  });
+});
+
+describe("odd titles with a general rule", () => {
+  const odd: Record<string, Results> = {
+    // A percentage is no model number.
+    "macbook air 13": {
+      match: [
+        "Apple MacBook Air 13 inch M2 256GB",
+        'MacBook Air 13" M1 8GB',
+        'MacBook Air 13" M3 Midnight',
+        "MacBook Air 13in 2020",
+        "Apple MacBook Air 13-inch Retina",
+        'Apple MacBook Air M2 13" 91% Battery',
+      ],
+      noSize: ["Near mint M2 16GB MacBook Air 95% Battery"],
+      size: ['MacBook Air 15" M3 95% Battery'],
+    },
+    // How long an arm on it is isn't its size; a range that ends below is.
+    "tv wall mount 65": {
+      match: [
+        "TV Wall Mount 32-65 Inch",
+        'Full Motion TV Wall Mount 65"',
+        "Tilting TV Wall Mount 37 to 70 inch",
+        "TV Wall Mount 65 inch Swivel",
+        'Fixed TV Wall Mount 65"',
+      ],
+      noSize: ['Corner TV Wall Mount with Extra Long 38.5" Extension Arm'],
+      size: ['TV Wall Mount 32" to 55"'],
+    },
+    // Two of 16GB, where titles add them up.
+    "32gb ddr5 ram": {
+      match: [
+        "Corsair 32GB (2x16GB) DDR5 RAM",
+        "Crucial DDR5 RAM 32GB 2 x 16GB",
+        "Kingston 32GB Kit 2x16GB DDR5 RAM",
+        "Samsung 16GB DDR5 Laptop RAM x2",
+        "Micron 2x16GB DDR5 RAM",
+      ],
+      size: ["Samsung 16GB DDR5 Laptop RAM", "Crucial 8GB DDR5 RAM x2"],
+      noSize: ["Micron 2x8GB DDR5 RAM"],
+    },
+    // "G" after a number of two digits or more, where the search has gigabytes; "5G" is a network.
+    "iphone 14 pro 256gb unlocked": {
+      match: [
+        "Apple iPhone 14 Pro 256GB Unlocked",
+        "Apple iPhone 14 Pro 128GB 256G 512GB Unlocked",
+        "iPhone 14 Pro 256G Unlocked",
+      ],
+      // No title adds up two phones.
+      size: ["iPhone 14 Pro 128G Unlocked", "iPhone 14 Pro 128GB Unlocked x2"],
+      noSize: ["iPhone 14 Pro 5G Unlocked"],
+    },
+    // What a pair of jeans fits like is a size too, with a half inch.
+    "levis 501 34x32": {
+      match: ["Levi's 501 Jeans 34x32 Blue", "Levis 501 Jeans Tag 34x32 Fits 34x29.5 Dark Wash"],
+      number: ["Levi's 501 Jeans 34x30 Black"],
+    },
+    // "For 4" ends at the comma: what comes after it is the item again.
+    "dining table": {
+      match: [
+        "Dining Table Solid Wood",
+        "Dinning Table and Chairs Set for 4, Dining Table Chairs",
+        "Kitchen Table Set for 6, Dining Room Table",
+      ],
+      accessory: ["Protector Pad for Dining Table", "Legs for 2, 4 Dining Tables"],
+    },
+  };
+  for (const [query, expected] of Object.entries(odd)) test(query, () => check(query, expected));
 });
 
 describe("more searches that rules were fixed for", () => {

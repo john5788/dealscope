@@ -610,6 +610,7 @@ details.panel > summary {
   background: var(--warn-bg);
   color: var(--warn);
 }
+.badge-same,
 .badge-buying {
   background: transparent;
   border: 1px solid var(--line);

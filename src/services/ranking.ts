@@ -14,6 +14,7 @@ import { isOutlier, pricedLikeOthers } from "../domain/estimate.ts";
 import { friendWarnings } from "../domain/feedback.ts";
 import { pricedToGo, scamWarnings } from "../domain/market.ts";
 import type { MatchLevel } from "../domain/matching.ts";
+import { readPrices } from "../domain/peers.ts";
 import { RANKING_WEIGHTS, type RankingWeights, rank, type Score } from "../domain/ranking.ts";
 import {
   forTheSearched,
@@ -121,6 +122,20 @@ export function scoreListings(
     .filter((id) => !accessory(id) && !wantedAd(id) && !auction.has(id))
     .map((id) => prices.get(id)?.current)
     .filter((p): p is number => typeof p === "number" && p > 0);
+
+  const peers = search
+    ? readPrices(
+        search,
+        things,
+        listingIds
+          .filter((id) => !wantedAd(id))
+          .map((id) => ({
+            title: titleOf(id),
+            price: auction.has(id) ? null : (prices.get(id)?.current ?? null),
+            accessory: accessory(id),
+          })),
+      )
+    : null;
 
   const compsCache = new Map<string, Comparables | null>();
   const compsOf = (modelId: number, condition: string | null): Comparables | null => {
@@ -240,6 +255,7 @@ export function scoreListings(
           ...(ctx.relevanceQueries ? { relevanceQueries: ctx.relevanceQueries } : {}),
           comparable,
           peerPrices: peerPrices.filter((p) => p !== price),
+          peers,
           // Judged on the product's own range: "one of these" products' prices aren't evidence.
           // Unless another seller asks about the same: then it's the market's price.
           // Judged per one of the product, shipping included, as its comparables are.
