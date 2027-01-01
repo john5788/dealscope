@@ -18,7 +18,7 @@ export const findDealsOp = op({
   description: [
     'The one call for "did you find anything good for me?" (or "any deals?", "anything new?").',
     "It refreshes saved searches and active wants not run in the last 2 hours (stopping after about a minute), then returns a ranked shortlist since you last asked: new and likely want matches, new and dropped listings, targets met, and the best listings you haven't reviewed yet.",
-    "Passed, gone, hidden, thumbs-downed and scam-flagged listings are left out. Listings whose price was judged against comparable prices, or that meet the user's target, come first; then those with no comparable price, whose why says 'price not judged': don't call these a good price. In each part the wants' matches come first, then saved searches.",
+    "Passed, gone, hidden, thumbs-downed and scam-flagged listings are left out, and so are those marked the wrong product for the search. Listings whose price was judged against comparable prices, or that meet the user's target, come first; then those with no comparable price, whose why says 'price not judged': don't call these a good price. In each part the wants' matches come first, then saved searches.",
     "Each deal has why it's listed, the score's reasons, warnings, the want match level, the comparable range and which kind it is (sold or estimated from asking prices), a suggested offer and seller questions.",
     "Then look closer at the promising ones with get_listing (includePhotos for condition), and record your take with give_feedback.",
     "Example: {} or {refresh: false} to skip refreshing.",

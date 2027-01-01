@@ -156,6 +156,23 @@ describe("find_deals", () => {
     expect((await deals({ refresh: false })).deals).toEqual([]);
   });
 
+  test("one pruned from a search isn't offered from it again, even when its price drops", async () => {
+    const { w, s, id, deals } = await world();
+    await w.call("mark_wrong_product", w.ownerAgent, { searchId: s.id, listingIds: [id("b")] });
+    expect(titles(await deals()).sort()).toEqual(["a", "c", "d", "e"]);
+    w.facebook.script.push(
+      page(item("a", 300), item("b", 150), item("c", 400), item("d", 500), item("e", 350)),
+    );
+    await w.call("run_search", w.owner, { searchId: s.id });
+    expect(titles(await deals())).not.toContain("b");
+    // It was pruned from that search only: one it's right for still offers it.
+    const other = await w.call<{ id: number }>("create_search", w.owner, { query: "garmin" });
+    w.facebook.script.push(page(item("b", 150)));
+    await w.call("run_search", w.owner, { searchId: other.id });
+    const b = (await deals()).deals.find((d) => d.listingId === id("b"));
+    expect(b?.search?.id).toBe(other.id);
+  });
+
   test("your wants' matches come first", async () => {
     const { w, deals } = await world();
     const want = await w.call<{ want: { id: number; name: string } }>("create_want", w.owner, {

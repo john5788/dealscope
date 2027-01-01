@@ -194,7 +194,8 @@ async function refreshStale(env: Env, userId: number, o: FindDealsOptions) {
  * "Did you find anything good for me?" (design §10.1): refresh what's stale, then collect what's
  * worth a look since the assistant last asked: new or likely want matches, new and dropped listings,
  * targets met, and the best listings the assistant hasn't judged yet. Passed, gone, hidden, thumbs-downed
- * and scam-flagged listings are left out. Moves the assistant's change-log cursor on.
+ * and scam-flagged listings are left out, and so are those pruned from the search. Moves the assistant's
+ * change-log cursor on.
  */
 export async function findDeals(
   env: Env,
@@ -231,6 +232,8 @@ export async function findDeals(
     return (
       i.gone ||
       i.hidden ||
+      // Only in the search it was marked in: another one may still be for it.
+      i.wrongProduct ||
       i.verdict === "passed" ||
       f?.mine?.vote === -1 ||
       f?.agent?.vote === -1 ||
