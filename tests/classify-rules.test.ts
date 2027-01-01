@@ -48,6 +48,7 @@ const titles = [
     'Milwaukee M18 FUEL 1/2" High Torque Impact Wrench',
     'Milwaukee M18 3" cut off tool',
     "Milwaukee M18 6-Tool Combo Kit",
+    "Sony Camera Made for AI, 48MP Sensor",
     "Milwaukee M18 6 Pack of blades",
     "Milwaukee M18 5.0 6.0 and 2.0 batteries",
     "Milwaukee M18 6.0Ah battery 2PK",
@@ -106,8 +107,8 @@ function fingerprint(): string {
 describe("the classify rules version", () => {
   test("changes whenever what the rules decide changes", () => {
     expect({ rules: CLASSIFY_RULES, answers: fingerprint() }).toEqual({
-      rules: 32,
-      answers: "2fd7b27701bb9e3b",
+      rules: 33,
+      answers: "ce6c146a07715644",
     });
   });
 });

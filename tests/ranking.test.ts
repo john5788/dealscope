@@ -392,7 +392,7 @@ describe("adjustments", () => {
   });
 
   test("the weight set carries a version", () => {
-    expect(RANKING_WEIGHTS.version).toBe(9);
+    expect(RANKING_WEIGHTS.version).toBe(10);
   });
 });
 

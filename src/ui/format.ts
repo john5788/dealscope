@@ -188,7 +188,11 @@ export function badges(i: ResultItem, now = Date.now()): Badge[] {
       s.source === i.source ? "posted twice" : `also on ${sourceLabel(s.source)}`,
     ),
   ))
-    out.push({ text, kind: "same", title: "Likely the same item: the same title and price" });
+    out.push({
+      text,
+      kind: "same",
+      title: "Likely the same item: the same title, price and place",
+    });
   if (i.droppedThisRun && i.previousPrice !== null && i.price !== null)
     out.push({ text: `↓ ${money(i.previousPrice - i.price)} this run`, kind: "drop" });
   if (i.targetMet && i.targetPrice !== null)

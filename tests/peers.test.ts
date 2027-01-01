@@ -92,17 +92,21 @@ describe("a search whose results are of several kinds", () => {
     const { peers } = read("bob duallie stroller", [...strollers, ...strollerParts]);
     expect(peers?.varied).toBe(true);
     expect(peers?.typical).toBe(420);
-    expect(peers?.kindOf("BOB Duallie Stroller Car Seat Adapter", 45)).toEqual({
+    expect(peers?.kindOf("BOB Duallie Stroller Car Seat Adapter", 45)).toMatchObject({
       kind: "part",
       item: "adapter",
     });
-    expect(peers?.kindOf("BOB Duallie Stroller Snack Tray", 28).kind).toBe("part");
-    // Never named before "for", but priced and worded like the cheap ones.
-    expect(peers?.kindOf("BOB Duallie Stroller 3 Point Buckle Red Strap", 19)).toEqual({
-      kind: "cheaper",
+    // As the title writes it, not "trai".
+    expect(peers?.kindOf("BOB Duallie Stroller Snack Tray", 28)).toMatchObject({
+      kind: "part",
+      item: "tray",
     });
+    // Never named before "for", but priced and worded like the cheap ones.
+    expect(peers?.kindOf("BOB Duallie Stroller 3 Point Buckle Red Strap", 19).kind).toBe("cheaper");
     // A cheap one worded like the strollers is a bargain.
-    expect(peers?.kindOf("BOB Duallie Double Jogging Stroller", 150)).toEqual({ kind: "same" });
+    const cheap = peers?.kindOf("BOB Duallie Double Jogging Stroller", 150);
+    expect(cheap?.kind).toBe("same");
+    expect(cheap?.likely).toBeGreaterThan(0.8);
 
     const order = ranked("bob duallie stroller", [...strollerParts, ...strollers]);
     expect(
@@ -118,8 +122,58 @@ describe("a search whose results are of several kinds", () => {
     expect(reasons("BOB Duallie Stroller 3 Point Buckle Red Strap")).toContain(
       "priced and worded like the cheaper of these results: likely a part or another kind of item",
     );
-    expect(reasons("BOB Duallie Pro Jogging Stroller Black").join()).toContain(
-      "counting 40%: prices vary a lot, so it's with the dearer ones",
+    expect(reasons("BOB Duallie Pro Jogging Stroller Black").join()).toMatch(
+      /counting \d+%: prices vary a lot, so as far as it's likely one of the dearer ones/,
+    );
+  });
+
+  /** Mixers from $75 to $450, hand mixers and what goes on them. */
+  const mixers: Priced = [
+    ["KitchenAid Artisan 5 Qt Tilt-Head Stand Mixer Empire Red KSM150PS", 250],
+    ["KitchenAid Artisan Stand Mixer 5 Qt Tilt-Head Onyx Black", 220],
+    ["KitchenAid Professional 600 6 Qt Bowl-Lift Stand Mixer", 280],
+    ["KitchenAid Classic 4.5 Qt Tilt-Head Stand Mixer White K45SS", 160],
+    ["KitchenAid Classic Plus Tilt-Head Stand Mixer White", 180],
+    ["KitchenAid Professional 5 Plus Bowl-Lift Stand Mixer Silver KV25G", 300],
+    ["KitchenAid Artisan Mini 3.5 Qt Tilt-Head Stand Mixer", 200],
+    ["KitchenAid Stand Mixer with Bowl and Beater", 140],
+    ["KitchenAid Mixer", 150],
+    ["Kitchenaid Artisan Mixer Aqua Sky, barely used", 240],
+    ["KitchenAid Commercial 8 Qt Bowl-Lift Stand Mixer", 450],
+    ["KitchenAid 7 Qt Bowl-Lift Stand Mixer Black", 380],
+    ["Vintage KitchenAid 5-Speed Hand Mixer White", 30],
+    ["KitchenAid 9-Speed Hand Mixer", 45],
+    ["KitchenAid Ultra Power Hand Mixer", 25],
+    ["KitchenAid Cordless Hand Mixer Aqua", 50],
+    ["KitchenAid 6-Speed Hand Mixer Refurbished", 35],
+    ["!Dough Hook for KitchenAid Mixer", 15],
+    ["!Cover for KitchenAid Mixer", 20],
+    ["!Cover for KitchenAid Stand Mixer", 18],
+    ["Vintage KitchenAid Mixer", 100],
+    ["White KitchenAid Classic Mixer", 100],
+    ["KitchenAid Classic Tilt-Head Stand Mixer White Clean", 75],
+  ];
+
+  test("a cheap whole one isn't sunk by a word or two that cheap ones have: mixers", () => {
+    const order = ranked("kitchenaid mixer", mixers);
+    const at = (title: string) => order.findIndex((r) => r.title === title);
+    const hand = order.filter((r) => r.title.includes("Hand Mixer")).map((r) => at(r.title));
+    for (const title of [
+      "Vintage KitchenAid Mixer",
+      "White KitchenAid Classic Mixer",
+      "KitchenAid Classic Tilt-Head Stand Mixer White Clean",
+    ]) {
+      const { score } = order[at(title)] as (typeof order)[number];
+      expect([title, score.reasons.join()]).not.toEqual([
+        title,
+        expect.stringContaining("worded like the cheaper"),
+      ]);
+      expect([title, score.base >= 45]).toEqual([title, true]);
+      expect([title, at(title) < Math.min(...hand)]).toEqual([title, true]);
+    }
+    // One word that nearly all of the cheap ones have, and none of the dear, does say what it is.
+    expect(order[at("KitchenAid 9-Speed Hand Mixer")]?.score.reasons.join()).toContain(
+      "worded like the cheaper",
     );
   });
 
@@ -150,6 +204,47 @@ describe("a search whose results are of several kinds", () => {
     expect(order[0]?.title).toBe("PS5 Console");
   });
 
+  test("something else at a middling price isn't a cheap console", () => {
+    const consoles: Priced = [400, 425, 450, 480, 500, 520, 550, 610].map((p, i) => [
+      `Sony PS5 ${["Disc", "Digital"][i % 2]} Edition ${["825GB", "1TB"][i % 2]} Console ${["White", "Slim", "Tested"][i % 3]}`,
+      p,
+    ]);
+    const games = [
+      "Astro Quest",
+      "Star Racer",
+      "Dark Tower",
+      "Iron Keep",
+      "Wild Coast",
+      "Sky Fort",
+    ];
+    const all: Priced = [
+      ...consoles,
+      ...games.map((g, i): Priced[number] => [`${g} PS5 Game Sealed`, 20 + i * 5]),
+      ["!Charging Stand for PS5", 15],
+      ["!Vertical Stand for PS5", 18],
+      ["!Skin for PS5", 9],
+      // No other title has its words, or they're the games'.
+      ["Ampere 22 Logic Power Supply SNAP-PS5", 300],
+      ["Moon Harbor Collector's Chest PS5 Sealed", 220],
+      ["PS5", 380],
+    ];
+    const order = ranked("ps5", all).map((r) => r.title);
+    expect(order.slice(0, 9).filter((t) => !/Console|^PS5$/.test(t))).toEqual([]);
+    const score = (title: string) =>
+      ranked("ps5", all).find((r) => r.title === title)?.score.base ?? 0;
+    expect(score("Ampere 22 Logic Power Supply SNAP-PS5")).toBeLessThan(score("PS5"));
+  });
+
+  test("a plain title near the typical price is one of them; an auction's bid says nothing", () => {
+    const { peers } = read("kitchenaid mixer", mixers);
+    const likely = (price: number | null) =>
+      peers?.kindOf("KitchenAid Mixer", price).likely ?? Number.NaN;
+    expect(likely(240)).toBeGreaterThan(likely(null));
+    expect(likely(20)).toBeLessThan(likely(null));
+    expect(peers?.kindOf("KitchenAid Hand Mixer", null).kind).toBe("same");
+    expect(peers?.kindOf("KitchenAid Hand Mixer", 20).kind).toBe("cheaper");
+  });
+
   test("another name for the item isn't a part: it costs as much", () => {
     const lights: Priced = [45, 50, 55, 48, 60, 52, 47, 58].flatMap(
       (p, i): Priced => [
@@ -164,7 +259,7 @@ describe("a search whose results are of several kinds", () => {
     ];
     const peers = read("toyota tacoma tail light", all).peers;
     expect(peers?.kindOf("Tail Light Assembly for Toyota Tacoma 1", 47).kind).toBe("same");
-    expect(peers?.kindOf("Tail Light Bulb for Toyota Tacoma", 6)).toEqual({
+    expect(peers?.kindOf("Tail Light Bulb for Toyota Tacoma", 6)).toMatchObject({
       kind: "part",
       item: "bulb",
     });

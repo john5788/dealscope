@@ -18,6 +18,7 @@ const posted = (source: string, days: [number, number], over: Partial<Posted> = 
   source,
   title: TITLE,
   price: 400,
+  place: "Austin, TX",
   firstSeenAt: `2026-12-${String(days[0]).padStart(2, "0")}T10:00:00.000Z`,
   lastSeenAt: `2026-12-${String(days[1]).padStart(2, "0")}T10:00:00.000Z`,
   ...over,
@@ -57,6 +58,37 @@ describe("which listings are one item", () => {
         posted("offerup", [1, 9]),
       ),
     ).toEqual([[2], [3], [0], [1]]);
+  });
+
+  test("in two cities it's two sellers, and with no place nobody can say", () => {
+    // Sellers of one product pick the same plain title and round price: these are two chargers.
+    const plain = { title: "Milwaukee M12 Battery Charger", price: 12 };
+    const inCity = (source: string, place: string | null, days: [number, number] = [1, 9]) =>
+      posted(source, days, { ...plain, place });
+    expect(groups(inCity("offerup", "Austin, TX"), inCity("facebook", "Round Rock, TX"))).toEqual([
+      [],
+      [],
+    ]);
+    expect(groups(inCity("offerup", "Austin, TX"), inCity("facebook", "austin TX"))).toEqual([
+      [1],
+      [0],
+    ]);
+    // On one site too, after the first was gone.
+    expect(
+      groups(
+        inCity("facebook", "Austin, TX", [1, 3]),
+        inCity("facebook", "Round Rock, TX", [5, 9]),
+      ),
+    ).toEqual([[], []]);
+    expect(groups(inCity("offerup", null), inCity("facebook", null))).toEqual([[], []]);
+    // Three, of which two are in one city.
+    expect(
+      groups(
+        inCity("offerup", "Round Rock, TX"),
+        inCity("facebook", "Austin, TX"),
+        inCity("craigslist", "Austin, TX"),
+      ),
+    ).toEqual([[], [2], [1]]);
   });
 
   test("another price, another title, no price, or a title too short to tell isn't", () => {

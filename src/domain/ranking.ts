@@ -10,7 +10,7 @@ import {
   warningTexts,
 } from "./feedback.ts";
 import type { MatchLevel } from "./matching.ts";
-import type { PeerPrices } from "./peers.ts";
+import { CHEAP, type PeerPrices } from "./peers.ts";
 import {
   checkTitle,
   forTheSearched,
@@ -22,7 +22,7 @@ import {
 
 /** Starting values, to be tuned with use. The version changes whenever a weight does. */
 export const RANKING_WEIGHTS = {
-  version: 9,
+  version: 10,
   relevance: 20,
   relevanceWithoutQuery: 15,
   priceNeutral: 25,
@@ -48,14 +48,16 @@ export const RANKING_WEIGHTS = {
    */
   candidatesFloorShare: 0.7,
   /**
-   * Where a search brought two kinds of things and only their prices tell them apart (consoles and games),
-   * this share of the price counts, against the dearer.
+   * Where a search brought two kinds of things (consoles and games), this share of the price counts next to
+   * the dearer's, for what's surely one of those, and less the less likely it is.
    */
-  variedPriceShare: 0.4,
+  variedPriceShare: 0.8,
+  /** ...and this share over their typical price: a dearer one is often a better one. */
+  variedOverShare: 0.4,
   /** A part named in the title is cheap next to the item under this share of its price. */
   partShare: 0.5,
-  /** What a low price earns when it's a part's, or another kind of item's: nothing. */
-  otherKindPrice: 0,
+  /** What a part's low price earns: nothing. */
+  partPrice: 0,
   conditionNew: 8,
   conditionUsed: 4,
   freeShipping: 5,
@@ -332,7 +334,9 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
           }
         : null;
     const peer =
-      input.comparable || accessory ? null : (input.peers?.kindOf(input.title, total) ?? null);
+      input.comparable || accessory
+        ? null
+        : (input.peers?.kindOf(input.title, input.auction ? null : total) ?? null);
     // A low bid isn't a sign of a scam or a broken unit.
     if (input.outlier && !input.auction) {
       pricePoints = w.outlierPrice;
@@ -353,16 +357,33 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
       // Given away, and the title says so: no placeholder and no scam.
       pricePoints = w.priceNeutral + sure * (w.priceSpan - w.priceNeutral);
       priceReasons.push("free");
+    } else if (
+      against &&
+      peer?.likely !== undefined &&
+      (input.auction ||
+        total >= w.peerOutlierShare * against.price ||
+        total >= usualLow(input.peerPrices))
+    ) {
+      // One of the dearer kind, as far as that's likely, and otherwise another kind of item, whose price is
+      // no deal next to theirs.
+      const ratio = total / against.price;
+      const full = clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);
+      const share = sure * (ratio < 1 ? w.variedPriceShare : w.variedOverShare);
+      const asOne = w.priceNeutral + share * (full - w.priceNeutral);
+      const other = input.auction ? w.priceNeutral : w.outlierPrice * Math.min(1, ratio / CHEAP);
+      pricePoints = peer.likely * asOne + (1 - peer.likely) * other;
+      priceReasons.push(
+        peer.kind === "part"
+          ? `not compared with the other results: the title says “${peer.item}”, which these sell for the item`
+          : peer.kind === "cheaper"
+            ? "priced and worded like the cheaper of these results: likely a part or another kind of item"
+            : `compared with the other results: no comparables yet, counting ${Math.round(share * peer.likely * 100)}%: prices vary a lot, so as far as it's likely one of the dearer ones`,
+      );
     } else if (against && peer?.kind === "part") {
       pricePoints =
-        total < w.partShare * against.price && !input.auction ? w.otherKindPrice : w.priceNeutral;
+        total < w.partShare * against.price && !input.auction ? w.partPrice : w.priceNeutral;
       priceReasons.push(
         `not compared with the other results: the title says “${peer.item}”, which these sell for the item`,
-      );
-    } else if (against && peer?.kind === "cheaper" && !input.auction) {
-      pricePoints = w.otherKindPrice;
-      priceReasons.push(
-        "priced and worded like the cheaper of these results: likely a part or another kind of item",
       );
     } else if (
       !input.comparable &&
@@ -384,12 +405,9 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     } else if (against) {
       const ratio = total / against.price;
       const full = clamp(w.priceNeutral + w.priceSpan * (1 - ratio), 0, w.priceSpan);
-      const varied = !input.comparable && input.peers?.varied;
-      const share = varied ? sure * w.variedPriceShare : sure;
-      pricePoints = w.priceNeutral + share * (full - w.priceNeutral);
-      const counting = varied
-        ? `, counting ${Math.round(share * 100)}%: prices vary a lot, so it's with the dearer ones`
-        : sure >= 1
+      pricePoints = w.priceNeutral + sure * (full - w.priceNeutral);
+      const counting =
+        sure >= 1
           ? ""
           : input.identity === "candidates"
             ? `, counting ${Math.round(sure * 100)}%: one of several products`

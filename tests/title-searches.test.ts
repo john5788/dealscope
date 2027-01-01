@@ -666,7 +666,10 @@ describe("odd titles with a general rule", () => {
         "MacBook Air 13in 2020",
         "Apple MacBook Air 13-inch Retina",
         'Apple MacBook Air M2 13" 91% Battery',
+        // What it has after a comma isn't what it's for.
+        "Apple MacBook Air 13-inch Laptop, 16GB Memory, Made for AI, 12MP Camera",
       ],
+      accessory: ["Charger for MacBook Air 13, 65W", "Sleeve for Apple, 13 inch MacBook Air"],
       noSize: ["Near mint M2 16GB MacBook Air 95% Battery"],
       size: ['MacBook Air 15" M3 95% Battery'],
     },
@@ -707,8 +710,16 @@ describe("odd titles with a general rule", () => {
     },
     // What a pair of jeans fits like is a size too, with a half inch.
     "levis 501 34x32": {
-      match: ["Levi's 501 Jeans 34x32 Blue", "Levis 501 Jeans Tag 34x32 Fits 34x29.5 Dark Wash"],
+      match: [
+        "Levi's 501 Jeans 34x32 Blue",
+        "Levis 501 Jeans Tag 34x32 Fits 34x29.5 Dark Wash",
+        // X's on the number are no other model's, written on it or apart.
+        "Levi's 501XX Button Fly Jeans 34x32",
+        "Vintage Levis 501xx Mens Jeans 34 x 32",
+        "Levi's 501 XX Jeans 34x32 Indigo",
+      ],
       number: ["Levi's 501 Jeans 34x30 Black"],
+      noModel: ["Levi's 505 Jeans 34x32", "Levi's 505XX Jeans 34x32"],
     },
     // "For 4" ends at the comma: what comes after it is the item again.
     "dining table": {

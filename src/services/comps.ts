@@ -170,6 +170,7 @@ export const postedLocally = (listings: Iterable<ListingRow>): Posted[] =>
       source: l.source,
       title: l.title,
       price: l.price,
+      place: l.location,
       firstSeenAt: l.first_seen_at,
       lastSeenAt: l.last_seen_at,
     }));

@@ -173,7 +173,7 @@ export const ResultItemOut = z.object({
   sameItem: z
     .array(z.object({ listingId: z.number(), source: z.string() }))
     .describe(
-      "Other listings in these results that are likely this same item: the same title and price on another local site, or taken down and posted again. Estimates count it once.",
+      "Other listings in these results that are likely this same item: the same title, price and place on another local site, or taken down and posted again. Estimates count it once.",
     ),
 });
 

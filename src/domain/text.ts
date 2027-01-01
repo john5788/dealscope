@@ -1259,7 +1259,7 @@ function otherFamily(family: Family, title: string): boolean {
 
 /** What a search is for, as its own results' titles teach. */
 export interface SearchReading {
-  /** As typed. */
+  /** As typed, but for x's on a number ("501 xx" for "501xx"). */
   typed: string;
   /** With a short name in it written out: "playstation 5" for "ps5". */
   full: string;
@@ -1316,8 +1316,15 @@ function numbersInPlural(query: string, titles: readonly string[]): boolean {
   return count >= PLURAL_MIN_TITLES && withS / count <= PLURAL_SHARE;
 }
 
-export function readSearch(query: string, titles: Iterable<string>): SearchReading {
-  const given = [...titles];
+/**
+ * X's on a number are no model of their own: "501XX" is the 501, as "501 XX" is. Not in a part number
+ * ("48-11-18XX"), nor a single one ("X100x").
+ */
+const withoutXs = (text: string) => text.replace(/(?<![\w.-])(\d{2,})(x{2,})(?![\w-])/gi, "$1 $2");
+
+export function readSearch(typed: string, titles: Iterable<string>): SearchReading {
+  const query = withoutXs(typed);
+  const given = [...titles].map(withoutXs);
   const short = shortNameSearched(query, given);
   const plural = numbersInPlural(query, given);
   const named = withFullName(query, short);
@@ -1474,7 +1481,8 @@ function leftOut(search: SearchReading, title: string): string | null {
 
 /** A title as the search's results teach to read it: "PS5" with the full name, "Jordan 11s" as the 11, "16GB x2" with its 32GB. */
 export const readTitle = (search: SearchReading, title: string): string => {
-  const read = withShortName(search.plural ? title.replace(NUMBER_S, "$1") : title, search.short);
+  const given = withoutXs(title);
+  const read = withShortName(search.plural ? given.replace(NUMBER_S, "$1") : given, search.short);
   const { total } = search;
   const adds =
     total && totalsIn(read).some((x) => x.unit === total.unit && x.number === total.number);
@@ -1691,6 +1699,13 @@ const A_BARE_PRICE =
 const SO_MANY = /\bfor\s+(?:[2-9]|1[0-2])\s*(?=[,;|]\s*[a-z])/gi;
 
 /**
+ * After a comma, what the item has, not what it's for: "Laptop … Built for AI, 12MP Camera". Only what no
+ * product is named by: "for DeWalt, 20V" and "for iPad, 10.2 inch" still say which.
+ */
+const WHAT_IT_HAS =
+  /(?<=\bfor\s+[a-z][a-z ]{0,30}[,;]\s*)\d+(?:\.\d+)?[\s-]?(?:mp|[gtm]b|hz|fps|mah|rpm)\b/gi;
+
+/**
  * A title without what it's sold for, how to get it, or the age or number of people it's for: "Side table
  * $35, two for $59", "King mattress for pickup only" and "Building set for 14+" aren't "for" a product.
  */
@@ -1700,7 +1715,8 @@ export const withoutPricesOrAges = (title: string) =>
     .replace(A_BARE_PRICE, " ")
     .replace(/\bfor\s*(?:only\s*)?(?:\$\s*\d[\d,.]*|\d[\d,.]*\s*\$)/gi, " ")
     .replace(/\bfor\s+(?:ages?\s*)?\d{1,2}\s*\+(?!\s*\d)/gi, " ")
-    .replace(SO_MANY, " ");
+    .replace(SO_MANY, " ")
+    .replace(WHAT_IT_HAS, " ");
 
 /** A title's words, with "Therma-FIT" and "Slim-Fit" as one: a "fit" so joined never means "made for". */
 const forTokens = (title: string) =>
@@ -2317,9 +2333,11 @@ export function itemsNamed(search: SearchReading, titles: Iterable<string>): Ite
   return { others: new Set(others.map(([w]) => w)), own: new Set(goesWith ? [head] : []) };
 }
 
-/** The one of these items that a title names as what it is, or null: not "Console with Controller". */
-export const itemIn = (title: string, items: ReadonlySet<string>): string | null =>
-  wordsOfItem(title).find((w) => items.has(w)) ?? null;
+/** The one of these items that a title names as what it is, as it writes it, or null: not "Console with Controller". */
+export const itemIn = (title: string, items: ReadonlySet<string>): string | null => {
+  const at = wordsOfItem(title).findIndex((w) => items.has(w));
+  return at < 0 ? null : (joinedTokens(title)[at] as string);
+};
 
 /** A title's words that may say what kind of thing it is: names and codes, without the search's own. */
 export function kindWords(search: SearchReading, title: string): Set<string> {

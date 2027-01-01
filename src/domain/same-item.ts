@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // One item posted more than once (design §8.2): on two local sites, or taken down and posted again. It's
-// shown as the same one and counted once. Only the title, the price and the dates can tell: no site says so,
-// and sellers' names aren't compared across sites.
+// shown as the same one and counted once. Only the title, the price, the place and the dates can tell: no site
+// says so, and sellers' names aren't compared across sites.
 import { normalizeText } from "./text.ts";
 
 /** A local site's listing, as far as it tells which item it is. */
@@ -10,6 +10,8 @@ export interface Posted {
   source: string;
   title: string;
   price: number | null;
+  /** Where the seller says it is ("Corona, CA"). */
+  place: string | null;
   firstSeenAt: string;
   lastSeenAt: string;
 }
@@ -18,17 +20,20 @@ export interface Posted {
 const MIN_WORDS = 4;
 
 /**
- * For each listing that's likely the same item as others, those others. Same title and price, and:
+ * For each listing that's likely the same item as others, those others. The same title, price and place, and:
  *   - on two sites: a local seller's one item, posted on both;
  *   - on one site, one gone from view before the other appeared: posted again.
- * Two at once on one site are two for sale, like a bulk seller's many, and both count.
+ * Two at once on one site are two for sale, like a bulk seller's many, and both count. So do two in different
+ * cities: sellers of one product often pick the same plain title and round price ("Milwaukee M12 Battery
+ * Charger", $12). Missing a pair only lists it twice; joining two hides one and leaves it out of the estimate.
  */
 export function sameItems(listings: Iterable<Posted>): Map<number, number[]> {
   const alike = new Map<string, Posted[]>();
   for (const l of listings) {
     const title = normalizeText(l.title);
-    if (l.price === null || l.price <= 0 || title.split(" ").length < MIN_WORDS) continue;
-    const key = `${l.price} ${title}`;
+    const place = normalizeText(l.place ?? "");
+    if (!l.price || l.price < 0 || !place || title.split(" ").length < MIN_WORDS) continue;
+    const key = `${l.price} ${place} | ${title}`;
     alike.set(key, [...(alike.get(key) ?? []), l]);
   }
   const out = new Map<number, number[]>();
