@@ -492,6 +492,8 @@ export interface WantResult extends WantMatch {
   typical: { price: number; label: string } | null;
   /** eBay's prices for its product are still being fetched. */
   pricesLoading: boolean;
+  /** Dealscope warns of a scam: find_deals leaves it out. */
+  possibleScam: boolean;
   /** How the score was reached, part by part. */
   parts: ScorePart[];
 }
@@ -556,6 +558,7 @@ export function wantResults(
         warnings: s?.warnings ?? [],
         typical: s?.typical ?? null,
         pricesLoading: !!s?.pricesLoading,
+        possibleScam: !!s?.possibleScam,
         parts: s?.parts ?? [],
       };
     })

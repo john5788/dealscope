@@ -9,6 +9,7 @@ import { insertChange } from "../src/db/repo/changes.ts";
 import { putDetails } from "../src/db/repo/listings.ts";
 import { addRequest } from "../src/db/repo/usage.ts";
 import { CURSOR_KEY, type FindDealsResult, type ListingPhotos } from "../src/services/agent.ts";
+import { listingPricing } from "../src/services/comps.ts";
 import { T0 } from "./helpers/db.ts";
 import { fakeSource, item, page } from "./helpers/fake-source.ts";
 import { opsWorld } from "./helpers/ops.ts";
@@ -361,6 +362,68 @@ describe("find_deals", () => {
     const again = await w.call<FindDealsResult>("find_deals", w.ownerAgent, { refresh: false });
     const kit = again.deals.find((d) => d.title.includes("Kit"));
     expect(kit?.why).not.toContain(unjudged);
+  });
+
+  test("what Dealscope itself calls a possible scam is left out, whatever its news, with no offer", async () => {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    const p = await w.call<{ modelId: number }>("add_product", w.owner, {
+      brand: "Milwaukee",
+      name: "M18 REDLITHIUM XC5.0 Battery",
+      line: "Milwaukee M18",
+      partNumber: "48-11-1850",
+    });
+    const battery = (n: string, price: number) =>
+      item(n, price, `Milwaukee M18 REDLITHIUM XC5.0 Battery 48-11-1850 #${n}`);
+    const good = [80, 85, 90, 95, 120, 150].map((price, i) => battery(`k${i}`, price));
+    // Far under the others; and look-alike letters (Cyrillic а, е) at an ordinary price.
+    const cheap = battery("cheap", 20);
+    const fake = item("fake", 88, "Milw\u0430uk\u0435e M18 REDLITHIUM XC5.0 Battery 48-11-1850");
+    w.facebook.script = [page(...good, cheap, fake), page(...good), page(...good, cheap, fake)];
+    const s = await w.call<{ id: number }>("create_search", w.owner, { query: "milwaukee m18" });
+    const want = await w.call<{ want: { id: number } }>("create_want", w.owner, {
+      productIds: [p.modelId],
+    });
+    const run = () => w.call("run_search", w.owner, { searchId: s.id });
+    await run();
+    const rows = await w.call<{
+      items: { listingId: number; title: string; warnings: string[] }[];
+    }>("get_results", w.owner, { searchId: s.id });
+    const flagged = rows.items.filter((i) => i.warnings.length);
+    expect(flagged.map((i) => i.title).sort()).toEqual([cheap.title, fake.title].sort());
+    const deals = () => w.call<FindDealsResult>("find_deals", w.ownerAgent, { refresh: false });
+    const check = (r: FindDealsResult) => {
+      expect(r.deals.length).toBeGreaterThan(0);
+      for (const f of flagged) expect(r.deals.map((d) => d.listingId)).not.toContain(f.listingId);
+    };
+    check(await deals()); // new
+    await run();
+    await run();
+    for (const f of flagged) {
+      // A target it meets is no reason either.
+      await w.call("mark_listing", w.owner, { listingId: f.listingId, targetPrice: 100 });
+      insertChange(w.db, {
+        userId: w.owner.userId,
+        searchId: s.id,
+        listingId: f.listingId,
+        kind: "back",
+        runId: null,
+        createdAt: T0,
+      });
+    }
+    check(await deals()); // back on sale
+    const now = w.env.now().toISOString();
+    for (const f of flagged)
+      expect(listingPricing(w.db, w.owner.userId, f.listingId, now)?.offer).toBeNull();
+    const ok = rows.items.find((i) => i.title === good[0]?.title);
+    expect(listingPricing(w.db, w.owner.userId, ok?.listingId ?? 0, now)?.offer).not.toBeNull();
+    const context = await w.call<{ wants: { id: number; best: { listingId: number }[] }[] }>(
+      "get_context",
+      w.ownerAgent,
+    );
+    const best = context.wants.find((x) => x.id === want.want.id)?.best.map((b) => b.listingId);
+    expect(best?.length).toBeGreaterThan(0);
+    for (const f of flagged) expect(best).not.toContain(f.listingId);
   });
 
   test("a want's match keeps its place under the limit, judged or not", async () => {

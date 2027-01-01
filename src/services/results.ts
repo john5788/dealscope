@@ -77,6 +77,8 @@ export interface ResultItem {
   typical: { price: number; label: string } | null;
   /** eBay's prices for its product are still being fetched. */
   pricesLoading: boolean;
+  /** Dealscope warns of a scam: find_deals leaves it out. */
+  possibleScam: boolean;
   /** How the score was reached, part by part: the score's tooltip. */
   scoreParts: ScorePart[];
   /** In a want's results: match, likely or mismatch. */
@@ -147,6 +149,7 @@ function base(
           warnings: s?.warnings ?? [],
           typical: s?.typical ?? null,
           pricesLoading: !!s?.pricesLoading,
+          possibleScam: !!s?.possibleScam,
           scoreParts: s?.parts ?? [],
         };
       }),
@@ -182,6 +185,7 @@ function base(
         warnings: l.warnings,
         typical: l.typical,
         pricesLoading: l.pricesLoading,
+        possibleScam: l.possibleScam,
         scoreParts: l.parts,
       })),
     };
@@ -223,6 +227,7 @@ function base(
       warnings: w.warnings,
       typical: w.typical,
       pricesLoading: w.pricesLoading,
+      possibleScam: w.possibleScam,
       scoreParts: w.parts,
     })),
   };

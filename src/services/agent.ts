@@ -297,7 +297,8 @@ async function refreshStale(env: Env, userId: number, o: FindDealsOptions): Prom
  * "Did you find anything good for me?" (design §10.1): start refreshing what's stale (or wait for it),
  * and collect from the listings already found what's worth a look since the assistant last asked: new
  * or likely want matches, new and dropped listings, targets met, and the best listings the assistant
- * hasn't judged yet. Passed, gone, hidden, thumbs-downed and scam-flagged listings are left out, and
+ * hasn't judged yet. Passed, gone, hidden, thumbs-downed and scam-flagged listings (flagged by you,
+ * your assistant or Dealscope's own warnings) are left out, and
  * so are those pruned from the search. Moves the assistant's change-log cursor on.
  */
 export async function findDeals(
@@ -361,7 +362,9 @@ export async function findDeals(
       i.verdict === "passed" ||
       f?.mine?.vote === -1 ||
       f?.agent?.vote === -1 ||
-      reasons.includes("scam")
+      reasons.includes("scam") ||
+      // Dealscope's own warnings, whatever the news: a price too good to be true, a counterfeit.
+      i.possibleScam
     );
   };
   const whyOf = (i: ResultItem, reviewed: boolean, level: string | null) => {
@@ -445,7 +448,7 @@ export async function findDeals(
     const r = results(db, userId, { searchId: s.id, hidePassed: true }, now, weights, loading);
     const unreviewed = new Set(
       r.items
-        .filter((i) => !i.gone && !i.hidden)
+        .filter((i) => !i.gone && !i.hidden && !i.possibleScam)
         .slice(0, UNREVIEWED_PER_SEARCH)
         .map((i) => i.listingId),
     );

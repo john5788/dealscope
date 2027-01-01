@@ -89,7 +89,10 @@ export async function getContext(env: Env, userId: number, now: string): Promise
       w.status === "active"
         ? results(db, userId, { wantId: w.id }, now, weights, loadingPrices(env)).items
         : [];
-    const top = found.filter((r) => r.level !== "mismatch").slice(0, CONTEXT_BEST);
+    // A possible scam isn't a best match, and these short rows have no warnings to say it is one.
+    const top = found
+      .filter((r) => r.level !== "mismatch" && !r.possibleScam)
+      .slice(0, CONTEXT_BEST);
     const ls = getListings(
       db,
       top.map((t) => t.listingId),

@@ -200,6 +200,8 @@ export interface Score {
   typical?: { price: number; label: string };
   /** eBay's prices for its product are still being fetched, so the score may change. */
   pricesLoading?: boolean;
+  /** Dealscope itself warns of a scam: priced far below its product's range, or a scam pattern. */
+  possibleScam?: boolean;
 }
 
 /**
@@ -673,5 +675,6 @@ export function rank(input: RankInput, w: RankingWeights = RANKING_WEIGHTS): Sco
     parts,
     ...(typical ? { typical } : {}),
     ...(input.pricesLoading ? { pricesLoading: true } : {}),
+    ...((input.outlier && !input.auction) || input.scam.length ? { possibleScam: true } : {}),
   };
 }

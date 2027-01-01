@@ -913,11 +913,20 @@ function priceListing(
   // What people report ("under $300 is a scam", "these go fast under $450") is about one product.
   const priceOfOne =
     price === null ? null : perProductCost({ title: listing.title, price, shipping: null }, model);
+  // Far under the range, unless another seller asks about the same: then it's the market's price.
+  const outlier =
+    price !== null &&
+    outlierAt(perProductCost({ title: listing.title, price, shipping: listing.shipping }, model));
+  const scam = scamWarnings(
+    { title: listing.title, price: priceOfOne, source: listing.source },
+    notes,
+  );
   return {
     comparables: comps,
     price,
+    // None on a possible scam: an offer reads as advice to buy it.
     offer:
-      price === null || !comps
+      price === null || !comps || outlier || scam.length
         ? null
         : suggestOffer({
             listPrice: price,
@@ -926,17 +935,11 @@ function priceListing(
             shipping: listing.shipping,
             units: unitsApart(listing.title, model),
           }),
-    // Far under the range, unless another seller asks about the same: then it's the market's price.
-    outlier:
-      price !== null && comps?.range
-        ? outlierAt(
-            perProductCost({ title: listing.title, price, shipping: listing.shipping }, model),
-          )
-        : false,
+    outlier,
     questions: sellerQuestions(notes),
     timing: timingAdvice(obs, now),
     pricedToGo: pricedToGo(priceOfOne, obs, now),
-    scam: scamWarnings({ title: listing.title, price: priceOfOne, source: listing.source }, notes),
+    scam,
   };
 }
 

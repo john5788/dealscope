@@ -43,6 +43,8 @@ export interface SearchResultListing {
   typical: { price: number; label: string } | null;
   /** eBay's prices for its product are still being fetched. */
   pricesLoading: boolean;
+  /** Dealscope warns of a scam: find_deals leaves it out. */
+  possibleScam: boolean;
   /** How the score was reached, part by part. */
   parts: ScorePart[];
 }
@@ -125,6 +127,7 @@ export function searchResults(
         warnings: scores.get(s.listingId)?.warnings ?? [],
         typical: scores.get(s.listingId)?.typical ?? null,
         pricesLoading: !!scores.get(s.listingId)?.pricesLoading,
+        possibleScam: !!scores.get(s.listingId)?.possibleScam,
         parts: scores.get(s.listingId)?.parts ?? [],
       };
     }),
