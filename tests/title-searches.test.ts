@@ -300,7 +300,12 @@ const SEARCHES: Record<string, { checks: string } & Results> = {
   },
   "dining table": {
     checks: "people looking for one",
-    match: ["Oak Dining Table with 6 Chairs", "Round Dining Table for 4", "Glass dining table"],
+    match: [
+      "Oak Dining Table with 6 Chairs",
+      "Round Dining Table for 4",
+      "Glass dining table",
+      "Extendable Dining Table 60 to 75 Inch for 6-8 People",
+    ],
     wanted: ["WANTED: small dining table", "Want to buy a dining table"],
   },
   "dewalt 20v battery": {
@@ -354,6 +359,8 @@ const SEARCHES: Record<string, { checks: string } & Results> = {
       'Brushless Impact Wrench 1/2" for DeWalt 20V Battery',
       'Cordless 1/2" Impact Wrench 900N.m With Socket For Makita 18V Battery',
       '20V Cordless Impact Wrench w/2 Battery For DeWalt 1/2" High Torque',
+      // Too few titles say "inch" for the results to teach that it's no item.
+      "Cordless Impact Wrench 1/2 Inch for Makita 18V Battery, 900Ft-Lbs Brushless",
     ],
     accessory: ['Socket Adapter for 1/2" Impact Wrench'],
     size: ['Makita 3/8" Impact Wrench', '1/4" Air Impact Wrench', '3/4" Drive Impact Wrench'],

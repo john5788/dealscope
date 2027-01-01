@@ -1632,10 +1632,26 @@ const NOT_THE_ITEM =
 /** What a listing opens with before it says what the item is: "Genuine OEM For …", "2 Pack For …". */
 const OPENING =
   /\d|^(?:sets?|packs?|pcs?|pieces?|pairs?|lots?|of|brand|new|genuine|original|authentic|oem|replacements?|aftermarket|premium|quality|high|top|upgraded?|improved|capacity)$/;
-/** What the "for" at t[i] says the item is: "case" in "Case 2 Pack for iPhone 15". */
+/** A unit's name. Not "amp", which is also an item. */
+const A_UNIT =
+  /^(?:[vw]|mm|cm|in|ft|oz|lb|qt|gal|[gtm]b|mp|m?ah|wh|nm|rpm|psi|inch(?:es)?|foot|feet|volt|watt|ounce|pound|quart|gallon|liter)s?$/;
+/**
+ * Whether t[i] only says how big or strong something is: the unit after a number ("1/2 Inch for …", "1000
+ * Ft-Lbs"), or what leads up to one ("Up to 740 Ft-Lbs", "63 to 79 Inch").
+ */
+function isMeasureAt(t: readonly string[], i: number): boolean {
+  const word = t[i] ?? "";
+  const next = t[i + 1] ?? "";
+  if (word === "to") return /^\d/.test(next);
+  if (word === "up") return next === "to" && isMeasureAt(t, i + 1);
+  return A_UNIT.test(word) && (/\d/.test(t[i - 1] ?? "") || isMeasureAt(t, i - 1));
+}
+/** What the "for" at t[i] says the item is: "case" in "Case 2 Pack for iPhone 15" and "Case 6.1 Inch for …". */
 function itemBefore(t: readonly string[], i: number): string {
+  const isItem = (j: number) =>
+    !FOR_WORDS.has(t[j] as string) && !NOT_THE_ITEM.test(t[j] as string) && !isMeasureAt(t, j);
   let j = i - 1;
-  while (j >= 0 && (FOR_WORDS.has(t[j] as string) || NOT_THE_ITEM.test(t[j] as string))) j--;
+  while (j >= 0 && !isItem(j)) j--;
   return singular(t[j] ?? "");
 }
 /** Fewer titles than this say nothing about what was searched for. */
@@ -1994,12 +2010,20 @@ export function offersTheSearched(
   return q.every((w) => has.has(A_WORD.test(w) ? singular(w) : w));
 }
 
-/** Of the words between an item's name and "for", those that may say it's another: not "2 Pack", nor what's with it. */
+/**
+ * Of the words between an item's name and "for", those that may say it's another: not "2 Pack" or "1/2 Inch",
+ * nor what's with it.
+ */
 function moreAbout(between: readonly string[]): string[] {
   const end = between.findIndex((w) => /^(?:with|and)$/.test(w));
   return (end < 0 ? between : between.slice(0, end)).filter(
     // Nor what's left of a unit: "800N.m".
-    (w) => w.length > 1 && !NOT_THE_ITEM.test(w) && !FILLER_WORDS.has(w) && numeral(w) === 0,
+    (w, i) =>
+      w.length > 1 &&
+      !NOT_THE_ITEM.test(w) &&
+      !isMeasureAt(between, i) &&
+      !FILLER_WORDS.has(w) &&
+      numeral(w) === 0,
   );
 }
 

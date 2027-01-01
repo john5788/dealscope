@@ -1370,6 +1370,12 @@ describe("a search for the product itself", () => {
       // The size may come later, or be written another way.
       ["tv wall mount 65in", "Tilting TV Wall Mount for 42-100 inch TVs"],
       ["1/2 impact wrench", 'Impact Wrench for DeWalt 20V Battery 1/2"'],
+      // How big or strong it is comes between.
+      ["1/2 impact wrench", "Cordless Impact Wrench 1/2 Inch for Makita 18V Battery"],
+      ["1/2 impact wrench", 'Impact Wrench 1/2" 900 Ft-Lbs for Makita 18V Battery'],
+      ["1/2 impact wrench", "Impact Wrench 1/2 inch Up to 700FT-LBS Fits Milwaukee M18"],
+      ["cordless drill", "Cordless Drill 18 Volt for Makita Battery"],
+      ["mixer bowl", "Glass Mixer Bowl 4.5 to 5 Quart for KitchenAid K45"],
     ] as const)
       expect([title, offersTheSearched(title, query)]).toEqual([title, true]);
     const title = 'Impact Wrench 1/2" 2000Nm Cordless Gun for DeWalt 20V Battery';
@@ -1381,6 +1387,8 @@ describe("a search for the product itself", () => {
       ["canon 50mm lens", "Sigma 50mm Lens for Canon EF"],
       ["tv wall mount 65in", "TV Wall Mount Screws for 65 inch TVs"],
       ["wet tile saw", "Wet Tile Saw Stand for D24000"],
+      ["1/2 impact wrench", "1/2 Impact Wrench Stand 6 Inch for DeWalt 20V"],
+      ["1/2 impact wrench", "Impact Wrench Boot 1/2 Inch for Milwaukee 2767"],
       ["garmin fenix 8", "Band Garmin Fenix 8 for Forerunner 255"],
     ] as const)
       expect([title, offersTheSearched(title, query)]).toEqual([title, false]);
@@ -1504,6 +1512,10 @@ describe("thingsSearchedFor: a search for an accessory", () => {
       expect(offersThing("For iPhone 15 Clear Case", things)).toBe(true);
       expect(offersThing("Screws for iPhone 15 case", things)).toBe(false);
     }
+  });
+  test('its size before "for" isn\'t what it is', () => {
+    const sized = [6, 7, 8, 9, 10].map((n) => `Charger Cable ${n} Feet for iPhone 15`);
+    expect([...thingsSearchedFor("iphone 15 cable", sized)]).toEqual(["cable"]);
   });
   test('an opening that names nothing before "for" is no item', () => {
     const things = new Set(["charger"]);
