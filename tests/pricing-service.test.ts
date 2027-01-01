@@ -15,6 +15,7 @@ import {
   comparablesFor,
   refreshAskingForListings,
   refreshWantAsking,
+  waitForAsking,
 } from "../src/services/comparables.ts";
 import {
   type CompsTarget,
@@ -580,6 +581,17 @@ describe("a want's asking prices", () => {
     expect(calls).toBe(1);
     expect(view.refreshedAsking).toBe(true);
     expect(view.comparables?.asking?.summary.count).toBe(13);
+  });
+
+  test("an assistant's call waits only so long for eBay; the fetch goes on", async () => {
+    let finish!: (n: number) => void;
+    const fetching = new Promise<number>((r) => {
+      finish = r;
+    });
+    expect(await waitForAsking(fetching, 5)).toBe(true);
+    finish(1);
+    expect(await waitForAsking(fetching, 1_000)).toBe(false);
+    expect(await waitForAsking(fetching)).toBe(false);
   });
 
   test("showing listings fetches what their products are missing, sparingly", async () => {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Context and changes, comparisons, preferences, and your settings (design §9.2).
 import { z } from "zod";
-import { refreshAskingForWants } from "../services/comparables.ts";
+import { ASKING_WAIT_MS, refreshAskingForWants, waitForAsking } from "../services/comparables.ts";
 import {
   type ComparisonRow,
   comparisonsFor,
@@ -57,7 +57,10 @@ export const getContextOp = op({
   // Expired eBay asking prices for the wants' products are fetched first (design §8.2).
   async: true,
   async handler(ctx) {
-    await refreshAskingForWants(ctx.env, ctx.caller.userId);
+    await waitForAsking(
+      refreshAskingForWants(ctx.env, ctx.caller.userId),
+      ctx.caller.actor === "agent" ? ASKING_WAIT_MS : null,
+    );
     return getContext(ctx.env, ctx.caller.userId, ctx.at);
   },
 });

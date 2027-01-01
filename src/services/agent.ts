@@ -9,12 +9,15 @@ import { getDetails, getListings } from "../db/repo/listings.ts";
 import { listRuns } from "../db/repo/runs.ts";
 import { getSearch, listSearches } from "../db/repo/searches.ts";
 import { listWants } from "../db/repo/wants.ts";
+import { part, unmeasured } from "../db/timing.ts";
 import { latestRun } from "../domain/derive.ts";
 import { sameItems } from "../domain/same-item.ts";
-import { refreshAskingForWants } from "./comparables.ts";
-import { listingPricing, postedLocally } from "./comps.ts";
+import { ASKING_WAIT_MS, refreshAskingForWants, waitForAsking } from "./comparables.ts";
+import { listingPricing, postedLocally, pricingData } from "./comps.ts";
 import type { Env } from "./env.ts";
-import { type ResultItem, results } from "./results.ts";
+import { pacer } from "./pacing.ts";
+import { MAX_CONCURRENT_RUNS } from "./queue.ts";
+import { type ResultItem, rankAhead, results } from "./results.ts";
 import { runAllTargets, runSearchNow } from "./searches.ts";
 import { ServiceError } from "./service-error.ts";
 import { markUsed } from "./wants.ts";
@@ -23,11 +26,13 @@ import { markUsed } from "./wants.ts";
 export const CURSOR_KEY = "find_deals.changes_cursor";
 
 export interface FindDealsOptions {
-  /** Refresh stale searches first (default true). */
+  /** Refresh stale searches (default true): behind the answer, unless `wait`. */
   refresh: boolean;
+  /** Wait for the refresh, and answer from what it found. */
+  wait: boolean;
   /** A search is stale when its last finished run is older than this (design §10.1: 2 h). */
   maxAgeHours: number;
-  /** Stop starting new runs after this long, so the call returns in time. */
+  /** Waiting: stop starting new runs after this long, so the call returns in time. */
   budgetMs: number;
   /** The most candidates to return. */
   limit: number;
@@ -35,6 +40,7 @@ export interface FindDealsOptions {
 
 export const FIND_DEALS_DEFAULTS: FindDealsOptions = {
   refresh: true,
+  wait: false,
   maxAgeHours: 2,
   budgetMs: 60_000,
   limit: 20,
@@ -85,6 +91,14 @@ export interface DealCandidate {
 }
 
 export interface FindDealsResult {
+  /**
+   * When the least recently run of the searches behind this last finished a run: everything here is
+   * at least that fresh. Null when one hasn't run yet, or there are none.
+   */
+  asOf: string | null;
+  /** Searches over maxAgeHours old, running now behind this answer: the next call has their news. */
+  refreshing: { searchId: number; name: string; lastRunAt: string | null }[];
+  /** With wait: the searches run before answering. */
   refreshed: { searchId: number; name: string; status: string; error: string | null }[];
   notRefreshed: { searchId: number; name: string; reason: string }[];
   /**
@@ -92,6 +106,8 @@ export interface FindDealsResult {
    * matches, then your saved searches, then targets met (design §10.1).
    */
   deals: DealCandidate[];
+  /** eBay's asking prices for some of these are still being fetched: their scores may change. */
+  pricesPending: boolean;
   /** Candidates that didn't fit under the limit. */
   more: number;
   /** The change-log cursor now saved for next time; whats_changed takes it too. */
@@ -151,51 +167,108 @@ function eachItemOnce(db: Database, candidates: Picked[]) {
   return { all, alsoOn };
 }
 
-/** Searches find_deals refreshes: every saved search and active want's, if its last run is stale. */
-function staleTargets(env: Env, userId: number, maxAgeHours: number) {
-  const cutoff = env.now().getTime() - maxAgeHours * 3600_000;
-  return runAllTargets(env.db, userId).flatMap((searchId) => {
-    const last = latestRun(listRuns(env.db, searchId));
-    const at = last?.finishedAt ?? last?.startedAt ?? null;
-    return at === null || Date.parse(at) < cutoff ? [searchId] : [];
-  });
+interface Target {
+  searchId: number;
+  name: string;
+  lastRunAt: string | null;
 }
 
-async function refreshStale(env: Env, userId: number, o: FindDealsOptions) {
-  const refreshed: FindDealsResult["refreshed"] = [];
-  const notRefreshed: FindDealsResult["notRefreshed"] = [];
+/** What find_deals reads: every saved search and active want's, the least recently run first. */
+function targets(env: Env, userId: number): Target[] {
+  return runAllTargets(env.db, userId)
+    .map((searchId) => {
+      const last = latestRun(listRuns(env.db, searchId));
+      return {
+        searchId,
+        name: getSearch(env.db, userId, searchId)?.name ?? `search ${searchId}`,
+        lastRunAt: last?.finishedAt ?? last?.startedAt ?? null,
+      };
+    })
+    .sort((a, b) => (a.lastRunAt ?? "").localeCompare(b.lastRunAt ?? ""));
+}
+
+type Refresh = Pick<FindDealsResult, "refreshing" | "refreshed" | "notRefreshed">;
+
+/** Start the stale searches' runs, as fast as the sites allow, and don't wait for them. */
+function startRefresh(env: Env, userId: number, stale: readonly Target[]): Refresh {
+  const out: Refresh = { refreshing: [], refreshed: [], notRefreshed: [] };
+  const waitsFor = pacer(env);
+  for (const t of stale) {
+    const site = env.queue.busy(t.searchId) ? null : waitsFor(userId, t.searchId);
+    if (site !== null) {
+      out.notRefreshed.push({
+        searchId: t.searchId,
+        name: t.name,
+        reason: `${site} has had its share of requests for now; a later call or the schedule runs it, or searches → run if it matters`,
+      });
+      continue;
+    }
+    out.refreshing.push(t);
+    unmeasured(() =>
+      env.queue.run({ userId, searchId: t.searchId, trigger: "agent", background: true }),
+    ).catch((err: unknown) =>
+      env.log?.warn("refreshing a search behind find_deals failed", {
+        searchId: t.searchId,
+        error: String(err),
+      }),
+    );
+  }
+  return out;
+}
+
+/** Run the stale searches, as many at once as the queue allows, until the time is up. */
+async function waitForRefresh(
+  env: Env,
+  userId: number,
+  stale: readonly Target[],
+  budgetMs: number,
+): Promise<Refresh> {
+  const out: Refresh = { refreshing: [], refreshed: [], notRefreshed: [] };
   const started = performance.now();
-  for (const searchId of staleTargets(env, userId, o.maxAgeHours)) {
-    const name = getSearch(env.db, userId, searchId)?.name ?? `search ${searchId}`;
-    if (performance.now() - started > o.budgetMs) {
-      notRefreshed.push({
+  const todo = [...stale];
+  const next = async (): Promise<void> => {
+    const t = todo.shift();
+    if (!t) return;
+    const { searchId, name } = t;
+    if (performance.now() - started > budgetMs) {
+      out.notRefreshed.push({
         searchId,
         name,
         reason: "out of time this call; run it with searches → run if it matters",
       });
-      continue;
+      return next();
     }
     try {
       const r = await runSearchNow(env, userId, searchId, "agent");
-      refreshed.push({ searchId, name, status: r.status, error: r.error ?? null });
+      out.refreshed.push({ searchId, name, status: r.status, error: r.error ?? null });
     } catch (err) {
-      refreshed.push({
+      out.refreshed.push({
         searchId,
         name,
         status: "failed",
         error: err instanceof Error ? err.message : String(err),
       });
     }
-  }
-  return { refreshed, notRefreshed };
+    return next();
+  };
+  await part("waiting", () => Promise.all(Array.from({ length: MAX_CONCURRENT_RUNS }, next)));
+  return out;
+}
+
+async function refreshStale(env: Env, userId: number, o: FindDealsOptions): Promise<Refresh> {
+  const cutoff = env.now().getTime() - o.maxAgeHours * 3600_000;
+  const stale = o.refresh
+    ? targets(env, userId).filter((t) => t.lastRunAt === null || Date.parse(t.lastRunAt) < cutoff)
+    : [];
+  return o.wait ? waitForRefresh(env, userId, stale, o.budgetMs) : startRefresh(env, userId, stale);
 }
 
 /**
- * "Did you find anything good for me?" (design §10.1): refresh what's stale, then collect what's
- * worth a look since the assistant last asked: new or likely want matches, new and dropped listings,
- * targets met, and the best listings the assistant hasn't judged yet. Passed, gone, hidden, thumbs-downed
- * and scam-flagged listings are left out, and so are those pruned from the search. Moves the assistant's
- * change-log cursor on.
+ * "Did you find anything good for me?" (design §10.1): start refreshing what's stale (or wait for it),
+ * and collect from the listings already found what's worth a look since the assistant last asked: new
+ * or likely want matches, new and dropped listings, targets met, and the best listings the assistant
+ * hasn't judged yet. Passed, gone, hidden, thumbs-downed and scam-flagged listings are left out, and
+ * so are those pruned from the search. Moves the assistant's change-log cursor on.
  */
 export async function findDeals(
   env: Env,
@@ -204,13 +277,28 @@ export async function findDeals(
 ): Promise<FindDealsResult> {
   const o = { ...FIND_DEALS_DEFAULTS, ...opts };
   const { db } = env;
-  const runs = o.refresh ? await refreshStale(env, userId, o) : { refreshed: [], notRefreshed: [] };
+  const runs = await refreshStale(env, userId, o);
   // Expired eBay asking prices for the wants' products, so their listings are judged against an
   // estimate (design §8.2); refresh: false skips the runs, not this.
-  await refreshAskingForWants(env, userId);
+  const pricesPending = await waitForAsking(
+    refreshAskingForWants(env, userId),
+    o.wait ? null : ASKING_WAIT_MS,
+  );
+  const asOf = targets(env, userId)[0]?.lastRunAt ?? null;
 
   const now = env.now().toISOString();
   const weights = env.rankingWeights();
+  const read = () => ({
+    activeWants: listWants(db, userId).filter((x) => x.status === "active"),
+    saved: listSearches(db, userId, { kind: "saved" }),
+  });
+  const ahead = read();
+  const views = [
+    ...ahead.activeWants.map((w) => ({ wantId: w.id })),
+    ...ahead.saved.map((s) => ({ searchId: s.id })),
+  ];
+  await rankAhead(db, userId, views, now, weights);
+  const { activeWants, saved } = read();
   const previousCursor = Number(getAgentState(db, userId, CURSOR_KEY) ?? 0) || 0;
   const cursor = newestChangeId(db, userId);
   // What changed since the assistant last looked, per listing.
@@ -292,12 +380,11 @@ export async function findDeals(
   };
 
   // Your assistant reads every active want and saved search here: each counts as used (§5.3).
-  const activeWants = listWants(db, userId).filter((x) => x.status === "active");
   markUsed(
     db,
     userId,
     {
-      searchIds: listSearches(db, userId, { kind: "saved" }).map((s) => s.id),
+      searchIds: saved.map((s) => s.id),
       wantIds: activeWants.map((w) => w.id),
     },
     now,
@@ -313,7 +400,7 @@ export async function findDeals(
     );
   }
   // 2. Saved searches: new and dropped listings, targets met, and the best ones not judged yet.
-  for (const s of listSearches(db, userId, { kind: "saved" })) {
+  for (const s of saved) {
     const r = results(db, userId, { searchId: s.id, hidePassed: true }, now, weights);
     const unreviewed = new Set(
       r.items
@@ -352,8 +439,9 @@ export async function findDeals(
   const fb = feedbackOf(shown.map((p) => p.item.listingId));
   const siteName = (source: string) =>
     env.sources.find((s) => s.name === source)?.displayName ?? source;
+  const prices = pricingData(db, now);
   const deals = shown.map(({ item: i, why, want, search }): DealCandidate => {
-    const pricing = listingPricing(db, userId, i.listingId, now);
+    const pricing = listingPricing(db, userId, i.listingId, now, prices);
     const range = pricing?.comparables?.range ?? null;
     const est = pricing?.comparables?.estimate ?? null;
     const comparable: DealCandidate["comparable"] = range
@@ -396,7 +484,7 @@ export async function findDeals(
   });
 
   setAgentState(db, userId, CURSOR_KEY, String(cursor), now);
-  return { ...runs, deals, more, cursor, previousCursor };
+  return { asOf, ...runs, deals, pricesPending, more, cursor, previousCursor };
 }
 
 // ------------------------------------------------------------------------------------- photos

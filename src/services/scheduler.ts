@@ -5,6 +5,7 @@
 //     run search, and queues all its searches.
 //   - It never bursts: while 2 scheduled runs are already waiting it adds no more, so catching up
 //     after downtime goes at the queue's pace. The first tick waits a little after startup.
+//   - It spreads runs out for a site that refuses requests when they come too fast (pacing.ts).
 //   - Scheduled runs skip failing and blocked sources (the run executor applies the hold); when no
 //     source is usable at all, nothing is queued.
 //   - After a want's scheduled runs, its live eBay asking prices are refreshed if they've expired.
@@ -22,6 +23,7 @@ import { searchDue, sourceHold, wantDue } from "../domain/schedule.ts";
 import { type CleanupResult, cleanup } from "./cleanup.ts";
 import { refreshWantAsking } from "./comparables.ts";
 import type { Env } from "./env.ts";
+import { pacer } from "./pacing.ts";
 import type { RunResult } from "./runs.ts";
 
 export const TICK_MS = 60_000;
@@ -42,7 +44,10 @@ export interface DueItem {
 
 export interface TickResult {
   queued: DueItem[];
-  /** Due but left for a later tick, because enough scheduled runs are already waiting. */
+  /**
+   * Due but left for a later tick, wholly or in part: enough scheduled runs are already waiting, or
+   * a site has had its share of requests this hour (pacing.ts).
+   */
   deferred: number;
   /** Why nothing was queued, when that's the case for a reason other than nothing being due. */
   skipped: string | null;
@@ -91,7 +96,12 @@ export function dueItems(env: Env): DueItem[] {
     });
   }
   for (const w of scheduledWants(env.db)) {
-    const idle = w.searches.filter((s) => !busy(s.searchId));
+    // Not those run lately: a want's searches may run in parts, as pacing lets them. The least
+    // recently run come first.
+    const lately = now.getTime() - (w.scheduleMinutes * 60_000) / 2;
+    const idle = w.searches
+      .filter((s) => !busy(s.searchId) && Date.parse(s.lastRunAt ?? "1970-01-01") <= lately)
+      .sort((a, b) => (a.lastRunAt ?? "").localeCompare(b.lastRunAt ?? ""));
     if (!idle.length) continue;
     const lasts = w.searches.map((s) => last(s.lastRunId, s.lastRunAt));
     const at = wantDue(w.wantId, w.scheduleMinutes, lasts);
@@ -176,13 +186,18 @@ export function createScheduler(
       return result;
     }
     lastSkip = null;
+    const waitsFor = pacer(env);
     for (const item of due) {
       if (env.queue.waiting("schedule") >= MAX_WAITING_SCHEDULED) {
         result.deferred++;
         continue;
       }
-      queueItem(item);
-      result.queued.push(item);
+      // Spread out, for a site that refuses requests when they come too fast.
+      const searchIds = item.searchIds.filter((id) => waitsFor(item.userId, id) === null);
+      if (searchIds.length < item.searchIds.length) result.deferred++;
+      if (!searchIds.length) continue;
+      queueItem({ ...item, searchIds });
+      result.queued.push({ ...item, searchIds });
     }
     if (result.queued.length) {
       log?.info("queued scheduled runs", {

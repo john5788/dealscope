@@ -3,6 +3,7 @@
 // you). Other users only ever see factual reasons, through the system query below.
 import type { Database } from "bun:sqlite";
 import { isFactual } from "../../domain/feedback.ts";
+import { byListing, idList } from "../bulk.ts";
 import type { Actor } from "./searches.ts";
 
 export interface FeedbackRow {
@@ -84,17 +85,18 @@ export function userFeedbackFor(
   userId: number,
   listingIds: readonly number[],
 ): Map<number, { mine: FeedbackRow | null; agent: FeedbackRow | null }> {
+  const rows = db
+    .query<Raw, [number, string]>(
+      `SELECT ${COLUMNS} FROM feedback
+       WHERE user_id = ? AND listing_id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(userId, idList(listingIds));
   const out = new Map<number, { mine: FeedbackRow | null; agent: FeedbackRow | null }>();
-  const stmt = db.query<Raw, [number, number]>(
-    `SELECT ${COLUMNS} FROM feedback WHERE user_id = ? AND listing_id = ?`,
-  );
-  for (const id of listingIds) {
-    const rows = stmt.all(userId, id).map(parse);
+  for (const [id, said] of byListing(listingIds, rows, (r) => r.listingId, parse))
     out.set(id, {
-      mine: rows.find((r) => r.author === "user") ?? null,
-      agent: rows.find((r) => r.author === "agent") ?? null,
+      mine: said.find((r) => r.author === "user") ?? null,
+      agent: said.find((r) => r.author === "agent") ?? null,
     });
-  }
   return out;
 }
 
@@ -114,32 +116,29 @@ export function factualReasonsFor(
   db: Database,
   listingIds: readonly number[],
 ): Map<number, { userId: number; reasons: string[] }[]> {
-  const out = new Map<number, { userId: number; reasons: string[] }[]>();
-  const stmt = db.query<{ userId: number; reasons: string }, [number]>(
-    "SELECT user_id AS userId, reasons_json AS reasons FROM feedback WHERE listing_id = ?",
+  const rows = db
+    .query<{ listingId: number; userId: number; reasons: string }, [string]>(
+      `SELECT listing_id AS listingId, user_id AS userId, reasons_json AS reasons FROM feedback
+       WHERE listing_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`,
+    )
+    .all(idList(listingIds))
+    .map((r) => ({ ...r, reasons: (JSON.parse(r.reasons) as string[]).filter(isFactual) }))
+    .filter((r) => r.reasons.length > 0);
+  return byListing(
+    listingIds,
+    rows,
+    (r) => r.listingId,
+    ({ userId, reasons }) => ({ userId, reasons }),
   );
-  for (const id of listingIds) {
-    out.set(
-      id,
-      stmt
-        .all(id)
-        .map((r) => ({
-          userId: r.userId,
-          reasons: (JSON.parse(r.reasons) as string[]).filter(isFactual),
-        }))
-        .filter((r) => r.reasons.length > 0),
-    );
-  }
-  return out;
 }
 
 /** SYSTEM QUERY: listings anyone said were already sold (strengthens local sales, design §8.1). */
 export function soldReported(db: Database, listingIds: readonly number[]): Set<number> {
-  const out = new Set<number>();
-  const stmt = db.query<{ n: number }, [number]>(
-    `SELECT COUNT(*) AS n FROM feedback, json_each(feedback.reasons_json)
-     WHERE listing_id = ? AND json_each.value = 'sold'`,
-  );
-  for (const id of listingIds) if ((stmt.get(id)?.n ?? 0) > 0) out.add(id);
-  return out;
+  const rows = db
+    .query<{ id: number }, [string]>(
+      `SELECT DISTINCT listing_id AS id FROM feedback, json_each(feedback.reasons_json) r
+       WHERE listing_id IN (SELECT value FROM json_each(?)) AND r.value = 'sold'`,
+    )
+    .all(idList(listingIds));
+  return new Set(rows.map((r) => r.id));
 }

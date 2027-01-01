@@ -1,14 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A search's listings with their derived states (design §5.2), for one user.
 import type { Database } from "bun:sqlite";
-import {
-  getListings,
-  listingChecks,
-  listingGone,
-  listingPrices,
-  searchSpans,
-} from "../db/repo/listings.ts";
-import { getTargetPrice } from "../db/repo/marks.ts";
+import { checksFor, getListings, goneAmong, pricesFor, searchSpans } from "../db/repo/listings.ts";
+import { getMarks } from "../db/repo/marks.ts";
 import { listRuns } from "../db/repo/runs.ts";
 import { getSearch, wrongInSearch } from "../db/repo/searches.ts";
 import { latestRun, priceState, searchListingStates, targetMet } from "../domain/derive.ts";
@@ -73,30 +67,33 @@ export function searchResults(
     spans.map((s) => s.listingId),
   );
   const lastRunOf = new Map(spans.map((s) => [s.listingId, s.lastRunId]));
+  const ids = [...listings.keys()];
+  const gone = goneAmong(db, ids, now);
   const states = searchListingStates({
     runs,
     spans,
     sourceOf: (id) => listings.get(id)?.source ?? "",
-    isGone: (id) => listingGone(db, id, now),
+    isGone: (id) => gone.has(id),
   });
 
-  const scores = scoreListings(db, userId, [...listings.keys()], {
+  const scores = scoreListings(db, userId, ids, {
     query: scoringText(search.query),
     wrongHere: wrongInSearch(db, searchId),
     now,
     ...(opts.weights ? { weights: opts.weights } : {}),
   });
+  const prices = pricesFor(db, ids);
+  const marks = getMarks(db, userId, ids);
+  const checks = checksFor(db, ids);
   const out: SearchResults = {
     latestRun: latest ? { id: latest.id, seq: latest.seq, status: latest.status } : null,
     listings: states.map((s) => {
       const l = listings.get(s.listingId);
       if (!l) throw new Error(`listing ${s.listingId} vanished`);
-      const p = priceState(listingPrices(db, s.listingId), latest?.id);
-      const target = getTargetPrice(db, userId, s.listingId);
+      const p = priceState(prices.get(s.listingId) ?? [], latest?.id);
+      const target = marks.get(s.listingId)?.targetPrice ?? null;
       const lastRun = lastRunOf.get(s.listingId) ?? -1;
-      const newest = listingChecks(db, s.listingId)
-        .filter((c) => c.result !== "unknown")
-        .at(-1);
+      const newest = checks.get(s.listingId)?.findLast((c) => c.result !== "unknown");
       const stillUp =
         s.missing && newest?.result === "live" && (newest.afterRunId ?? -1) >= lastRun;
       return {

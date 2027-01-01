@@ -3,6 +3,7 @@
 // overwritten: a new claim from the same author withdraws their previous one.
 import type { Database } from "bun:sqlite";
 import type { ClaimFact, ClaimSource } from "../../domain/claims.ts";
+import { byListing, idList } from "../bulk.ts";
 
 export interface NewClaim {
   listingId: number;
@@ -70,12 +71,13 @@ export function withdrawClaim(db: Database, userId: number, claimId: number, at:
 
 /** Every claim on these listings, withdrawn ones included, oldest first. */
 export function claimsFor(db: Database, listingIds: readonly number[]): Map<number, ClaimRow[]> {
-  const out = new Map<number, ClaimRow[]>();
-  const stmt = db.query<Raw, [number]>(
-    `SELECT ${COLUMNS} FROM claims WHERE listing_id = ? ORDER BY id`,
-  );
-  for (const id of listingIds) out.set(id, stmt.all(id).map(parse));
-  return out;
+  const rows = db
+    .query<Raw, [string]>(
+      `SELECT ${COLUMNS} FROM claims
+       WHERE listing_id IN (SELECT value FROM json_each(?)) ORDER BY id`,
+    )
+    .all(idList(listingIds));
+  return byListing(listingIds, rows, (r) => r.listingId, parse);
 }
 
 /** Listings with an active model claim naming any of these models. */

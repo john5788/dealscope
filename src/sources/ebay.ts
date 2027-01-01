@@ -303,11 +303,22 @@ function safeRaw(item: Json): Json {
   };
 }
 
+/**
+ * A listing's address without what eBay adds about the search that found it, which is most of its
+ * length. `var` stays: it picks the size or color, in a listing that has several.
+ */
+function listingUrl(given: string | undefined): string | null {
+  if (!given?.startsWith("https://") || !URL.canParse(given)) return null;
+  const u = new URL(given);
+  const variation = u.searchParams.get("var");
+  return `${u.origin}${u.pathname}${variation ? `?var=${encodeURIComponent(variation)}` : ""}`;
+}
+
 function toListing(item: Json): RawListing | null {
   const id = str(item.itemId);
   const title = str(item.title);
-  const url = str(item.itemWebUrl);
-  if (!id || !title || !url?.startsWith("https://")) return null;
+  const url = listingUrl(str(item.itemWebUrl));
+  if (!id || !title || !url) return null;
   const image = str(obj(item.image)?.imageUrl);
   const listing: RawListing = {
     sourceListingId: id,

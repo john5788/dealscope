@@ -68,6 +68,28 @@ export function getAsking(
   return { ...v, fetchedAt: r.fetchedAt };
 }
 
+/**
+ * When the next of the eBay prices estimates use now gets too old for them (design §7.7): a cached
+ * summary, or a listing not seen since. Null when they use none.
+ */
+export function nextAskingExpiry(db: Database, now: string, maxAgeMs: number): number | null {
+  const summary = db
+    .query<{ at: string | null }, [string]>(
+      "SELECT min(expires_at) AS at FROM comps_cache WHERE expires_at > ?",
+    )
+    .get(now)?.at;
+  const seen = db
+    .query<{ at: string | null }, [string]>(
+      "SELECT min(last_seen_at) AS at FROM listings WHERE source = 'ebay' AND last_seen_at > ?",
+    )
+    .get(new Date(Date.parse(now) - maxAgeMs).toISOString())?.at;
+  const ends = [
+    ...(summary ? [Date.parse(summary)] : []),
+    ...(seen ? [Date.parse(seen) + maxAgeMs] : []),
+  ];
+  return ends.length ? Math.min(...ends) : null;
+}
+
 /** Drop expired eBay summaries: they may not be kept past 6 hours (design §7.7). */
 export function purgeExpiredAsking(db: Database, now: string): number {
   return db.run("DELETE FROM comps_cache WHERE expires_at <= ?", [now]).changes;

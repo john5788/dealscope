@@ -4,10 +4,11 @@
 import type { Database } from "bun:sqlite";
 import { loadCatalog } from "../db/repo/catalog.ts";
 import { factualReasonsFor, userFeedbackFor } from "../db/repo/feedback.ts";
-import { getListings, listingPrices, rawJsonFor } from "../db/repo/listings.ts";
+import { getListings, pricesFor, rawJsonFor } from "../db/repo/listings.ts";
 import { visibleModelNotes, visibleObservations } from "../db/repo/market.ts";
 import { getMarks } from "../db/repo/marks.ts";
 import { acceptedRules } from "../db/repo/preferences.ts";
+import { timed } from "../db/timing.ts";
 import { buyingOf, isAuctionOnly } from "../domain/buying.ts";
 import { ownThings } from "../domain/classify.ts";
 import { isOutlier, pricedLikeOthers } from "../domain/estimate.ts";
@@ -35,7 +36,9 @@ import {
   type Comparables,
   comparables,
   conditionGroup,
+  type PricingData,
   perProductCost,
+  pricingData,
   unitsApart,
 } from "./comps.ts";
 import { viewsFor } from "./listing-facts.ts";
@@ -51,15 +54,28 @@ export interface RankContext {
   wrongHere?: ReadonlyMap<number, "user" | "agent">;
   now: string;
   weights?: RankingWeights;
+  /** What pricing has read already, when several rankings are worked out in one go. */
+  pricing?: PricingData;
 }
 
-export function scoreListings(
+/** The same function, working out each id's answer once. */
+function once<T>(work: (id: number) => T): (id: number) => T {
+  const done = new Map<number, T>();
+  return (id) => {
+    if (!done.has(id)) done.set(id, work(id));
+    return done.get(id) as T;
+  };
+}
+
+export const scoreListings = timed("scoring", score);
+
+function score(
   db: Database,
   userId: number,
   listingIds: readonly number[],
   ctx: RankContext,
 ): Map<number, Score> {
-  const catalog = loadCatalog(db);
+  const catalog = ctx.pricing?.catalog ?? loadCatalog(db);
   const views = viewsFor(db, userId, listingIds, catalog);
   const listings = getListings(db, listingIds);
   const raws = rawJsonFor(db, listingIds);
@@ -67,6 +83,7 @@ export function scoreListings(
   const feedback = userFeedbackFor(db, userId, listingIds);
   const factual = factualReasonsFor(db, listingIds);
   const rules = acceptedRules(db, userId);
+  const history = pricesFor(db, listingIds);
   const prices = new Map(
     listingIds.map((id) => {
       const l = listings.get(id);
@@ -75,7 +92,7 @@ export function scoreListings(
         {
           current: l?.price ?? null,
           shipping: l?.shipping ?? null,
-          first: listingPrices(db, id).find((o) => o.price !== null)?.price ?? null,
+          first: history.get(id)?.find((o) => o.price !== null)?.price ?? null,
         },
       ];
     }),
@@ -95,7 +112,7 @@ export function scoreListings(
   const search = ctx.query ? readSearch(ctx.query, given) : null;
   const read = (title: string) => (search ? readTitle(search, title) : title);
   const titles = given.map(read);
-  const titleOf = (id: number) => read(listings.get(id)?.title ?? "");
+  const titleOf = once((id) => read(listings.get(id)?.title ?? ""));
   const things = ctx.query
     ? thingsSearchedFor(ctx.query, titles, ownThings(ctx.query, catalog))
     : new Set<string>();
@@ -104,20 +121,24 @@ export function scoreListings(
   const beside = soldBeside(titles, things);
   const others = otherItems(titles, things);
   const words = search ? productWords(search, titles) : null;
-  const searchedFor = (id: number) =>
-    offersThing(titleOf(id), things, ctx.query ?? "", beside, others) ||
-    offersTheSearched(titleOf(id), search?.sized ?? "", words?.called) ||
-    (!!search && !!words && isTheSearched(titleOf(id), search, words)) ||
-    (boxes && offersBox(titleOf(id)));
+  const searchedFor = once(
+    (id) =>
+      offersThing(titleOf(id), things, ctx.query ?? "", beside, others) ||
+      offersTheSearched(titleOf(id), search?.sized ?? "", words?.called) ||
+      (!!search && !!words && isTheSearched(titleOf(id), search, words)) ||
+      (boxes && offersBox(titleOf(id))),
+  );
   // In a search for "azzaro wanted", "wanted" is part of the name.
   const adsSearched = !!ctx.query && searchesForAds(ctx.query);
   const wantedAd = (id: number) => !adsSearched && !!views.get(id)?.flags.includes("wanted_ad");
   // Accessories, wanted ads and auctions' current bids would skew what the others are compared
   // with, and $0 isn't a price.
-  const accessory = (id: number) =>
-    !searchedFor(id) &&
-    (!!views.get(id)?.flags.includes("accessory") ||
-      (!!ctx.query && forTheSearched(ctx.query, titleOf(id)) !== null));
+  const accessory = once(
+    (id) =>
+      !searchedFor(id) &&
+      (!!views.get(id)?.flags.includes("accessory") ||
+        (!!ctx.query && forTheSearched(ctx.query, titleOf(id)) !== null)),
+  );
   const peerPrices = listingIds
     .filter((id) => !accessory(id) && !wantedAd(id) && !auction.has(id))
     .map((id) => prices.get(id)?.current)
@@ -137,22 +158,19 @@ export function scoreListings(
       )
     : null;
 
+  const pricing = ctx.pricing ?? pricingData(db, ctx.now, catalog);
   const compsCache = new Map<string, Comparables | null>();
   const compsOf = (modelId: number, condition: string | null): Comparables | null => {
     const cond = conditionGroup(condition);
     const key = `${modelId}|${cond}`;
     if (!compsCache.has(key))
-      compsCache.set(key, comparables(db, userId, { modelId, condition: cond }, ctx.now));
+      compsCache.set(key, comparables(db, userId, { modelId, condition: cond }, ctx.now, pricing));
     return compsCache.get(key) ?? null;
   };
-  const askedCache = new Map<string, ReturnType<typeof askedByOthers>>();
-  const askedOf = (modelId: number, condition: string | null) => {
-    const cond = conditionGroup(condition);
-    const key = `${modelId}|${cond}`;
-    const asked = askedCache.get(key) ?? askedByOthers(db, { modelId, condition: cond }, ctx.now);
-    askedCache.set(key, asked);
-    return asked;
-  };
+  const notesOf = once((modelId) => visibleModelNotes(db, userId, { modelIds: [modelId] }));
+  const reportsOf = once((modelId) => visibleObservations(db, userId, { modelIds: [modelId] }));
+  const askedOf = (modelId: number, condition: string | null) =>
+    askedByOthers(pricing, { modelId, condition: conditionGroup(condition) });
   /**
    * "One of these products": the middle of their typical prices, between the lowest and highest,
    * when any of them has one.
@@ -190,8 +208,8 @@ export function scoreListings(
     let obs: ReturnType<typeof visibleObservations> = [];
     if (model) {
       comps = compsOf(model.id, l.condition);
-      notes = visibleModelNotes(db, userId, { modelIds: [model.id] });
-      obs = visibleObservations(db, userId, { modelIds: [model.id] });
+      notes = notesOf(model.id);
+      obs = reportsOf(model.id);
     }
     const price = prices.get(id)?.current ?? null;
     const range = comps?.range ?? null;

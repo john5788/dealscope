@@ -4,7 +4,7 @@
 // search's added when they're too few, cached as summaries for at most 6 hours), bounds and
 // suggested offers. Per product, falling back to its whole line when the product has too little.
 import type { Database } from "bun:sqlite";
-import { loadCatalog, resolveModelId } from "../db/repo/catalog.ts";
+import { loadCatalog } from "../db/repo/catalog.ts";
 import { listingsClaimedAs } from "../db/repo/claims.ts";
 import { listingsClassifiedAs } from "../db/repo/classifications.ts";
 import {
@@ -19,15 +19,16 @@ import {
 } from "../db/repo/comps.ts";
 import { soldReported } from "../db/repo/feedback.ts";
 import {
-  confirmedGone,
+  confirmedGoneAmong,
   currentPrice,
   getListings,
+  goneAmong,
   type ListingRow,
-  listingGone,
   listingPrices,
   rawJsonFor,
 } from "../db/repo/listings.ts";
 import { visibleModelNotes, visibleObservations } from "../db/repo/market.ts";
+import { timed } from "../db/timing.ts";
 import { buyingOf, isAuctionOnly } from "../domain/buying.ts";
 import {
   type Catalog,
@@ -71,7 +72,7 @@ import {
   sellerQuestions,
   timingAdvice,
 } from "../domain/market.ts";
-import { sellerName } from "../domain/matching.ts";
+import { type ListingView, sellerName, viewFor } from "../domain/matching.ts";
 import { isUnitToken, titleTokens } from "../domain/normalize.ts";
 import { type Posted, sameItems } from "../domain/same-item.ts";
 import { unitCount } from "../domain/text.ts";
@@ -99,17 +100,72 @@ const SHARED_VIEW = 0;
 /** Listings in these states are left out of comparables (design §8.4). */
 const EXCLUDED_SIGNALS = new Set(["for_parts", "damaged", "bad_condition", "scam"]);
 
-function liveModel(db: Database, modelId: number): CatalogModel | null {
-  const live = resolveModelId(db, modelId);
-  return loadCatalog(db).models.find((m) => m.id === live) ?? null;
+/** The listings classified or claimed as a product, and everyone's view of them. */
+interface ProductListings {
+  all: ReadonlyMap<number, ListingRow>;
+  /** Those that are the product in that view: a claim may say otherwise. */
+  own: { listing: ListingRow; signals: readonly string[]; view: ListingView }[];
+}
+
+/**
+ * What pricing reads of the database, each product's listings once. Judging one product also reads its whole
+ * line's sales, so without this, ranking a line's listings reads every product's listings once for each of the
+ * others. Good for one answer, worked out without waiting for anything: it doesn't see later writes.
+ */
+export interface PricingData {
+  db: Database;
+  now: string;
+  catalog: Catalog;
+  live(modelId: number): CatalogModel | null;
+  listingsOf(model: CatalogModel): ProductListings;
+  /** Work out something about the products once. */
+  once<T>(key: string, work: () => T): T;
+}
+
+export function pricingData(db: Database, now: string, catalog = loadCatalog(db)): PricingData {
+  const r = modelResolver(db, catalog);
+  const byId = new Map(catalog.models.map((m) => [m.id, m]));
+  const done = new Map<string, unknown>();
+  const once = <T>(key: string, work: () => T): T => {
+    if (!done.has(key)) done.set(key, work());
+    return done.get(key) as T;
+  };
+  return {
+    db,
+    now,
+    catalog,
+    live: (modelId) => byId.get(r.resolve(modelId) ?? -1) ?? null,
+    listingsOf: (model) =>
+      once(`listings|${model.id}`, () => {
+        const ids = [
+          ...new Set([
+            ...listingsClassifiedAs(db, [model.id]),
+            ...listingsClaimedAs(db, [model.id]),
+          ]),
+        ];
+        const listings = getListings(db, ids);
+        const own: ProductListings["own"] = [];
+        for (const [id, facts] of loadFacts(db, ids)) {
+          const listing = listings.get(id);
+          const view = viewFor(facts, SHARED_VIEW, r.status, r.resolve, r.line);
+          if (listing && r.resolve(view.modelId ?? -1) === model.id)
+            own.push({ listing, signals: facts.signals, view });
+        }
+        return { all: listings, own };
+      }),
+    once,
+  };
 }
 
 /** The live products in a product's line, itself included. */
-function lineProducts(db: Database, model: CatalogModel): CatalogModel[] {
+function lineProducts(d: PricingData, model: CatalogModel): CatalogModel[] {
   if (!model.line) return [model];
   const key = model.line.key;
-  return loadCatalog(db).models.filter((m) => m.line?.key === key);
+  return d.catalog.models.filter((m) => m.line?.key === key);
 }
+
+const ownCodesOf = (d: PricingData, model: CatalogModel) =>
+  d.once(`codes|${model.id}`, () => ownCodes(d.catalog, model.id));
 
 /**
  * Local sales: listings confirmed gone (their last price), weighted up when the price dropped
@@ -119,46 +175,38 @@ function lineProducts(db: Database, model: CatalogModel): CatalogModel[] {
  * item gone from two sites was sold once (sameItems). eBay listings never count: an ended eBay listing isn't
  * kept as price history (design §7.7), and "ended" there is as often unsold as sold.
  */
-function localSold(
-  db: Database,
-  model: CatalogModel,
-  cond: CompCondition,
-  now: string,
-): CompPoint[] {
-  const catalog = loadCatalog(db);
-  const r = modelResolver(db, catalog);
-  const ids = [
-    ...new Set([...listingsClassifiedAs(db, [model.id]), ...listingsClaimedAs(db, [model.id])]),
-  ];
-  const listings = getListings(db, ids);
-  const own = ownCodes(catalog, model.id);
-  const soldSaid = soldReported(db, ids);
-  const views = viewsFor(db, SHARED_VIEW, ids, catalog);
-  const same = sameItems(postedLocally(listings.values()));
-  const counted = new Set<number>();
-  const out: CompPoint[] = [];
-  for (const [id, facts] of loadFacts(db, ids)) {
-    const l = listings.get(id);
-    const v = views.get(id);
-    if (!l || l.source === "ebay" || !v || r.resolve(v.modelId ?? -1) !== model.id) continue;
-    if (!pricesProduct(model, own, l, v, facts.signals, cond)) continue;
-    const history = listingPrices(db, id);
-    const last = history.at(-1);
-    if (!last || last.price === null || !confirmedGone(db, id)) continue;
-    const others = same.get(id) ?? [];
-    const seenSince = (x: number) => (listings.get(x)?.last_seen_at ?? "") > l.last_seen_at;
-    if (others.some((x) => counted.has(x) || seenSince(x))) continue;
-    counted.add(id);
-    const first = history.find((o) => o.price !== null)?.price ?? last.price;
-    // Sold around when it was last seen.
-    out.push({
-      source: "local_sold",
-      price: last.price,
-      weight: last.price < first || soldSaid.has(id) ? 1.5 : 1,
-      ageDays: days(l.last_seen_at, now),
-    });
-  }
-  return out;
+function localSold(d: PricingData, model: CatalogModel, cond: CompCondition): CompPoint[] {
+  return d.once(`sold|${model.id}|${cond}`, () => {
+    const { db, now } = d;
+    const { all, own } = d.listingsOf(model);
+    const codes = ownCodesOf(d, model);
+    const soldSaid = d.once(`sold said|${model.id}`, () => soldReported(db, [...all.keys()]));
+    const same = d.once(`same|${model.id}`, () => sameItems(postedLocally(all.values())));
+    const ids = [...all.keys()];
+    const gone = d.once(`confirmed gone|${model.id}`, () => confirmedGoneAmong(db, ids));
+    const counted = new Set<number>();
+    const out: CompPoint[] = [];
+    for (const { listing: l, signals, view } of own) {
+      if (l.source === "ebay" || !pricesProduct(model, codes, l, view, signals, cond)) continue;
+      if (!gone.has(l.id)) continue;
+      const history = listingPrices(db, l.id);
+      const last = history.at(-1);
+      if (!last || last.price === null) continue;
+      const others = same.get(l.id) ?? [];
+      const seenSince = (x: number) => (all.get(x)?.last_seen_at ?? "") > l.last_seen_at;
+      if (others.some((x) => counted.has(x) || seenSince(x))) continue;
+      counted.add(l.id);
+      const first = history.find((o) => o.price !== null)?.price ?? last.price;
+      // Sold around when it was last seen.
+      out.push({
+        source: "local_sold",
+        price: last.price,
+        weight: last.price < first || soldSaid.has(l.id) ? 1.5 : 1,
+        ageDays: days(l.last_seen_at, now),
+      });
+    }
+    return out;
+  });
 }
 
 /** What the local sites' listings say of which item each is (see sameItems). eBay's may be one of many. */
@@ -232,23 +280,20 @@ export interface MarketPoint {
  * is a product, wherever it's listed. One item posted on two local sites, or posted again, is one (see
  * sameItems): its newest sighting counts.
  */
-export function marketListings(
-  db: Database,
-  model: CatalogModel,
-  cond: CompCondition,
-  now: string,
-): MarketPoint[] {
-  // eBay's listing data may be at most 6 hours old in an estimate (design §7.7): an older eBay
-  // sighting is left to the eBay search, which finds it again if it's still up.
-  const found = foundListings(db, model, cond, now, ASKING_TTL_MS);
-  const rows = getListings(
-    db,
-    found.map((m) => m.listingId),
-  );
-  const same = sameItems(postedLocally(rows.values()));
-  const seenAt = (id: number) => rows.get(id)?.last_seen_at ?? "";
-  const newer = (a: number, b: number) => seenAt(a).localeCompare(seenAt(b)) || a - b;
-  return found.filter((m) => (same.get(m.listingId) ?? []).every((x) => newer(m.listingId, x) > 0));
+function marketListings(d: PricingData, model: CatalogModel, cond: CompCondition): MarketPoint[] {
+  return d.once(`market|${model.id}|${cond}`, () => {
+    // eBay's listing data may be at most 6 hours old in an estimate (design §7.7): an older eBay
+    // sighting is left to the eBay search, which finds it again if it's still up.
+    const found = foundListings(d, model, cond, ASKING_TTL_MS);
+    const { all } = d.listingsOf(model);
+    const rows = found.flatMap((m) => all.get(m.listingId) ?? []);
+    const same = sameItems(postedLocally(rows));
+    const seenAt = (id: number) => all.get(id)?.last_seen_at ?? "";
+    const newer = (a: number, b: number) => seenAt(a).localeCompare(seenAt(b)) || a - b;
+    return found.filter((m) =>
+      (same.get(m.listingId) ?? []).every((x) => newer(m.listingId, x) > 0),
+    );
+  });
 }
 
 /**
@@ -268,42 +313,38 @@ const marketKey = (market: readonly MarketPoint[]): string =>
  * later, and two eBay listings mustn't both turn into scams overnight.
  */
 export function askedByOthers(
-  db: Database,
+  d: PricingData,
   target: CompsTarget,
-  now: string,
 ): { listingId: number; price: number; title: string }[] {
-  const model = liveModel(db, target.modelId);
-  return model ? foundListings(db, model, target.condition, now, MARKET_LIVE_DAYS * DAY) : [];
+  const model = d.live(target.modelId);
+  if (!model) return [];
+  return d.once(`asked|${model.id}|${target.condition}`, () =>
+    foundListings(d, model, target.condition, MARKET_LIVE_DAYS * DAY),
+  );
 }
 
 /** The product's listings seen in the last MARKET_LIVE_DAYS, an eBay one within its own limit. */
 function foundListings(
-  db: Database,
+  d: PricingData,
   model: CatalogModel,
   cond: CompCondition,
-  now: string,
   ebayMaxAgeMs: number,
 ): MarketPoint[] {
-  const catalog = loadCatalog(db);
-  const r = modelResolver(db, catalog);
-  const ids = [
-    ...new Set([...listingsClassifiedAs(db, [model.id]), ...listingsClaimedAs(db, [model.id])]),
-  ];
-  const listings = getListings(db, ids);
-  const raws = rawJsonFor(db, ids);
-  const own = ownCodes(catalog, model.id);
-  const views = viewsFor(db, SHARED_VIEW, ids, catalog);
+  const { db, now } = d;
+  const codes = ownCodesOf(d, model);
+  const { all, own } = d.listingsOf(model);
+  const ids = [...all.keys()];
+  const raws = d.once(`raw|${model.id}`, () => rawJsonFor(db, ids));
+  const gone = d.once(`gone|${model.id}`, () => goneAmong(db, ids, now));
   const out: MarketPoint[] = [];
-  for (const [id, facts] of loadFacts(db, ids)) {
-    const l = listings.get(id);
-    const v = views.get(id);
-    if (!l || l.price === null || !v || r.resolve(v.modelId ?? -1) !== model.id) continue;
+  for (const { listing: l, signals, view } of own) {
+    if (l.price === null) continue;
     const age = Date.parse(now) - Date.parse(l.last_seen_at);
     if (age > (l.source === "ebay" ? ebayMaxAgeMs : MARKET_LIVE_DAYS * DAY)) continue;
-    if (!pricesProduct(model, own, l, v, facts.signals, cond)) continue;
-    if (isAuctionOnly(buyingOf(l.source, raws.get(id))) || listingGone(db, id, now)) continue;
+    if (!pricesProduct(model, codes, l, view, signals, cond)) continue;
+    if (gone.has(l.id) || isAuctionOnly(buyingOf(l.source, raws.get(l.id)))) continue;
     out.push({
-      listingId: id,
+      listingId: l.id,
       source: l.source,
       // What it costs to get it, as a score judges a listing: price and shipping.
       price: Math.round((l.price + (l.shipping ?? 0)) * 100) / 100,
@@ -335,13 +376,12 @@ export interface AskingInUse {
  * or while eBay can't be asked, it still beats a few listings alone.
  */
 function askingFor(
-  db: Database,
+  d: PricingData,
   modelId: number,
   cond: CompCondition,
-  now: string,
   market: readonly MarketPoint[],
 ): AskingInUse | null {
-  const cached = getAsking(db, modelId, cond, now);
+  const cached = getAsking(d.db, modelId, cond, d.now);
   if (cached && market.length < MARKET_ENOUGH) {
     const { summary, category, from, listingIds, fetchedAt } = cached;
     return { summary, category, from, listingIds, fetchedAt };
@@ -392,15 +432,17 @@ export function repricing<T>(db: Database, listingId: number, change: () => T): 
  * The search is made again rather than the new listings added to the summary: they're often the very
  * eBay listings it counted, and it keeps no ids to tell (design §7.7).
  */
-export function needsEbayAsking(
-  db: Database,
+export const needsEbayAsking = timed("comparables", askingNeeded);
+
+function askingNeeded(
+  d: PricingData,
   target: CompsTarget,
-  now: string,
   opts: { evenIfCached?: boolean } = {},
 ): string | null {
-  const model = liveModel(db, target.modelId);
+  const { db, now } = d;
+  const model = d.live(target.modelId);
   if (!model) return null;
-  const market = marketListings(db, model, target.condition, now);
+  const market = marketListings(d, model, target.condition);
   if (market.length >= MARKET_ENOUGH) return null;
   const key = marketKey(market);
   if (!opts.evenIfCached && getAsking(db, model.id, target.condition, now)?.market === key)
@@ -410,11 +452,10 @@ export function needsEbayAsking(
 
 /** Reported sales and accepted offers, visible to this user and not stale (design §7.9). */
 function reportedSold(
-  db: Database,
+  { db, now }: PricingData,
   userId: number,
   model: CatalogModel,
   cond: CompCondition,
-  now: string,
 ): CompPoint[] {
   return visibleObservations(db, userId, {
     modelIds: [model.id],
@@ -457,7 +498,7 @@ export function calibrationFor(
 }
 
 /** The usual gap between asking and accepted prices for this model (design §8.3). */
-function gapFor(db: Database, userId: number, model: CatalogModel, now: string): OfferGap {
+function gapFor({ db, now }: PricingData, userId: number, model: CatalogModel): OfferGap {
   const gaps: number[] = [];
   for (const o of visibleObservations(db, userId, {
     modelIds: [model.id],
@@ -469,12 +510,13 @@ function gapFor(db: Database, userId: number, model: CatalogModel, now: string):
   // Local listings whose price dropped before they disappeared (not eBay's: design §7.7).
   const ids = listingsClassifiedAs(db, [model.id]);
   const listings = getListings(db, ids);
+  const gone = confirmedGoneAmong(db, ids);
   for (const id of ids) {
-    if (listings.get(id)?.source === "ebay") continue;
+    if (listings.get(id)?.source === "ebay" || !gone.has(id)) continue;
     const history = listingPrices(db, id);
     const first = history.find((o) => o.price !== null)?.price;
     const last = history.at(-1)?.price;
-    if (first && last && last < first && confirmedGone(db, id)) gaps.push(1 - last / first);
+    if (first && last && last < first) gaps.push(1 - last / first);
   }
   return offerGap(gaps);
 }
@@ -520,26 +562,26 @@ export interface MarketRow {
 }
 
 /** Comparables for a product (design §8), as one user sees them; its line when it's thin. */
-export function comparables(
+export const comparables = timed("comparables", compare);
+
+function compare(
   db: Database,
   userId: number,
   target: CompsTarget,
   now: string,
+  d: PricingData = pricingData(db, now),
 ): Comparables | null {
-  const model = liveModel(db, target.modelId);
+  const model = d.live(target.modelId);
   if (!model) return null;
   const t = { ...target, modelId: model.id };
   const cond = t.condition;
-  const points = [
-    ...localSold(db, model, cond, now),
-    ...reportedSold(db, userId, model, cond, now),
-  ];
+  const points = [...localSold(d, model, cond), ...reportedSold(d, userId, model, cond)];
   const bounds = boundsFrom(visibleObservations(db, userId, { modelIds: [model.id] }), now);
-  const market = marketListings(db, model, cond, now);
-  const asking = askingFor(db, model.id, cond, now, market);
+  const market = marketListings(d, model, cond);
+  const asking = askingFor(d, model.id, cond, market);
   const calibration = calibrationFor(db, asking?.category ?? null, cond);
   const estimate = estimateFromAsking(asking?.summary ?? null, calibration, bounds, asking?.from);
-  const siblings = lineProducts(db, model).filter((m) => m.id !== model.id);
+  const siblings = lineProducts(d, model).filter((m) => m.id !== model.id);
   const line =
     model.line && siblings.length
       ? {
@@ -547,8 +589,8 @@ export function comparables(
           points: [
             ...points,
             ...siblings.flatMap((m) => [
-              ...localSold(db, m, cond, now),
-              ...reportedSold(db, userId, m, cond, now),
+              ...localSold(d, m, cond),
+              ...reportedSold(d, userId, m, cond),
             ]),
           ],
           estimate: null,
@@ -586,7 +628,7 @@ export function comparables(
     },
     bounds,
     calibration,
-    gap: gapFor(db, userId, model, now),
+    gap: d.once(`gap|${model.id}|${userId}`, () => gapFor(d, userId, model)),
   };
 }
 
@@ -667,9 +709,9 @@ export async function refreshAsking(
 ): Promise<CachedAsking | null> {
   if (!deps.ebay) return null;
   const now = (deps.now ?? (() => new Date()))().toISOString();
-  const model = liveModel(deps.db, target.modelId);
-  if (!model) return null;
   const catalog = loadCatalog(deps.db);
+  const model = pricingData(deps.db, now, catalog).live(target.modelId);
+  if (!model) return null;
   const texts = [`${model.brand} ${sellerName(model)}`];
   const partNumber = partNumberQueries(deps.db, catalog, [model.id]).get(model.id);
   if (partNumber) texts.push(partNumber);
@@ -720,7 +762,7 @@ export async function refreshAsking(
     });
   }
   // The live market's listings come first; the search adds the ones it doesn't already have.
-  const market = marketListings(deps.db, model, target.condition, now);
+  const market = marketListings(pricingData(deps.db, now), model, target.condition);
   const inMarket = new Set(market.map((m) => m.ebayItemId).filter((x) => x !== null));
   const added = kept.filter((k) => !(k.itemId && inMarket.has(k.itemId)));
   const categories = kept.map((k) => k.category).filter((c): c is string => !!c);
@@ -775,18 +817,15 @@ export function recalibrate(
 ): { all: { factor: number; points: number }; changed: boolean } {
   const pairs: { soldMedian: number; askingMedian: number; points: number; category: string }[] =
     [];
+  const d = pricingData(db, at);
   for (const cond of ["used", "new"] as const) {
     const condPairs: typeof pairs = [];
     let sales = 0;
-    for (const model of loadCatalog(db).models) {
-      const pts = [
-        ...localSold(db, model, cond, at),
-        ...reportedSold(db, SHARED_VIEW, model, cond, at),
-      ];
+    for (const model of d.catalog.models) {
+      const pts = [...localSold(d, model, cond), ...reportedSold(d, SHARED_VIEW, model, cond)];
       const n = pts.reduce((a, p) => a + (p.n ?? 1), 0);
       sales += n;
-      const asking =
-        n === 0 ? null : askingFor(db, model.id, cond, at, marketListings(db, model, cond, at));
+      const asking = n === 0 ? null : askingFor(d, model.id, cond, marketListings(d, model, cond));
       if (!asking || n === 0) continue;
       const soldMedian = weightedQuantile(
         pts.map((p) => ({ value: p.price, weight: (p.n ?? 1) * p.weight })),
@@ -824,13 +863,16 @@ export interface ListingPricing {
 }
 
 /** Everything about a listing's price, as one user sees it: for the drawer and get_listing. */
-export function listingPricing(
+export const listingPricing = timed("comparables", priceListing);
+
+function priceListing(
   db: Database,
   userId: number,
   listingId: number,
   now: string,
+  d: PricingData = pricingData(db, now),
 ): ListingPricing | null {
-  const catalog = loadCatalog(db);
+  const { catalog } = d;
   const view = viewsFor(db, userId, [listingId], catalog).get(listingId);
   const listing = getListings(db, [listingId]).get(listingId);
   if (!view || !listing) return null;
@@ -853,12 +895,12 @@ export function listingPricing(
     };
   }
   const target = { modelId: model.id, condition: conditionGroup(listing.condition) };
-  const comps = comparables(db, userId, target, now);
+  const comps = comparables(db, userId, target, now, d);
   const notes = visibleModelNotes(db, userId, { modelIds: [model.id] });
   const outlierAt = (cost: number) =>
     !!comps?.range &&
     isOutlier(cost, comps.range, comps.bounds.low ?? null) &&
-    !pricedLikeOthers(askedByOthers(db, target, now), {
+    !pricedLikeOthers(askedByOthers(d, target), {
       listingId,
       price: cost,
       title: listing.title,
@@ -928,7 +970,9 @@ export function wantPricing(
  * given first (a want's own products). Listings whose product isn't clear have none, nor do
  * accessories; gone ones aren't priced.
  */
-export function pricingTargets(
+export const pricingTargets = timed("comparables", targetsOf);
+
+function targetsOf(
   db: Database,
   userId: number,
   listingIds: readonly number[],
@@ -943,7 +987,8 @@ export function pricingTargets(
     counts.set(k, c);
   };
   for (const t of first) add(t, Number.MAX_SAFE_INTEGER);
-  const ids = listingIds.filter((id) => !listingGone(db, id, now));
+  const gone = goneAmong(db, listingIds, now);
+  const ids = listingIds.filter((id) => !gone.has(id));
   const views = viewsFor(db, userId, ids, loadCatalog(db));
   const listings = getListings(db, ids);
   for (const id of ids) {

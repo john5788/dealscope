@@ -73,6 +73,7 @@ export interface Env {
 
 /** The part of the server's logger the services use. */
 export interface ServerLog {
+  info?(msg: string, fields?: Record<string, unknown>): void;
   warn(msg: string, fields?: Record<string, unknown>): void;
 }
 

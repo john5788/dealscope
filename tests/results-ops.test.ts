@@ -38,6 +38,36 @@ describe("result rows carry what the table shows", () => {
     expect(by("c")).toMatchObject({ price: 400, previousPrice: 400 });
   });
 
+  test("an assistant gets short rows, without what's empty, and can name the rest", async () => {
+    const { w, s, r, by } = await twoRuns();
+    const ask = async (input: object = {}) =>
+      (await w.call<Results>("get_results", w.ownerAgent, { searchId: s.id, ...input })).items;
+    const a = by("a");
+    const short = await ask();
+    expect(short.map((i) => i.listingId)).toEqual(r.items.map((i) => i.listingId));
+    expect(short.find((i) => i.listingId === a.listingId) as object).toEqual({
+      listingId: a.listingId,
+      source: "facebook",
+      title: "Garmin Fenix a",
+      url: a.url,
+      price: 260,
+      firstPrice: 300,
+      score: a.score,
+      reasons: a.reasons,
+      droppedThisRun: true,
+      location: "Austin, TX",
+      ...(a.distanceUnknown ? { distanceUnknown: true } : {}),
+      ...(a.typical ? { typical: a.typical } : {}),
+    });
+    // An unchanged price isn't said twice.
+    expect(short.find((i) => i.listingId === by("c").listingId)).not.toHaveProperty("firstPrice");
+    expect(await ask({ fields: ["all"] })).toEqual(r.items);
+    expect(Object.keys((await ask({ fields: ["scoreParts"] }))[0] ?? {}).sort()).toEqual([
+      "listingId",
+      "scoreParts",
+    ]);
+  });
+
   test("the base score beside the score, the first-seen time, and no vote or notes yet", async () => {
     const { by } = await twoRuns();
     const a = by("a");

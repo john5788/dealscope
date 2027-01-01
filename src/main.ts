@@ -255,6 +255,9 @@ async function main(argv: string[]): Promise<number | undefined> {
           log.error(`MCP call ${op} failed`, {
             error: err instanceof Error ? (err.stack ?? err.message) : String(err),
           }),
+        // Where each call's time went, in milliseconds.
+        onCall: (tool, { ms, parts, characters, failed }) =>
+          log.info(`MCP ${tool}`, { ms, ...parts, characters, ...(failed ? { failed } : {}) }),
       },
       auth,
       hostHelp: { signInSetUp: () => signInEnabled(db), warn: (message) => log.warn(message) },

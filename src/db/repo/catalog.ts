@@ -265,6 +265,13 @@ export function loadCatalog(db: Database): Catalog {
     )
     .all()
     .map(toRow);
+  const aliases = new Map<number, string[]>(rows.map((r) => [r.id, []]));
+  for (const a of db
+    .query<{ modelId: number; alias: string }, []>(
+      "SELECT model_id AS modelId, alias FROM catalog_aliases ORDER BY rowid",
+    )
+    .all())
+    aliases.get(a.modelId)?.push(a.alias);
   const models: CatalogModel[] = rows.map((r) => ({
     id: r.id,
     key: r.key,
@@ -272,7 +279,7 @@ export function loadCatalog(db: Database): Catalog {
     line: r.line,
     displayName: r.displayName,
     status: r.status as "provisional" | "established",
-    aliases: aliasesOf(db, r.id),
+    aliases: aliases.get(r.id) ?? [],
   }));
   const live = new Set(models.map((m) => m.id));
   const codes = new Map<string, number>();

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Searches, runs and results (design §9.2).
 import { z } from "zod";
-import { refreshAskingForListings } from "../services/comparables.ts";
+import {
+  ASKING_WAIT_MS,
+  refreshAskingForListings,
+  waitForAsking,
+} from "../services/comparables.ts";
 import { checkQuota, checkSchedule } from "../services/quotas.ts";
 import { results } from "../services/results.ts";
 import {
@@ -258,11 +262,59 @@ export const listRunsOp = op({
   handler: (ctx, i) => page(searchRuns(ctx.env.db, ctx.caller.userId, i.searchId), i, 20),
 });
 
+/** In a short row when they say something: not null, false, 0 or an empty list. */
+const WHEN_TRUE = [
+  "new",
+  "missing",
+  "stillUp",
+  "gone",
+  "droppedThisRun",
+  "hidden",
+  "wrongProduct",
+  "distanceUnknown",
+  "targetMet",
+  "tooMuch",
+  "verdict",
+  "level",
+  "model",
+  "modelId",
+  "location",
+  "typical",
+  "targetPrice",
+  "warnings",
+  "sameItem",
+  "vote",
+  "noteCount",
+] as const;
+
+/** A result as an assistant gets it unless it names fields: what a shortlist needs. */
+function briefResult(item: Record<string, unknown>): Record<string, unknown> {
+  const i = item as unknown as z.output<typeof ResultItemOut>;
+  const says = (v: unknown) => !!v && !(Array.isArray(v) && v.length === 0);
+  // Buy It Now at the price shown is what a listing is unless it says otherwise.
+  const otherwise = i.buying?.formats.some((f) => f !== "buy_it_now");
+  return {
+    listingId: i.listingId,
+    source: i.source,
+    title: i.title,
+    url: i.url,
+    price: i.price,
+    // 0 is free shipping, and 0 miles is here.
+    ...(i.shipping !== null ? { shipping: i.shipping } : {}),
+    ...(i.distanceMiles !== null ? { distanceMiles: i.distanceMiles } : {}),
+    ...(i.firstPrice !== i.price ? { firstPrice: i.firstPrice } : {}),
+    score: i.score,
+    reasons: i.reasons,
+    ...Object.fromEntries(WHEN_TRUE.filter((k) => says(i[k])).map((k) => [k, i[k]])),
+    ...(otherwise ? { buying: i.buying } : {}),
+  };
+}
+
 export const getResults = op({
   name: "get_results",
   summary: "Ranked results for a search, a want, or your marked listings, with filters",
   description:
-    "Listings for one search (searchId) or want (wantId), or with neither the listings you marked (saved, passed, bought, too much), ranked by score with the reasons behind it. Filters: newOnly, droppedOnly, hidePassed, hideTooMuch, savedOnly, includeHidden, includeGone. Sort: score (default), price_asc, price_desc, biggest_drop. groupByProduct groups listing ids by catalog model. Use fields to keep the rows short.",
+    "Listings for one search (searchId) or want (wantId), or with neither the listings you marked (saved, passed, bought, too much), ranked by score with the reasons behind it. Filters: newOnly, droppedOnly, hidePassed, hideTooMuch, savedOnly, includeHidden, includeGone. Sort: score (default), price_asc, price_desc, biggest_drop. groupByProduct groups listing ids by catalog model. Rows are short and leave out what is empty, false or unchanged (no `gone` means it isn't; no `firstPrice` means the price never changed). Name fields for others: scoreParts (how the score was reached), baseScore, imageUrl, previousPrice, firstSeenAt; or \"all\". pricesPending: eBay's asking prices are still coming, so scores may change.",
   input: z
     .object({
       searchId: Id.optional(),
@@ -290,7 +342,13 @@ export const getResults = op({
         }),
       )
       .nullable(),
+    pricesPending: z
+      .boolean()
+      .describe(
+        "eBay's asking prices for some of these are still being fetched: scores may change, so ask again in a little while if they matter.",
+      ),
   }),
+  brief: briefResult,
   rest: { method: "GET", path: "/api/results" },
   mcp: { tool: "get_results" },
   permission: "member",
@@ -309,10 +367,14 @@ export const getResults = op({
       ctx.at,
     );
     const get = () => results(ctx.env.db, ctx.caller.userId, i, ctx.at, ctx.env.rankingWeights());
-    let r = get();
-    const ids = r.items.map((x) => x.listingId);
-    if (await refreshAskingForListings(ctx.env, ctx.caller.userId, ids)) r = get();
-    return { ...page(r.items, i), latestRun: r.latestRun, groups: r.groups };
+    const ids = get().items.map((x) => x.listingId);
+    const pricesPending = await waitForAsking(
+      refreshAskingForListings(ctx.env, ctx.caller.userId, ids),
+      ctx.caller.actor === "agent" ? ASKING_WAIT_MS : null,
+    );
+    // The same answer, kept, unless new prices came.
+    const r = get();
+    return { ...page(r.items, i), latestRun: r.latestRun, groups: r.groups, pricesPending };
   },
 });
 

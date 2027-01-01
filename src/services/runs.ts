@@ -84,7 +84,11 @@ export interface RunDeps {
   /** Why a source's shared request budget stops it now, or null (design §12). */
   budget?: (name: SourceName) => string | null;
   /** The server log: each source failure, with the site's details. */
-  log?: { warn(msg: string, fields?: Record<string, unknown>): void };
+  log?: {
+    /** How long each run's steps took. */
+    info?(msg: string, fields?: Record<string, unknown>): void;
+    warn(msg: string, fields?: Record<string, unknown>): void;
+  };
 }
 
 /** A run of at least this many listings, mostly unclassified, suggests a catalog lookup. */
@@ -486,6 +490,7 @@ async function run(
     const holdFor = (name: SourceName) => sourceHold(getSourceHealth(db, name), clock());
 
     // Sources are different sites, so they run side by side; each one pages on its own.
+    const started = performance.now();
     const outcomes = await Promise.all(
       deps.sources.map((s) =>
         runSource(
@@ -499,6 +504,7 @@ async function run(
         ),
       ),
     );
+    const searched = performance.now();
     const results = outcomes.map((o) => o.result);
     const status = runStatus(results);
     if (status === "failed") {
@@ -612,6 +618,7 @@ async function run(
         availability: { checked: 0, live: 0, gone: 0, unknown: 0 },
       };
     })();
+    const written = performance.now();
     // A mining request for the background queue: the query, when most of what came back matched no
     // product (design §7.2).
     if (result.catalogLookup) {
@@ -633,6 +640,14 @@ async function run(
         search.id,
       );
     }
+    deps.log?.info?.("run times", {
+      searchId: search.id,
+      run: runId,
+      searchMs: Math.round(searched - started),
+      writeMs: Math.round(written - searched),
+      checksMs: Math.round(performance.now() - written),
+      checked: result.availability.checked,
+    });
     return result;
   } catch (err) {
     // A bug, not a source failure: record the run as failed, then let the caller see the error.

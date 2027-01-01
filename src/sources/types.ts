@@ -141,6 +141,11 @@ export interface Source<S = unknown> {
    * off ("any") shows whole regions. Its radius isn't applied then; distances still are.
    */
   keepsBeyondRadius?(settings: S): boolean;
+  /**
+   * For a site that refuses requests when they come too fast: how many an hour the runs nobody
+   * waits for may bring it to, and how many one run usually makes (design §12).
+   */
+  pace?: { perHour: number; perRun: number };
   /** What its details never include, said wherever they're shown ("no description logged out"). */
   detailsLimit?: string;
 }

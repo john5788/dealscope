@@ -2,6 +2,7 @@
 // Notes on listings, from you or your assistant (design §5). Seller notes are about private individuals,
 // so they are always personal and never shared (design §7.9 group 4): notes have no shared form.
 import type { Database } from "bun:sqlite";
+import { idList } from "../bulk.ts";
 import type { Actor } from "./searches.ts";
 
 export type NoteTopic = "general" | "seller";
@@ -53,13 +54,11 @@ export function noteCounts(
   userId: number,
   listingIds: readonly number[],
 ): Map<number, number> {
-  const stmt = db.query<{ n: number }, [number, number]>(
-    "SELECT COUNT(*) AS n FROM notes WHERE user_id = ? AND listing_id = ?",
-  );
-  const out = new Map<number, number>();
-  for (const id of listingIds) {
-    const n = stmt.get(userId, id)?.n ?? 0;
-    if (n > 0) out.set(id, n);
-  }
-  return out;
+  const rows = db
+    .query<{ id: number; n: number }, [number, string]>(
+      `SELECT listing_id AS id, COUNT(*) AS n FROM notes
+       WHERE user_id = ? AND listing_id IN (SELECT value FROM json_each(?)) GROUP BY listing_id`,
+    )
+    .all(userId, idList(listingIds));
+  return new Map(rows.map((r) => [r.id, r.n]));
 }

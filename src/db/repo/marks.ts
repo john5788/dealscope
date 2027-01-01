@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Personal marks on listings (design §5): verdicts and target prices, per user.
 import type { Database } from "bun:sqlite";
+import { idList, oneEach } from "../bulk.ts";
 import type { Actor } from "./searches.ts";
 
 export type Verdict = "saved" | "passed" | "bought";
@@ -62,16 +63,19 @@ export function getMarks(
   userId: number,
   listingIds: readonly number[],
 ): Map<number, MarkRow> {
-  const out = new Map<number, MarkRow>();
-  const stmt = db.query<MarkRow, [number, number]>(
-    `SELECT verdict, target_price AS targetPrice, price_at_too_much AS priceAtTooMuch,
-       too_much_at AS tooMuchAt FROM listing_marks WHERE user_id = ? AND listing_id = ?`,
+  const rows = db
+    .query<MarkRow & { listingId: number }, [number, string]>(
+      `SELECT listing_id AS listingId, verdict, target_price AS targetPrice,
+         price_at_too_much AS priceAtTooMuch, too_much_at AS tooMuchAt FROM listing_marks
+       WHERE user_id = ? AND listing_id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(userId, idList(listingIds));
+  return oneEach(
+    listingIds,
+    rows,
+    (r) => r.listingId,
+    ({ listingId: _, ...mark }) => mark,
   );
-  for (const id of listingIds) {
-    const r = stmt.get(userId, id);
-    if (r) out.set(id, r);
-  }
-  return out;
 }
 
 export function getTargetPrice(db: Database, userId: number, listingId: number): number | null {

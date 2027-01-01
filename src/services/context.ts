@@ -13,9 +13,10 @@ import { listWants } from "../db/repo/wants.ts";
 import { targetMet } from "../domain/derive.ts";
 import { sourceHold } from "../domain/schedule.ts";
 import type { Env } from "./env.ts";
+import { rankAhead, results } from "./results.ts";
 import { type SearchSummary, searchSummaries } from "./searches.ts";
 import { sourceReadiness } from "./settings.ts";
-import { wantResults, wantTargets } from "./wants.ts";
+import { wantTargets } from "./wants.ts";
 
 const price = currentPrice;
 
@@ -67,15 +68,24 @@ export interface ContextView {
 export const CONTEXT_BEST = 3;
 export const CONTEXT_MARKED = 50;
 
-export function getContext(env: Env, userId: number, now: string): ContextView {
+export async function getContext(env: Env, userId: number, now: string): Promise<ContextView> {
   const { db } = env;
   const user = getUser(db, userId);
   if (!user) throw new Error(`no user ${userId}`);
   const prefs = getPreferences(db, userId);
   const weights = env.rankingWeights();
+  const active = listWants(db, userId).filter((w) => w.status === "active");
+  await rankAhead(
+    db,
+    userId,
+    active.map((w) => ({ wantId: w.id })),
+    now,
+    weights,
+  );
   const wants = listWants(db, userId).map((w) => {
-    const results = w.status === "active" ? wantResults(db, userId, w.id, now, weights) : [];
-    const top = results.filter((r) => r.level !== "mismatch").slice(0, CONTEXT_BEST);
+    const found =
+      w.status === "active" ? results(db, userId, { wantId: w.id }, now, weights).items : [];
+    const top = found.filter((r) => r.level !== "mismatch").slice(0, CONTEXT_BEST);
     const ls = getListings(
       db,
       top.map((t) => t.listingId),
@@ -94,7 +104,7 @@ export function getContext(env: Env, userId: number, now: string): ContextView {
         listingId: t.listingId,
         title: ls.get(t.listingId)?.title ?? "",
         price: price(db, t.listingId),
-        level: t.level,
+        level: t.level ?? "match",
         score: t.score,
       })),
     };

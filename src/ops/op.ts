@@ -9,7 +9,10 @@ export type { Env };
 
 import { recordActivity } from "../services/activity.ts";
 import { userFacing } from "../services/errors.ts";
+import { type Measured, measure, part } from "../services/timing.ts";
 import { actingFor } from "../services/usage.ts";
+
+export { type Measured, measure, part };
 
 export type Permission = "member" | "owner";
 export type Actor = "user" | "agent";
@@ -74,6 +77,11 @@ export interface OpDef<I = unknown, O = unknown, II = unknown> {
   undo?:
     | ((ctx: UndoContext, entry: { target: string; before: unknown; after: unknown }) => void)
     | "never";
+  /**
+   * For an assistant that names no `fields`: what it gets of each listed item (design §9.1). People's
+   * calls get every field, and so does `fields: ["all"]`.
+   */
+  brief?(item: Record<string, unknown>): Record<string, unknown>;
   handler(ctx: OpContext, input: I): O | Promise<O>;
 }
 
@@ -108,19 +116,20 @@ function toOpError(err: unknown): OpError {
 }
 
 /** Keep only the asked-for fields of each listed item (design §9.1 compact output). */
-function project(out: unknown, fields: readonly string[] | undefined): unknown {
-  if (!fields?.length || !out || typeof out !== "object" || !("items" in out)) return out;
+function project(
+  out: unknown,
+  fields: readonly string[] | undefined,
+  brief: OpDef["brief"],
+): unknown {
+  if (!out || typeof out !== "object" || !("items" in out)) return out;
   const items = (out as { items: unknown }).items;
-  if (!Array.isArray(items)) return out;
-  const keep = new Set(["id", "listingId", ...fields]);
-  return {
-    ...out,
-    items: items.map((it) =>
-      it && typeof it === "object"
-        ? Object.fromEntries(Object.entries(it).filter(([k]) => keep.has(k)))
-        : it,
-    ),
-  };
+  if (!Array.isArray(items) || fields?.includes("all") || !(fields?.length || brief)) return out;
+  const keep = new Set(["id", "listingId", ...(fields ?? [])]);
+  const pick = (it: Record<string, unknown>) =>
+    fields?.length || !brief
+      ? Object.fromEntries(Object.entries(it).filter(([k]) => keep.has(k)))
+      : brief(it);
+  return { ...out, items: items.map((it) => (it && typeof it === "object" ? pick(it) : it)) };
 }
 
 /**
@@ -188,7 +197,7 @@ export async function callOp<I, O>(
   } catch (err) {
     throw toOpError(err);
   }
-  const checked = def.output.safeParse(out);
+  const checked = part("serializing", () => def.output.safeParse(out));
   if (!checked.success) {
     throw new OpError(
       500,
@@ -196,7 +205,8 @@ export async function callOp<I, O>(
     );
   }
   const fields = (input as { fields?: string[] } | null)?.fields;
-  return project(checked.data, fields) as O;
+  const brief = caller.actor === "agent" ? def.brief : undefined;
+  return part("serializing", () => project(checked.data, fields, brief)) as O;
 }
 
 // ---------------------------------------------------------------------------------- list helpers
@@ -205,7 +215,9 @@ export async function callOp<I, O>(
 export const ListOpts = {
   limit: z.number().int().min(1).max(500).optional(),
   cursor: z.string().optional(),
-  /** Keep only these fields of each item (ids always stay). Comma-separated or a list. */
+  /**
+   * Keep only these fields of each item (ids always stay), or "all". Comma-separated or a list.
+   */
   fields: z
     .union([z.array(z.string()), z.string().transform((s) => s.split(",").map((f) => f.trim()))])
     .optional(),

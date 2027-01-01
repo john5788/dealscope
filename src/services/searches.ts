@@ -2,7 +2,7 @@
 // Saved and scratch searches (design §7.1). Scratch searches let the agent explore wording
 // without cluttering the sidebar; they expire unless promoted.
 import type { Database } from "bun:sqlite";
-import { getListings, listingGone, searchSpans } from "../db/repo/listings.ts";
+import { getListings, goneAmong, searchSpans } from "../db/repo/listings.ts";
 import { listRuns, type RunRow, type RunTrigger } from "../db/repo/runs.ts";
 import {
   type Actor,
@@ -163,11 +163,12 @@ export function summarizeSearch(
     db,
     spans.map((x) => x.listingId),
   );
+  const gone = goneAmong(db, [...listings.keys()], now);
   const states = searchListingStates({
     runs,
     spans,
     sourceOf: (id) => listings.get(id)?.source ?? "",
-    isGone: (id) => listingGone(db, id, now),
+    isGone: (id) => gone.has(id),
   });
   return {
     id: s.id,

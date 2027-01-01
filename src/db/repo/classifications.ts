@@ -2,6 +2,7 @@
 // Classifications (design §7.3): the rules' verdict on each listing, once for everyone.
 import type { Database } from "bun:sqlite";
 import { CLASSIFY_RULES, type Classification } from "../../domain/classify.ts";
+import { idList, oneEach } from "../bulk.ts";
 
 export interface ClassificationRow {
   listingId: number;
@@ -84,15 +85,13 @@ export function getClassifications(
   db: Database,
   listingIds: readonly number[],
 ): Map<number, ClassificationRow> {
-  const out = new Map<number, ClassificationRow>();
-  const stmt = db.query<Raw, [number]>(
-    `SELECT ${COLUMNS} FROM classifications WHERE listing_id = ?`,
-  );
-  for (const id of listingIds) {
-    const r = stmt.get(id);
-    if (r) out.set(id, parse(r));
-  }
-  return out;
+  const rows = db
+    .query<Raw, [string]>(
+      `SELECT ${COLUMNS} FROM classifications
+       WHERE listing_id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(idList(listingIds));
+  return oneEach(listingIds, rows, (r) => r.listingId, parse);
 }
 
 /** Listings classified to any of these models. */

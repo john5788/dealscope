@@ -111,7 +111,7 @@ describe("find_deals", () => {
     expect(a?.reviewedByAgent).toBe(true);
   });
 
-  test("stale searches are refreshed first, and the drops show; refresh: false skips that", async () => {
+  test("wait: stale searches are refreshed first, and the drops show; refresh: false skips that", async () => {
     const { w, s, deals } = await world();
     await deals();
     w.facebook.script.push(
@@ -121,14 +121,63 @@ describe("find_deals", () => {
     expect((await deals({ refresh: true })).refreshed).toEqual([]);
     // Three hours later the search is stale (the threshold is 2 hours).
     w.env.now = () => new Date(Date.parse(T0) + 3 * HOUR);
-    expect((await deals({ refresh: false })).refreshed).toEqual([]);
-    const r = await deals();
+    expect((await deals({ refresh: false, wait: true })).refreshed).toEqual([]);
+    const r = await deals({ wait: true });
+    expect(r.refreshing).toEqual([]);
+    expect(r.asOf).toBe(w.env.now().toISOString());
     expect(r.refreshed).toEqual([
       { searchId: s.id, name: "garmin fenix", status: "ok", error: null },
     ]);
     const a = r.deals.find((d) => d.title === "Garmin Fenix a");
     expect(a?.why).toContain("price dropped $40");
     expect(a?.price).toBe(260);
+  });
+
+  test("it answers from what's stored, says how old that is, and refreshes behind the answer", async () => {
+    const { w, s, id, deals } = await world();
+    await deals();
+    w.env.now = () => new Date(Date.parse(T0) + 3 * HOUR);
+    let finish!: () => void;
+    const site = new Promise<void>((r) => {
+      finish = r;
+    });
+    const found = page(item("a", 260), item("b", 250), item("c", 400));
+    w.facebook.script.push(() => site.then(() => found));
+    // The site hasn't answered yet; find_deals has.
+    const r = await deals();
+    expect(r.refreshed).toEqual([]);
+    expect(r.refreshing).toEqual([{ searchId: s.id, name: "garmin fenix", lastRunAt: T0 }]);
+    expect(r.asOf).toBe(T0);
+    expect(r.deals.find((d) => d.listingId === id("a"))?.price).toBe(300);
+    // Asked again meanwhile, it joins the run that's going.
+    expect((await deals()).refreshing).toHaveLength(1);
+    expect(w.env.queue.running()).toBe(1);
+    finish();
+    await w.env.queue.idle();
+    // What the run found is news for the next call.
+    const next = await deals();
+    expect(next.refreshing).toEqual([]);
+    expect(next.asOf).toBe(w.env.now().toISOString());
+    const a = next.deals.find((d) => d.listingId === id("a"));
+    expect(a?.why).toContain("price dropped $40");
+  });
+
+  test("the refresh behind it keeps to the pace a site allows, the oldest searches first", async () => {
+    const { w, s, deals } = await world();
+    for (const query of ["one", "two", "three"]) await w.call("create_search", w.owner, { query });
+    w.facebook.pace = { perHour: 8, perRun: 4 };
+    w.env.now = () => new Date(Date.parse(T0) + 3 * HOUR);
+    const r = await deals();
+    expect(r.asOf).toBeNull();
+    expect(r.refreshing.map((x) => x.name)).toEqual(["one", "two"]);
+    expect(r.notRefreshed.map((x) => x.searchId)).toContain(s.id);
+    expect(r.notRefreshed[0]?.reason).toContain("facebook has had its share of requests");
+    await w.env.queue.idle();
+    // Asked to wait, it runs them all: only the owner's budget limits that.
+    expect((await deals({ wait: true })).refreshed.map((x) => x.name).sort()).toEqual([
+      "garmin fenix",
+      "three",
+    ]);
   });
 
   test("a price drop is logged with the old price and the new, and find_deals says by how much", async () => {

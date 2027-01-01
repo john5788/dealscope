@@ -17,11 +17,12 @@ export const findDealsOp = op({
   summary: "Find what's worth a look now: the answer to “anything good for me?”",
   description: [
     'The one call for "did you find anything good for me?" (or "any deals?", "anything new?").',
-    "It refreshes saved searches and active wants not run in the last 2 hours (stopping after about a minute), then returns a ranked shortlist since you last asked: new and likely want matches, new and dropped listings, targets met, and the best listings you haven't reviewed yet.",
+    "It answers at once from the listings already found, as a ranked shortlist since you last asked: new and likely want matches, new and dropped listings, targets met, and the best listings you haven't reviewed yet.",
+    "asOf is when the least recently run search last ran: say how old the listings are when it's more than a few hours. Searches not run in the last 2 hours are refreshed behind the answer (refreshing); their news comes with your next call, so offer to look again in a minute or two, or set wait: true when the user wants only the very latest (it can take a minute).",
     "Passed, gone, hidden, thumbs-downed and scam-flagged listings are left out, and so are those marked the wrong product for the search. Listings whose price was judged against comparable prices, or that meet the user's target, come first; then those with no comparable price, whose why says 'price not judged': don't call these a good price. In each part the wants' matches come first, then saved searches.",
     "Each deal has why it's listed, the score's reasons, warnings, the want match level, the comparable range and which kind it is (sold or estimated from asking prices), a suggested offer and seller questions.",
     "Then look closer at the promising ones with get_listing (includePhotos for condition), and record your take with give_feedback.",
-    "Example: {} or {refresh: false} to skip refreshing.",
+    "Example: {}, {wait: true} to refresh before answering, or {refresh: false} to skip refreshing.",
   ].join(" "),
   input: z
     .object({
@@ -29,7 +30,13 @@ export const findDealsOp = op({
         .boolean()
         .optional()
         .describe(
-          "Run stale searches first (default true). False answers from the listings already found; expired eBay asking prices are still fetched.",
+          "Run stale searches, behind the answer (default true). False answers from the listings already found; expired eBay asking prices are still fetched.",
+        ),
+      wait: z
+        .boolean()
+        .optional()
+        .describe(
+          "Wait for the stale searches' runs and answer from what they find (default false): up to about a minute.",
         ),
       maxAgeHours: z
         .number()
@@ -57,12 +64,17 @@ export const findDealsOp = op({
   async handler(ctx, i) {
     const r = await findDeals(ctx.env, ctx.caller.userId, {
       ...(i.refresh !== undefined ? { refresh: i.refresh } : {}),
+      ...(i.wait !== undefined ? { wait: i.wait } : {}),
       maxAgeHours: i.maxAgeHours ?? FIND_DEALS_DEFAULTS.maxAgeHours,
       ...(i.limit !== undefined ? { limit: i.limit } : {}),
     });
     ctx.log({
       target: "agent:find_deals",
-      after: { refreshed: r.refreshed.length, deals: r.deals.length, cursor: r.cursor },
+      after: {
+        refreshed: r.refreshed.length + r.refreshing.length,
+        deals: r.deals.length,
+        cursor: r.cursor,
+      },
     });
     return r;
   },

@@ -3,7 +3,7 @@
 import type { Database } from "bun:sqlite";
 import { loadCatalog } from "../db/repo/catalog.ts";
 import { userFeedbackFor } from "../db/repo/feedback.ts";
-import { getListings, listingGone, listingPrices, rawJsonFor } from "../db/repo/listings.ts";
+import { getListings, goneAmong, pricesFor, rawJsonFor } from "../db/repo/listings.ts";
 import { getMarks, listMarks } from "../db/repo/marks.ts";
 import { noteCounts } from "../db/repo/notes.ts";
 import { hiddenListings, wrongInSearch } from "../db/repo/searches.ts";
@@ -17,6 +17,7 @@ import { postedLocally } from "./comps.ts";
 import { distancesFor } from "./distance.ts";
 import { viewsFor } from "./listing-facts.ts";
 import { scoreListings } from "./ranking.ts";
+import { remember } from "./remember.ts";
 import { searchResults } from "./search-results.ts";
 import { requireSearch } from "./searches.ts";
 import { ServiceError } from "./service-error.ts";
@@ -114,6 +115,7 @@ function base(
   if (q.searchId === undefined && q.wantId === undefined) {
     // Neither: the listings you marked (saved, passed, bought, too much), as the Saved view shows.
     const ids = listMarks(db, userId).map((m) => m.listingId);
+    const gone = goneAmong(db, ids, now);
     const scores = scoreListings(db, userId, ids, {
       query: null,
       now,
@@ -130,7 +132,7 @@ function base(
           new: false,
           missing: false,
           stillUp: false,
-          gone: listingGone(db, id, now),
+          gone: gone.has(id),
           droppedThisRun: false,
           hidden: false,
           wrongProduct: false,
@@ -185,6 +187,11 @@ function base(
       "This want is archived, so it has no results now; its snapshot says what it had found. Restore it with restore_want.",
     );
   const matches = wantResults(db, userId, wantId, now, weights, { includeGone: true });
+  const gone = goneAmong(
+    db,
+    matches.map((w) => w.listingId),
+    now,
+  );
   return {
     latestRun: null,
     runId: undefined,
@@ -195,7 +202,7 @@ function base(
       new: false,
       missing: false,
       stillUp: false,
-      gone: listingGone(db, w.listingId, now),
+      gone: gone.has(w.listingId),
       droppedThisRun: false,
       hidden: false,
       wrongProduct: false,
@@ -210,17 +217,45 @@ function base(
   };
 }
 
-export function results(
+interface Ranked {
+  latestRun: Results["latestRun"];
+  /** Every listing, hidden and gone ones too, in no order. */
+  items: readonly ResultItem[];
+  /** In a want's results: listings of a later version than it names. */
+  later: ReadonlySet<number>;
+}
+
+/** Everything results() filters and sorts, kept for the next call (remember.ts): don't change it. */
+function rankedItems(
   db: Database,
   userId: number,
-  q: ResultsQuery & { groupByProduct?: boolean | undefined },
+  q: Pick<ResultsQuery, "searchId" | "wantId">,
   now: string,
   weights?: RankingWeights,
-): Results {
+): Ranked {
+  const { searchId, wantId } = q;
+  return remember(db, ["results", userId, { searchId, wantId }, weights ?? null], now, () => {
+    const value = rankNow(db, userId, { searchId, wantId }, now, weights);
+    return {
+      value,
+      size: value.items.length,
+      ends: value.items.flatMap((i) => i.buying?.endsAt ?? []),
+    };
+  });
+}
+
+function rankNow(
+  db: Database,
+  userId: number,
+  q: Pick<ResultsQuery, "searchId" | "wantId">,
+  now: string,
+  weights?: RankingWeights,
+): Ranked {
   const b = base(db, userId, q, now, weights);
   const ids = b.rows.map((r) => r.listingId);
   const listings = getListings(db, ids);
   const raws = rawJsonFor(db, ids);
+  const prices = pricesFor(db, ids);
   const marks = getMarks(db, userId, ids);
   const catalog = loadCatalog(db);
   const views = viewsFor(db, userId, ids, catalog);
@@ -229,9 +264,9 @@ export function results(
   const names = new Map(catalog.models.map((m) => [m.id, m.displayName]));
   const distances = distancesFor(db, userId, listings);
   const same = sameItems(postedLocally(listings.values()));
-  let items: ResultItem[] = b.rows.map((r) => {
+  const items = b.rows.map((r): ResultItem => {
     const l = listings.get(r.listingId);
-    const obs = listingPrices(db, r.listingId);
+    const obs = prices.get(r.listingId) ?? [];
     const p = priceState(obs, b.runId);
     // In a search, the price before this run's (the same price when this run saw it unchanged);
     // elsewhere, the one before the newest.
@@ -277,7 +312,39 @@ export function results(
       })),
     };
   });
-  items = items.filter(
+  return { latestRun: b.latestRun, items, later: b.later ?? new Set() };
+}
+
+/**
+ * Rank several views ahead of a call that reads them all, letting other requests in between: each
+ * is kept (remember.ts), so the call itself is quick and reads them as of one moment.
+ */
+export async function rankAhead(
+  db: Database,
+  userId: number,
+  views: readonly Pick<ResultsQuery, "searchId" | "wantId">[],
+  now: string,
+  weights?: RankingWeights,
+): Promise<void> {
+  for (const v of views) {
+    try {
+      rankedItems(db, userId, v, now, weights);
+    } catch {
+      // Deleted or archived since: the call itself reads what there is then.
+    }
+    await new Promise((r) => setImmediate(r));
+  }
+}
+
+export function results(
+  db: Database,
+  userId: number,
+  q: ResultsQuery & { groupByProduct?: boolean | undefined },
+  now: string,
+  weights?: RankingWeights,
+): Results {
+  const ranked = rankedItems(db, userId, q, now, weights);
+  const items = ranked.items.filter(
     (i) =>
       (q.includeHidden || !i.hidden) &&
       (q.includeGone || !i.gone) &&
@@ -300,7 +367,7 @@ export function results(
   };
   // A want's results keep their level order (matches first) under the chosen sort.
   const levelOrder = (i: ResultItem) =>
-    matchOrder({ level: i.level, later: b.later?.has(i.listingId) });
+    matchOrder({ level: i.level, later: ranked.later.has(i.listingId) });
   const sort = sorts[q.sort ?? "score"];
   // Listings marked the wrong product for this search come after every one that isn't, under any
   // sort: their score is capped at 0, but unmarked mismatches can be at 0 too (design §7.5).
@@ -328,5 +395,5 @@ export function results(
     }
     groups = [...by.values()];
   }
-  return { latestRun: b.latestRun, items, groups };
+  return { latestRun: ranked.latestRun, items, groups };
 }

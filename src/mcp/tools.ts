@@ -32,7 +32,7 @@ export const TOOL_INFO: Record<string, ToolInfo> = {
   get_results: {
     title: "Get results",
     intro:
-      "Ranked listings for one saved search (searchId) or one want (wantId), or with neither the listings the user marked. Each row has the score and its reasons, badges (new, dropped, gone), the user's mark and target. Filters and sorts as below; hidden and gone listings are left out unless asked for.",
+      "Ranked listings for one saved search (searchId) or one want (wantId), or with neither the listings the user marked. Each row has the score and its reasons, badges (new, dropped, gone), the user's mark and target; what's empty or false is left out. Filters and sorts as below; hidden and gone listings are left out unless asked for.",
     example: {
       searchId: 3,
       newOnly: true,

@@ -10,7 +10,7 @@ import {
   listingsInLineOnly,
   listingsWithCandidates,
 } from "../db/repo/classifications.ts";
-import { currentPrice, getListings, listingGone } from "../db/repo/listings.ts";
+import { currentPrice, getListings, goneAmong } from "../db/repo/listings.ts";
 import { listRuns } from "../db/repo/runs.ts";
 import {
   type Actor,
@@ -465,7 +465,9 @@ export function wantMatches(db: Database, userId: number, wantId: number): WantM
   const spec = liveSpec(db, want);
   const scope = scopeModels(spec, catalog.models);
   const lines = scopeLines(spec, catalog.models);
-  const views = viewsFor(db, userId, poolFor(db, want, spec, scope), catalog);
+  const pool = poolFor(db, want, spec, scope);
+  const views = viewsFor(db, userId, pool, catalog);
+  const rows = getListings(db, pool);
   const out: WantMatch[] = [];
   const level = judge(catalog);
   for (const v of views.values()) {
@@ -477,7 +479,7 @@ export function wantMatches(db: Database, userId: number, wantId: number): WantM
   const own = new Set(wantObservedListings(db, userId, wantId));
   return out
     .filter((m) => m.level !== "mismatch" || own.has(m.listingId))
-    .filter((m) => !overMax(db, want, m.listingId))
+    .filter((m) => !overMax(db, want, m.listingId, rows.get(m.listingId)?.price ?? null))
     .sort((a, b) => matchOrder(a) - matchOrder(b) || a.listingId - b.listingId);
 }
 
@@ -492,6 +494,15 @@ export interface WantResult extends WantMatch {
   parts: ScorePart[];
 }
 
+function stillUp(db: Database, matches: readonly WantMatch[], now: string): WantMatch[] {
+  const gone = goneAmong(
+    db,
+    matches.map((m) => m.listingId),
+    now,
+  );
+  return matches.filter((m) => !gone.has(m.listingId));
+}
+
 /** How many listings still up match the want at each level (the sidebar shows these). */
 export function wantMatchCounts(
   db: Database,
@@ -500,9 +511,7 @@ export function wantMatchCounts(
   now: string,
 ): Record<MatchLevel, number> {
   const out: Record<MatchLevel, number> = { match: 0, likely: 0, mismatch: 0 };
-  for (const m of wantMatches(db, userId, wantId)) {
-    if (!listingGone(db, m.listingId, now)) out[m.level] += 1;
-  }
+  for (const m of stillUp(db, wantMatches(db, userId, wantId), now)) out[m.level] += 1;
   return out;
 }
 
@@ -518,9 +527,8 @@ export function wantResults(
   weights?: RankingWeights,
   opts: { includeGone?: boolean } = {},
 ): WantResult[] {
-  const matches = wantMatches(db, userId, wantId).filter(
-    (m) => opts.includeGone || !listingGone(db, m.listingId, now),
-  );
+  const all = wantMatches(db, userId, wantId);
+  const matches = opts.includeGone ? all : stillUp(db, all, now);
   const levels = new Map(matches.map((m) => [m.listingId, { level: m.level, reasons: m.reasons }]));
   const scores = scoreListings(
     db,
@@ -710,7 +718,7 @@ export function wantSnapshot(
   wantId: number,
   now: string,
 ): WantSnapshot {
-  const up = wantMatches(db, userId, wantId).filter((m) => !listingGone(db, m.listingId, now));
+  const up = stillUp(db, wantMatches(db, userId, wantId), now);
   const prices = up
     .filter((m) => m.level === "match")
     .map((m) => currentPrice(db, m.listingId))

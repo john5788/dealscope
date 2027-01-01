@@ -13,7 +13,16 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import { type Caller, callOp, type Env, type OpDef, OpError } from "../ops/op.ts";
+import {
+  type Caller,
+  callOp,
+  type Env,
+  type Measured,
+  measure,
+  type OpDef,
+  OpError,
+  part,
+} from "../ops/op.ts";
 import instructionsText from "./instructions.md" with { type: "text" };
 import { TOOL_INFO } from "./tools.ts";
 
@@ -27,6 +36,8 @@ export interface McpOptions {
   caller(c: Context): Caller | null;
   /** Unexpected errors are logged here; the assistant gets a plain message. */
   onError?(err: unknown, op: string): void;
+  /** Each call's times and its answer's size, for the log: never what was asked. */
+  onCall?(tool: string, m: Measured & { characters: number; failed: boolean }): void;
 }
 
 type JsonSchema = Record<string, unknown> & {
@@ -299,7 +310,11 @@ export async function callTool(
     }
     const lifted = withImages(json);
     return {
-      content: [{ type: "text", text: JSON.stringify(lifted.json) }, ...lifted.images, ...content],
+      content: [
+        { type: "text", text: part("serializing", () => JSON.stringify(lifted.json)) },
+        ...lifted.images,
+        ...content,
+      ],
     };
   } catch (err) {
     if (err instanceof OpError && err.status !== 500) {
@@ -329,16 +344,29 @@ export function mountMcp(app: Hono, o: McpOptions): void {
     server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: toolsFor(tools, caller).map((t) => t.tool),
     }));
-    server.setRequestHandler(CallToolRequestSchema, (req) =>
-      callTool(
-        tools,
-        req.params.name,
-        (req.params.arguments ?? {}) as Record<string, unknown>,
-        caller,
-        o.env,
-        o.onError,
-      ),
-    );
+    server.setRequestHandler(CallToolRequestSchema, async (req) => {
+      const { name } = req.params;
+      const args = (req.params.arguments ?? {}) as Record<string, unknown>;
+      let result: CallToolResult | undefined;
+      return measure(
+        async () => {
+          result = await callTool(tools, name, args, caller, o.env, o.onError);
+          return result;
+        },
+        (m) => {
+          // The names it has, so nothing a caller makes up is logged.
+          const tool = tools.find((t) => t.tool.name === name);
+          if (!tool) return;
+          const action = [...tool.actions.keys()].find((a) => a === args.action);
+          const answer = result?.content.find((x) => x.type === "text");
+          o.onCall?.(action ? `${name} ${action}` : name, {
+            ...m,
+            characters: answer?.type === "text" ? answer.text.length : 0,
+            failed: !result || result.isError === true,
+          });
+        },
+      );
+    });
     // No session id generator: stateless.
     const transport = new WebStandardStreamableHTTPServerTransport({ enableJsonResponse: true });
     await server.connect(transport);

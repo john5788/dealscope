@@ -3,6 +3,7 @@
 // agents. The rules' signals are recomputed with each classification.
 import type { Database } from "bun:sqlite";
 import type { ConditionSignal, ExtractedSignal } from "../../domain/conditions.ts";
+import { byListing, idList } from "../bulk.ts";
 
 export interface SignalRow {
   listingId: number;
@@ -39,12 +40,17 @@ export function addSignal(db: Database, s: Omit<SignalRow, "createdAt">, at: str
 }
 
 export function signalsFor(db: Database, listingIds: readonly number[]): Map<number, SignalRow[]> {
-  const out = new Map<number, SignalRow[]>();
-  const stmt = db.query<SignalRow, [number]>(
-    `SELECT listing_id AS listingId, signal, value, source, user_id AS userId, confidence,
-       created_at AS createdAt
-     FROM condition_signals WHERE listing_id = ? ORDER BY id`,
+  const rows = db
+    .query<SignalRow, [string]>(
+      `SELECT listing_id AS listingId, signal, value, source, user_id AS userId, confidence,
+         created_at AS createdAt
+       FROM condition_signals WHERE listing_id IN (SELECT value FROM json_each(?)) ORDER BY id`,
+    )
+    .all(idList(listingIds));
+  return byListing(
+    listingIds,
+    rows,
+    (r) => r.listingId,
+    (r) => r,
   );
-  for (const id of listingIds) out.set(id, stmt.all(id));
-  return out;
 }

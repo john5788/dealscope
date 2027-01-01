@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { lastSampleAt } from "../src/db/repo/catalog.ts";
 import { recordSourceFailure } from "../src/db/repo/source-health.ts";
+import { addRequest, requestsInLastHour } from "../src/db/repo/usage.ts";
 import {
   BACKOFF_MAX_MS,
   JITTER,
@@ -126,6 +127,16 @@ describe("schedules", () => {
     );
     expect(blocked).toMatchObject({ until: null });
   });
+});
+
+test("requests in the last hour: this hour's, and the share of the hour before's still in it", () => {
+  const { db } = opsWorld();
+  for (let i = 0; i < 8; i++) addRequest(db, "facebook", 1, "2026-12-13T09:30:00.000Z");
+  addRequest(db, "facebook", 1, "2026-12-13T10:05:00.000Z");
+  const at = (iso: string) => requestsInLastHour(db, "facebook", new Date(iso));
+  expect(at("2026-12-13T10:15:00.000Z")).toBe(7);
+  expect(at("2026-12-13T10:45:00.000Z")).toBe(3);
+  expect(at("2026-12-13T12:00:00.000Z")).toBe(0);
 });
 
 describe("the run queue", () => {
@@ -296,6 +307,38 @@ describe("the scheduler", () => {
       expect((await runs(w, searchId)).map((x) => x.trigger)).toEqual(["schedule"]);
     }
     expect(scheduler.tick().queued).toEqual([]);
+  });
+
+  test("runs are spread out for a site that refuses requests when they come too fast", async () => {
+    const { w, scheduler, advance, at } = world();
+    w.facebook.pace = { perHour: 16, perRun: 4 };
+    const c = await w.call<{ want: { id: number } }>("create_want", w.owner, {
+      spec: "acme zap",
+      scheduleMinutes: 120,
+    });
+    const queries = ["zap a", "zap b", "zap c", "zap d", "zap e", "zap f"];
+    await w.call("update_want", w.owner, { wantId: c.want.id, queries });
+    // What each run sends the site is counted as its requests are.
+    const ran: string[] = [];
+    const pass = async () => {
+      const r = scheduler.tick();
+      await w.env.queue.idle();
+      const ids = r.queued.flatMap((q) => q.searchIds);
+      for (const _ of ids) for (let i = 0; i < 4; i++) addRequest(w.db, "facebook", 1, at());
+      ran.push(...ids.map(String));
+      return ids.length;
+    };
+    // Four of the want's six searches, then no more until the hour has moved on.
+    expect(await pass()).toBe(4);
+    advance(10 * MIN);
+    expect(await pass()).toBe(0);
+    for (let i = 0; i < 9; i++) {
+      advance(10 * MIN);
+      await pass();
+    }
+    // The other two ran then, and none ran twice before it was due.
+    expect(ran).toHaveLength(6);
+    expect(new Set(ran).size).toBe(6);
   });
 
   test("catching up after downtime never bursts: a few at a time, most overdue first", async () => {

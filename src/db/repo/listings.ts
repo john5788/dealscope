@@ -9,6 +9,7 @@ import {
   type PricePoint,
   type SearchSpan,
 } from "../../domain/derive.ts";
+import { byListing, idList, oneEach } from "../bulk.ts";
 
 export interface ListingInput {
   source: string;
@@ -89,29 +90,35 @@ export function upsertListing(db: Database, l: ListingInput, at: string): number
 
 /** What's kept of each listing's source data (for eBay, the safe item-summary fields). */
 export function rawJsonFor(db: Database, ids: readonly number[]): Map<number, string> {
-  const out = new Map<number, string>();
-  const stmt = db.query<{ raw: string | null }, [number]>(
-    "SELECT raw_json AS raw FROM listings WHERE id = ?",
+  const rows = db
+    .query<{ id: number; raw: string }, [string]>(
+      `SELECT id, raw_json AS raw FROM listings
+       WHERE id IN (SELECT value FROM json_each(?)) AND raw_json <> ''`,
+    )
+    .all(idList(ids));
+  return oneEach(
+    ids,
+    rows,
+    (r) => r.id,
+    (r) => r.raw,
   );
-  for (const id of ids) {
-    const raw = stmt.get(id)?.raw;
-    if (raw) out.set(id, raw);
-  }
-  return out;
 }
 
 export function getListings(db: Database, ids: readonly number[]): Map<number, ListingRow> {
-  const out = new Map<number, ListingRow>();
-  if (ids.length === 0) return out;
-  const stmt = db.query<ListingRow, [number]>(
-    `SELECT id, source, source_listing_id, url, title, image_url, location, condition, seller, mpn,
-       category, price, shipping, last_run_id, first_seen_at, last_seen_at FROM listings WHERE id = ?`,
+  if (ids.length === 0) return new Map();
+  const rows = db
+    .query<ListingRow, [string]>(
+      `SELECT id, source, source_listing_id, url, title, image_url, location, condition, seller, mpn,
+         category, price, shipping, last_run_id, first_seen_at, last_seen_at FROM listings
+       WHERE id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(idList(ids));
+  return oneEach(
+    ids,
+    rows,
+    (r) => r.id,
+    (r) => r,
   );
-  for (const id of ids) {
-    const r = stmt.get(id);
-    if (r) out.set(id, r);
-  }
-  return out;
 }
 
 /** What a run is about to change: the listing's price and newest sighting before it. */
@@ -243,27 +250,41 @@ export function linkDistances(
   userId: number,
   listingIds: readonly number[],
 ): Map<number, number> {
-  const out = new Map<number, number>();
-  const stmt = db.query<{ d: number | null }, [number, number]>(
-    `SELECT MIN(sl.distance_miles) AS d FROM search_listings sl
-     JOIN searches s ON s.id = sl.search_id
-     WHERE sl.listing_id = ? AND s.user_id = ?`,
+  const rows = db
+    .query<{ id: number; d: number }, [string, number]>(
+      `SELECT sl.listing_id AS id, MIN(sl.distance_miles) AS d FROM search_listings sl
+       JOIN searches s ON s.id = sl.search_id
+       WHERE sl.listing_id IN (SELECT value FROM json_each(?)) AND s.user_id = ?
+         AND sl.distance_miles IS NOT NULL
+       GROUP BY sl.listing_id`,
+    )
+    .all(idList(listingIds), userId);
+  return oneEach(
+    listingIds,
+    rows,
+    (r) => r.id,
+    (r) => r.d,
   );
-  for (const id of listingIds) {
-    const d = stmt.get(id, userId)?.d;
-    if (d != null) out.set(id, d);
-  }
-  return out;
 }
 
 /** A listing's price history from every search, oldest first. */
-export function listingPrices(db: Database, listingId: number): PricePoint[] {
-  return db
-    .query<PricePoint, [number]>(
+export const listingPrices = (db: Database, listingId: number): PricePoint[] =>
+  pricesFor(db, [listingId]).get(listingId) ?? [];
+
+/** The same for several listings. */
+export function pricesFor(db: Database, ids: readonly number[]): Map<number, PricePoint[]> {
+  const rows = db
+    .query<PricePoint, [string]>(
       `SELECT run_id AS runId, listing_id AS listingId, price, shipping
-       FROM listing_prices WHERE listing_id = ? ORDER BY id`,
+       FROM listing_prices WHERE listing_id IN (SELECT value FROM json_each(?)) ORDER BY id`,
     )
-    .all(listingId);
+    .all(idList(ids));
+  return byListing(
+    ids,
+    rows,
+    (r) => r.listingId,
+    (r) => r,
+  );
 }
 
 /** The listing's current price (its latest sighting's), or null. */
@@ -276,36 +297,63 @@ export function currentPrice(db: Database, listingId: number): number | null {
 }
 
 /** Whether a check confirmed the listing gone (design §5.2): the newest conclusive one says so, unseen since. */
-export function confirmedGone(db: Database, listingId: number): boolean {
-  const last =
+export const confirmedGone = (db: Database, listingId: number): boolean =>
+  confirmedGoneAmong(db, [listingId]).has(listingId);
+
+/** The ones among several that a check confirmed gone. */
+export function confirmedGoneAmong(db: Database, ids: readonly number[]): Set<number> {
+  const last = new Map(
     db
-      .query<{ r: number | null }, [number]>("SELECT last_run_id AS r FROM listings WHERE id = ?")
-      .get(listingId)?.r ?? null;
-  return isGone(listingChecks(db, listingId), last);
+      .query<{ id: number; run: number | null }, [string]>(
+        "SELECT id, last_run_id AS run FROM listings WHERE id IN (SELECT value FROM json_each(?))",
+      )
+      .all(idList(ids))
+      .map((r) => [r.id, r.run]),
+  );
+  const gone = [...checksFor(db, ids)].filter(([id, c]) => isGone(c, last.get(id) ?? null));
+  return new Set(gone.map(([id]) => id));
 }
 
 /** Whether the listing's own end has passed (an auction's, as eBay gave it): known without a check. */
-export function listingEnded(db: Database, listingId: number, now: string): boolean {
-  const l = db
-    .query<{ source: string; raw: string | null }, [number]>(
-      "SELECT source, CASE WHEN source = 'ebay' THEN raw_json END AS raw FROM listings WHERE id = ?",
+export const listingEnded = (db: Database, listingId: number, now: string): boolean =>
+  endedAmong(db, [listingId], now).length > 0;
+
+/** Only eBay gives an end, and only in what's kept of its data. */
+const endedAmong = (db: Database, ids: readonly number[], now: string): number[] =>
+  db
+    .query<{ id: number; raw: string | null }, [string]>(
+      `SELECT id, raw_json AS raw FROM listings
+       WHERE id IN (SELECT value FROM json_each(?)) AND source = 'ebay'`,
     )
-    .get(listingId);
-  return !!l && hasEnded(buyingOf(l.source, l.raw), now);
-}
+    .all(idList(ids))
+    .filter((l) => hasEnded(buyingOf("ebay", l.raw), now))
+    .map((l) => l.id);
 
 /** Whether the listing can't be bought any more (design §5.2): it ended, or a check confirmed it gone. */
-export function listingGone(db: Database, listingId: number, now: string): boolean {
-  return listingEnded(db, listingId, now) || confirmedGone(db, listingId);
-}
+export const listingGone = (db: Database, listingId: number, now: string): boolean =>
+  goneAmong(db, [listingId], now).has(listingId);
 
-export function listingChecks(db: Database, listingId: number): DerivedCheck[] {
-  return db
-    .query<DerivedCheck, [number]>(
+/** The ones among several that can't be bought any more. */
+export const goneAmong = (db: Database, ids: readonly number[], now: string): Set<number> =>
+  new Set([...confirmedGoneAmong(db, ids), ...endedAmong(db, ids, now)]);
+
+export const listingChecks = (db: Database, listingId: number): DerivedCheck[] =>
+  checksFor(db, [listingId]).get(listingId) ?? [];
+
+/** Each listing's checks, oldest first. */
+export function checksFor(db: Database, ids: readonly number[]): Map<number, DerivedCheck[]> {
+  const rows = db
+    .query<DerivedCheck, [string]>(
       `SELECT id, listing_id AS listingId, result, after_run_id AS afterRunId
-       FROM availability_checks WHERE listing_id = ? ORDER BY id`,
+       FROM availability_checks WHERE listing_id IN (SELECT value FROM json_each(?)) ORDER BY id`,
     )
-    .all(listingId);
+    .all(idList(ids));
+  return byListing(
+    ids,
+    rows,
+    (r) => r.listingId,
+    (r) => r,
+  );
 }
 
 export function insertCheck(

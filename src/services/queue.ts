@@ -4,8 +4,9 @@
 //   - at most one run per search at a time: asking for a search that's already queued or running
 //     joins that run instead of starting another
 //   - at most 2 runs at once overall, to stay polite
-//   - runs someone is waiting for (UI, assistant) start before scheduled ones; a scheduled run that
-//     someone asks for while it waits moves up and takes their trigger
+//   - runs someone is waiting for (UI, assistant) start before scheduled ones and those find_deals
+//     starts behind its answer; one of these that someone asks for while it waits moves up and takes
+//     their trigger
 //   - fair across users: within each of those two lanes, runs are taken round-robin by user (the
 //     one served longest ago goes next), so one person's many searches can't starve the others
 import type { RunTrigger } from "../db/repo/runs.ts";
@@ -17,6 +18,8 @@ export interface RunJob {
   userId: number;
   searchId: number;
   trigger: RunTrigger;
+  /** Nobody waits for it: it goes with the scheduled ones, whoever started it. */
+  background?: boolean;
 }
 
 export interface RunQueue {
@@ -24,7 +27,7 @@ export interface RunQueue {
   run(job: RunJob): Promise<RunResult>;
   /** Whether this search has a run waiting or running. */
   busy(searchId: number): boolean;
-  /** Runs not started yet; scheduled ones only, or all. */
+  /** Runs not started yet; only those nobody waits for (scheduled, or behind an answer), or all. */
   waiting(which?: "schedule" | "all"): number;
   running(): number;
   /** Resolves once nothing is waiting or running. */
@@ -70,6 +73,7 @@ export function createRunQueue(
   };
   let closed = false;
 
+  const waited = (job: RunJob) => job.trigger !== "schedule" && !job.background;
   const waitingFor = (searchId: number) =>
     manual.find((e) => e.job.searchId === searchId) ??
     scheduled.find((e) => e.job.searchId === searchId);
@@ -105,9 +109,9 @@ export function createRunQueue(
       const queued = waitingFor(job.searchId);
       if (queued) {
         // Someone is now waiting for a scheduled run: it moves up and becomes theirs.
-        if (job.trigger !== "schedule" && queued.job.trigger === "schedule") {
+        if (waited(job) && !waited(queued.job)) {
           scheduled.splice(scheduled.indexOf(queued), 1);
-          queued.job = { ...queued.job, trigger: job.trigger };
+          queued.job = job;
           manual.push(queued);
           pump();
         }
@@ -120,7 +124,7 @@ export function createRunQueue(
         reject = rej;
       });
       const entry: Entry = { job, promise, resolve, reject };
-      (job.trigger === "schedule" ? scheduled : manual).push(entry);
+      (waited(job) ? manual : scheduled).push(entry);
       pump();
       return promise;
     },

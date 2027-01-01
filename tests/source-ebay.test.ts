@@ -244,6 +244,23 @@ describe("parsing", () => {
     expect(serialized).not.toContain("feedback");
   });
 
+  test("a listing's address is kept without the search's own words in it, and with its variation", async () => {
+    const at = async (itemWebUrl: string) => {
+      const body = JSON.stringify({
+        total: 1,
+        itemSummaries: [{ itemId: "v1|1|0", title: "A thing", itemWebUrl }],
+      });
+      const { http } = api(body);
+      return (await ebay.search(query(), ctx(http))).listings[0]?.url;
+    };
+    const plain = "https://www.ebay.com/itm/110000000001";
+    expect(await at(`${plain}?_skw=garmin+fenix&hash=item1a:g:AbC&amdata=enc%3Axyz`)).toBe(plain);
+    expect(await at(`${plain}?_skw=x&var=412345678901&hash=item1a`)).toBe(
+      `${plain}?var=412345678901`,
+    );
+    expect(await at("http://www.ebay.com/itm/1")).toBeUndefined();
+  });
+
   test("an auction without a price is priced at its current bid, and its bids are kept", async () => {
     const body = JSON.stringify({
       total: 1,

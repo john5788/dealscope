@@ -26,6 +26,18 @@ export function requestsSince(db: Database, source: string, fromHour: string): n
   );
 }
 
+/**
+ * SYSTEM QUERY: requests to a source in about the last 60 minutes. Requests are counted by the hour,
+ * so of the hour before this one it takes the share that's still within 60 minutes.
+ */
+export function requestsInLastHour(db: Database, source: string, now: Date): number {
+  const thisHour = hourOf(now.toISOString());
+  const hourBefore = hourOf(new Date(now.getTime() - 3600_000).toISOString());
+  const current = requestsSince(db, source, thisHour);
+  const before = requestsSince(db, source, hourBefore) - current;
+  return current + before * (1 - (now.getTime() % 3600_000) / 3600_000);
+}
+
 /** SYSTEM QUERY: requests per user and source since an hour. */
 export function requestsByUser(
   db: Database,

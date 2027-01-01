@@ -5,6 +5,7 @@
 import { loadCatalog } from "../db/repo/catalog.ts";
 import { getUserSettings, getUserSourceLayers } from "../db/repo/settings.ts";
 import { getWant, listWants } from "../db/repo/wants.ts";
+import { part } from "../db/timing.ts";
 import { MIN_POINTS } from "../domain/estimate.ts";
 import { failureFields, SourceBudgetExhausted } from "../sources/types.ts";
 import {
@@ -14,11 +15,13 @@ import {
   comparables,
   listingPricing,
   needsEbayAsking,
+  pricingData,
   pricingTargets,
   refreshAsking,
 } from "./comps.ts";
 import type { Env } from "./env.ts";
 import { viewsFor } from "./listing-facts.ts";
+import { remember } from "./remember.ts";
 import { ServiceError } from "./service-error.ts";
 import { budgetMessage } from "./usage.ts";
 import { wantPricingTargets } from "./wants.ts";
@@ -110,7 +113,9 @@ export async function comparablesFor(
   let refreshed = false;
   const ebay = env.ebay();
   // Only when the live market has too few listings: then an eBay search adds to them.
-  const needed = needsEbayAsking(db, tg, now(), { evenIfCached: opts.refresh === true });
+  const needed = needsEbayAsking(pricingData(db, now()), tg, {
+    evenIfCached: opts.refresh === true,
+  });
   if (ebay && needed !== null) {
     try {
       await fetchShared(env, ebay, userId, tg);
@@ -216,6 +221,50 @@ function fetchShared(
   return p;
 }
 
+/** eBay, unless it failed a moment ago: then views go without for a while. */
+function askable(env: Env): ReturnType<Env["ebay"]> {
+  const { failedAt } = fetchState(env.db);
+  if (failedAt !== null && env.now().getTime() - failedAt < RETRY_AFTER_MS) return null;
+  return env.ebay();
+}
+
+/** Those of the targets that need an eBay search now, kept like the ranking beside it. */
+function needing(
+  env: Env,
+  key: readonly unknown[],
+  targets: (now: string) => readonly CompsTarget[],
+): CompsTarget[] {
+  const now = env.now().toISOString();
+  return remember(env.db, ["asking", ...key], now, () => {
+    const d = pricingData(env.db, now);
+    const value = targets(now).filter((t) => needsEbayAsking(d, t) !== null);
+    return { value, size: 1 };
+  });
+}
+
+/** How long an assistant's call waits for eBay's asking prices; the rest arrive behind it. */
+export const ASKING_WAIT_MS = 1_500;
+
+/** Wait for a refresh, or only so long for it; it goes on either way. True when it isn't done. */
+export async function waitForAsking(
+  refresh: Promise<number>,
+  ms: number | null = null,
+): Promise<boolean> {
+  if (ms === null) {
+    await refresh;
+    return false;
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<true>((r) => {
+    timer = setTimeout(() => r(true), ms);
+  });
+  try {
+    return await part("waiting", () => Promise.race([refresh.then(() => false), late]));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Fetch the eBay asking prices these targets are missing (design §8.2, §12): when results are
  * shown, after a want's scheduled runs, and in find_deals. Prices under 6 hours old are kept,
@@ -230,21 +279,22 @@ export async function refreshExpiredAsking(
   userId: number,
   targets: readonly CompsTarget[],
 ): Promise<number> {
-  const ebay = env.ebay();
-  if (!ebay || targets.length === 0) return 0;
+  const ebay = targets.length ? askable(env) : null;
+  if (!ebay) return 0;
   const st = fetchState(env.db);
   const nowMs = () => env.now().getTime();
-  if (st.failedAt !== null && nowMs() - st.failedAt < RETRY_AFTER_MS) return 0;
   let n = 0;
+  // Read again only after a fetch, when a run may have written meanwhile.
+  let d = pricingData(env.db, env.now().toISOString());
   for (const t of targets) {
     if (n >= ASKING_FETCH_MAX) break;
     const k = `${t.modelId}|${t.condition}`;
-    const market = needsEbayAsking(env.db, t, env.now().toISOString());
+    const market = needsEbayAsking(d, t);
     if (market === null) continue;
     const empty = st.empty.get(k);
     if (empty && empty.until > nowMs() && empty.market === market) continue;
     try {
-      const got = await fetchShared(env, ebay, userId, t);
+      const got = await part("waiting", () => fetchShared(env, ebay, userId, t));
       if (got) st.empty.delete(k);
       else st.empty.set(k, { until: nowMs() + EMPTY_FOR_MS, market });
     } catch (err) {
@@ -252,6 +302,7 @@ export async function refreshExpiredAsking(
       st.failedAt = nowMs();
       return n;
     }
+    d = pricingData(env.db, env.now().toISOString());
     n++;
   }
   return n;
@@ -267,28 +318,30 @@ export async function refreshWantAsking(env: Env, userId: number, wantId: number
 }
 
 /** Before showing these listings: fetch the asking prices their products are missing. */
-export function refreshAskingForListings(
+export async function refreshAskingForListings(
   env: Env,
   userId: number,
   listingIds: readonly number[],
 ): Promise<number> {
-  return refreshExpiredAsking(
-    env,
-    userId,
-    pricingTargets(env.db, userId, listingIds, env.now().toISOString()),
+  if (!askable(env)) return 0;
+  const targets = needing(env, ["listings", userId, listingIds], (now) =>
+    pricingTargets(env.db, userId, listingIds, now),
   );
+  return refreshExpiredAsking(env, userId, targets);
 }
 
 /** Before showing your active wants' matches (context, find_deals): their missing asking prices. */
-export function refreshAskingForWants(env: Env, userId: number): Promise<number> {
-  const seen = new Set<string>();
-  const targets: CompsTarget[] = [];
-  for (const w of listWants(env.db, userId).filter((x) => x.status === "active")) {
-    for (const t of wantPricingTargets(env.db, userId, w.id, env.now().toISOString())) {
-      const k = `${t.modelId}|${t.condition}`;
-      if (!seen.has(k)) targets.push(t);
-      seen.add(k);
+export async function refreshAskingForWants(env: Env, userId: number): Promise<number> {
+  if (!askable(env)) return 0;
+  const targets = needing(env, ["wants", userId], (now) => {
+    const all = new Map<string, CompsTarget>();
+    for (const w of listWants(env.db, userId).filter((x) => x.status === "active")) {
+      for (const t of wantPricingTargets(env.db, userId, w.id, now)) {
+        const k = `${t.modelId}|${t.condition}`;
+        if (!all.has(k)) all.set(k, t);
+      }
     }
-  }
+    return [...all.values()];
+  });
   return refreshExpiredAsking(env, userId, targets);
 }
