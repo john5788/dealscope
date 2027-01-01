@@ -2339,6 +2339,12 @@ export const itemIn = (title: string, items: ReadonlySet<string>): string | null
   return at < 0 ? null : (joinedTokens(title)[at] as string);
 };
 
+/** Whether a title counts them, so it has them and isn't one: "Bike Trailer - 2 Seat", "Mixer 3 Attachments". */
+export const countsItem = (title: string, items: ReadonlySet<string>): boolean => {
+  const t = wordsOfItem(title);
+  return /^\d{1,2}$/.test(t[t.findIndex((w) => items.has(w)) - 1] ?? "");
+};
+
 /** A title's words that may say what kind of thing it is: names and codes, without the search's own. */
 export function kindWords(search: SearchReading, title: string): Set<string> {
   const searched = new Set(titleTokens(search.full).flatMap(splitNumbered).map(singular));

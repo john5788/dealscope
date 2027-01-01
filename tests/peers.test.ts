@@ -127,6 +127,136 @@ describe("a search whose results are of several kinds", () => {
     );
   });
 
+  test("a few strollers among many accessories, some dearer than the small parts, still come first", () => {
+    const few: Priced = [
+      ["BOB Revolution Flex Duallie Double Jogging Stroller Black", 480],
+      ["BOB Duallie Revolution Double Jogging Stroller 2010", 180],
+      ["BOB Revolution Flex 3.0 Duallie Stroller Graphite", 560],
+      ["BOB Revolution Flex Duallie 3.0 Black NEW", 740],
+    ];
+    const sold: Priced = [
+      ["!Double Stroller Organizer for BOB Duallie and Jeep", 45],
+      ["!Double Stroller Organizer Compatible with BOB Duallie", 50],
+      ["!Stroller Organizer for BOB Duallie with Cooler Bag", 42],
+      ["!Large Organizer for BOB Duallie Strollers", 60],
+      ["!Infant Car Seat Adapter for BOB Duallie Strollers", 48],
+      ["!Weather Shield for BOB Duallie Strollers", 57],
+      ["!Snack Tray for BOB Duallie Jogging Strollers", 65],
+      ["!Handlebar Console for BOB Duallie Strollers", 50],
+      ["!Rain Cover for BOB Duallie Jogging Strollers", 64],
+      ["BOB Gear Duallie Jogging Stroller Adapter", 55],
+      ["BOB Gear Duallie Jogging Stroller Adapter for Graco Car Seats", 79],
+      ["BOB Duallie Stroller Car Seat Adapter for Chicco", 60],
+      ["BOB Gear Duallie Stroller Weather Shield in Box", 40],
+      ["BOB Gear Duallie Double Stroller Weather Shield", 85],
+      ["BOB Duallie Snack Tray", 60],
+      ["BOB Duallie Stroller Snack Tray with Car Seat Attachment", 69],
+      ["BOB Revolution Inner Tube for Single and Duallie Strollers", 15],
+      ["BOB Revolution 16 Inch Inner Tube for Duallie Strollers", 20],
+    ];
+    const small = [
+      ["3 Point Buckle Red Strap", 19],
+      ["3 Point Buckle Strap 2008", 18],
+      ["5 Point Buckle Clip", 15],
+      ["5 Point Buckle Clip Safety", 18],
+      ["Canopy Hinge 2012", 10],
+      ["Canopy Hinge 2009 Older", 7],
+      ["Nose Cone Plastic Piece", 20],
+      ["Frame Connectors", 29],
+      ["Frame Connector Single", 24],
+      ["Replacement Shock 2008", 28],
+      ["Lower Basket Brown", 14],
+      ["Storage Basket Blue", 20],
+      ["Rear Wheel Right Side", 38],
+      ["Rear Wheel Left Side", 38],
+      ["Front Wheel", 26],
+      ["Handle Strap", 19],
+      ["Brake Cable", 12],
+      ["Cup Holder", 9],
+    ].map(([t, price]) => [`BOB Duallie Stroller ${t}`, price] as [string, number]);
+    const { peers } = read("bob duallie stroller", [...few, ...sold, ...small]);
+    expect(peers?.varied).toBe(true);
+    expect(peers?.typical).toBeGreaterThan(400);
+    expect(peers?.kindOf("BOB Gear Duallie Jogging Stroller Adapter", 55)).toMatchObject({
+      kind: "part",
+      item: "adapter",
+    });
+    const order = ranked("bob duallie stroller", [...small, ...sold, ...few]);
+    // The $180 one and the $480 one before every accessory, at any price.
+    expect(order.slice(0, 2).map((r) => r.price)).toEqual([180, 480]);
+    expect(
+      order
+        .slice(0, 4)
+        .map((r) => r.price)
+        .sort(),
+    ).toEqual([180, 480, 560, 740]);
+  });
+
+  test("a few accessories among many games are enough to tell consoles from games", () => {
+    const consoles = [399, 420, 450, 380, 499, 330, 475, 520, 410, 440, 360, 505].map(
+      (price, i) =>
+        [`Sony PS5 Console Disc Edition 825GB White No ${i + 1}`, price] as [string, number],
+    );
+    const names = [
+      "Racer",
+      "Golf",
+      "Farm",
+      "Ninja",
+      "Pirates",
+      "Zombies",
+      "Chess",
+      "Rally",
+      "Boxing",
+    ];
+    const games = names.flatMap((name, i) => [
+      [`${name} Legends PS5 Game Sealed`, 20 + 3 * i] as [string, number],
+      [`${name} World Tour Sony PS5`, 15 + 4 * i] as [string, number],
+      [`${name} Ultimate Edition PS5 New`, 30 + 2 * i] as [string, number],
+    ]);
+    const sold: Priced = [
+      ["!Charging Dock for PS5 Controllers", 25],
+      ["!Headset for PS5", 45],
+      ["!Dust Cover for PS5", 15],
+    ];
+    const all = [...games, ...sold, ...consoles];
+    // Under 8% of the results, but what they're for costs far more, and the games cost what they do.
+    expect(sold.length / all.length).toBeLessThan(0.08);
+    expect(read("ps5", all).peers?.varied).toBe(true);
+    const order = ranked("ps5", all).slice(0, consoles.length);
+    expect(order.filter((r) => /Console/.test(r.title)).length).toBe(consoles.length);
+  });
+
+  test("a part's name after a number says what the item has", () => {
+    const { peers } = read("bob duallie stroller", [
+      ...strollers,
+      ...strollerParts,
+      ["BOB Duallie Double Jogging Stroller 2 Trays", 170],
+    ]);
+    expect(peers?.kindOf("BOB Duallie Double Jogging Stroller 2 Trays", 170).kind).toBe("same");
+    expect(peers?.kindOf("BOB Duallie Double Jogging Stroller Tray", 170).kind).toBe("part");
+  });
+
+  test("an older model for less isn't a part of the newer one", () => {
+    const older = [900, 950, 980, 1020, 1050, 1090, 1120, 1150, 1180, 1200, 1240, 1260].map(
+      (price, i) =>
+        [`Canon EOS R6 Mirrorless Camera Body Shutter ${i + 2}000`, price] as [string, number],
+    );
+    const newer = [2050, 2100, 2150, 2200, 2250, 2300, 2350, 2400, 2450, 2500].map(
+      (price, i) => [`Canon EOS R6 Mark II Camera Body Kit ${i + 1}`, price] as [string, number],
+    );
+    const sold: Priced = [
+      ["!Battery for Canon EOS R6", 35],
+      ["!Battery Charger for Canon EOS R6", 25],
+      ["!Battery Grip for Canon EOS R6", 60],
+      ["!Screen Protector for Canon EOS R6", 10],
+    ];
+    const all = [...newer, ...sold, ...older];
+    expect(read("canon eos r6", all).peers?.varied ?? false).toBe(false);
+    const order = ranked("canon eos r6", all);
+    expect(order[0]?.price).toBe(900);
+    expect(order.slice(0, older.length).some((r) => /Mark II/.test(r.title))).toBe(false);
+  });
+
   /** Mixers from $75 to $450, hand mixers and what goes on them. */
   const mixers: Priced = [
     ["KitchenAid Artisan 5 Qt Tilt-Head Stand Mixer Empire Red KSM150PS", 250],

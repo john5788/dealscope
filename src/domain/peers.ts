@@ -2,7 +2,14 @@
 // What a listing's price is compared with when nothing is known of its product (design §11): the other
 // results of the search. They're often of several kinds: a search for a stroller brings its tubes and
 // trays, and next to a $400 one a $15 tube is no bargain. So the results first say which they are.
-import { itemIn, itemsNamed, kindWords, type SearchReading, wordsShared } from "./text.ts";
+import {
+  countsItem,
+  itemIn,
+  itemsNamed,
+  kindWords,
+  type SearchReading,
+  wordsShared,
+} from "./text.ts";
 
 /** One of a search's results, its title as the search reads it (readTitle). */
 export interface PeerListing {
@@ -44,10 +51,21 @@ const MIN_PRICES = 8;
  * kinds.
  */
 const MIXED_SHARE = 0.08;
+/** ...and where their prices are of two kinds as well, as that says it too: fewer do. */
+const VARIED_SHARE = 0.03;
+/** Fewer results than this that are for the item by their phrasing don't say what such things cost. */
+const MIN_SOLD = 3;
+/**
+ * The cheaper kind costs less than this many times what's sold for the item. So $1,100 cameras next to $2,300 ones
+ * are the older model, not parts of the newer, whatever the batteries for them cost.
+ */
+const LIKE_PARTS = 8;
 /** How many times the lower quartile of the prices the upper must be for two kinds of price. */
 const VARIED = 2;
 /** The least share of the prices that the dearer kind must have: fewer are strays. */
 const DEARER_SHARE = 0.2;
+/** Fewer than this over what's sold for the item say nothing of its price. */
+const MIN_DEARER = 3;
 /** What's sold for the searched item costs less than this share of it. */
 const PART_PRICE = 0.6;
 /** Under this share of the typical price, one is cheap enough to be another kind's. */
@@ -64,6 +82,12 @@ const MOST_UNKNOWN = 4;
 const PRICED_CHEAPER = 3;
 /** ...and one nearer the dearer's, for it: less, as other things cost that much too. */
 const PRICED_DEARER = 0.5;
+/**
+ * A title that names something sold for the item ("adapter") counts against it by e to this power. Parts cost less
+ * than the item, so it counts in full up to CHEAP of the item's price and not at all from that price: a mixer
+ * "3 Attachments" for what mixers cost is a mixer.
+ */
+const NAMES_A_PART = 6;
 /** Less likely than this to be one of the dearer, a cheap one is said to be another kind of item. */
 const UNLIKELY = 1 / 3;
 
@@ -80,6 +104,9 @@ type Odds = (words: ReadonlySet<string>, price: number | null, own?: number) => 
 
 const quantile = (sorted: readonly number[], share: number) =>
   sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))] as number;
+
+const pricesSorted = (l: readonly PeerListing[]) =>
+  l.map((r) => r.price as number).sort((a, b) => a - b);
 
 /** The price that best splits these into cheaper and dearer ones: the least variance within both, on ratios. */
 export function dearerFrom(prices: readonly number[]): number {
@@ -115,10 +142,7 @@ export function readPrices(
     l.filter((r) => !r.accessory && r.price !== null && r.price > 0);
   const matching = results.filter((r) => wordsShared(search.full, r.title) >= MATCHES_WELL);
   const well = priced(matching).length >= MIN_PRICES ? matching : results;
-  const pricesOf = (l: readonly PeerListing[]) =>
-    priced(l)
-      .map((r) => r.price as number)
-      .sort((a, b) => a - b);
+  const pricesOf = (l: readonly PeerListing[]) => pricesSorted(priced(l));
   const all = pricesOf(well);
   if (all.length < MIN_PRICES) return null;
 
@@ -128,6 +152,12 @@ export function readPrices(
   );
   // What was searched for, when it goes with something: "battery" of a vacuum.
   const searched = things.size > 0 ? things : items.own;
+  // What's sold for the item by its phrasing ("Organizer for Bob Duallie") shows what such things cost.
+  const sold = pricesSorted(results.filter((r) => r.accessory && r.price !== null && r.price > 0));
+  const usual = sold.length < MIN_SOLD ? null : quantile(sold, 0.5);
+  // The item costs more than that. Where the others hardly do, they're mostly parts too, which don't say so
+  // (buckles, hinges), and the item is the few that cost more.
+  const least = usual === null || sold.length < MIN_PRICES ? 0 : usual / PART_PRICE;
   /** The prices of what was searched for, leaving out the titles that name one of these. */
   const without = (others: ReadonlySet<string>) => {
     const own = well.filter((r) => itemIn(r.title, others) === null);
@@ -140,34 +170,45 @@ export function readPrices(
     const varied =
       searched.size === 0 &&
       quantile(prices, 0.75) >= VARIED * quantile(prices, 0.25) &&
-      dearer.length >= DEARER_SHARE * prices.length;
-    return { varied, typical: quantile(varied ? dearer : prices, 0.5) };
+      dearer.length >= DEARER_SHARE * prices.length &&
+      usual !== null &&
+      usual < PART_PRICE * quantile(dearer, 0.5) &&
+      quantile(prices.slice(0, -dearer.length), 0.5) < LIKE_PARTS * usual;
+    const typical = quantile(varied ? dearer : prices, 0.5);
+    const over = searched.size === 0 && typical < least ? prices.filter((p) => p >= least) : [];
+    if (over.length >= MIN_DEARER && quantile(over, 0.5) >= VARIED * typical)
+      return { varied: true, typical: quantile(over, 0.5) };
+    return { varied, typical };
   };
   // Another name for the searched one costs as much ("Tail Light Assembly"); a part of it costs less.
   const first = without(items.others);
   if (!first) return null;
   const parts = new Set(
     [...items.others].filter((w) => {
-      const prices = results
-        .filter((r) => r.price !== null && r.price > 0 && itemIn(r.title, new Set([w])) !== null)
-        .map((r) => r.price as number)
-        .sort((a, b) => a - b);
+      const prices = pricesSorted(
+        results.filter(
+          (r) => r.price !== null && r.price > 0 && itemIn(r.title, new Set([w])) !== null,
+        ),
+      );
       return prices.length > 0 && quantile(prices, 0.5) < PART_PRICE * first.typical;
     }),
   );
   const isOther = (r: PeerListing) =>
     itemIn(r.title, parts) !== null || (r.accessory && itemIn(r.title, searched) === null);
-  if (well.filter(isOther).length < MIXED_SHARE * well.length) return null;
   const found = parts.size === items.others.size ? first : without(parts);
   if (!found) return null;
   const { varied, typical } = found;
+  const mixed = well.filter(isOther).length / well.length;
+  if (mixed < (varied ? VARIED_SHARE : MIXED_SHARE)) return null;
   const part = (title: string) => {
     const item = itemIn(title, parts);
     return item === null ? null : { kind: "part" as const, item };
   };
   if (!varied) return { typical, varied, kindOf: (title) => part(title) ?? { kind: "same" } };
 
-  return { typical, varied, kindOf: twoKinds(search, priced(well), typical, part) };
+  // By its price, one with "2 Seat" or "3 Attachments" may be the item, which has them.
+  const named = (title: string) => (countsItem(title, parts) ? null : part(title));
+  return { typical, varied, kindOf: twoKinds(search, priced(well), typical, named) };
 }
 
 /**
@@ -195,13 +236,23 @@ function twoKinds(
   // is called ("tilt-head") is said of the cheaper kind, so what that gives for each is learned from again.
   const byPrice = readKinds([...titles.values()], typical);
   if (!byPrice) return () => ({ kind: "same", likely: 1 });
-  for (const t of titles.values()) t.likely = shareOf(byPrice(t.words, t.price, t.likely));
+  /** What a part's name in the title takes from the odds. */
+  const against = (title: string, price: number | null) => {
+    if (!part(title)) return 0;
+    const under = price === null ? 1 : Math.log(typical / price) / Math.log(1 / CHEAP);
+    return NAMES_A_PART * Math.min(1, Math.max(0, under));
+  };
+  for (const [title, t] of titles)
+    t.likely = shareOf(byPrice(t.words, t.price, t.likely) - against(title, t.price));
   const odds = readKinds([...titles.values()], typical) ?? byPrice;
   return (title, price) => {
     const own = titles.get(title);
-    const likely = shareOf(odds(own?.words ?? kindWords(search, title), price, own?.likely));
-    if (price === null || price >= from || likely >= UNLIKELY) return { kind: "same", likely };
-    return { ...(part(title) ?? { kind: "cheaper" as const }), likely };
+    const words = own?.words ?? kindWords(search, title);
+    const likely = shareOf(odds(words, price, own?.likely) - against(title, price));
+    if (likely >= UNLIKELY) return { kind: "same", likely };
+    const named = price === null || price < typical ? part(title) : null;
+    if (named) return { ...named, likely };
+    return { kind: price !== null && price < from ? "cheaper" : "same", likely };
   };
 }
 
