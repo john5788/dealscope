@@ -79,6 +79,8 @@ export const RunOut = z.object({
     live: z.number(),
     gone: z.number(),
     unknown: z.number(),
+    /** Missing listings still to be checked after this answer, at most. */
+    pending: z.number(),
   }),
 });
 

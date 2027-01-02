@@ -178,7 +178,7 @@ export const runSearchOp = op({
   name: "run_search",
   summary: "Run a search now",
   description:
-    "Searches every enabled marketplace now and returns when the run finishes: what each source returned and how many changes it found. If the search is already queued or running, this waits for that run. When most results matched no catalog model, catalogLookup is the phrase, and catalogLookupQueued says whether it's being mined in the background.",
+    "Searches every enabled marketplace now and returns when the run finishes: what each source returned and how many changes it found. If the search is already queued or running, this waits for that run. Listings it no longer found are checked after the answer (availability.pending is how many, at most): get_results then says which are gone. When most results matched no catalog model, catalogLookup is the phrase, and catalogLookupQueued says whether it's being mined in the background.",
   input: z.object({ searchId: Id }).strict(),
   output: RunOut,
   rest: { method: "POST", path: "/api/searches/:searchId/run" },

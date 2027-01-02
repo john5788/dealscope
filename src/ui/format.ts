@@ -282,18 +282,16 @@ export function priceHeader(s: ResultSort): string {
   )[s];
 }
 
-/** The toast after a refresh: new, drops, at target, sold or removed (design §13). */
-export function refreshSummary(items: readonly ResultItem[], goneByCheck: number): string {
+/** The toast after a refresh: new, drops, at target, and missing ones being checked (design §13). */
+export function refreshSummary(items: readonly ResultItem[], toCheck: number): string {
   const n = items.filter((i) => i.new).length;
   const drops = items.filter((i) => i.droppedThisRun).length;
   const target = items.filter((i) => i.targetMet && (i.new || i.droppedThisRun)).length;
-  const parts = [
-    `${n} new`,
-    `${drops} ${drops === 1 ? "drop" : "drops"}`,
-    `${target} at target`,
-    `${goneByCheck} sold or removed`,
-  ];
-  return `Refreshed: ${parts.join(", ")}.`;
+  const parts = [`${n} new`, `${drops} ${drops === 1 ? "drop" : "drops"}`, `${target} at target`];
+  const checking = toCheck
+    ? ` Checking whether ${toCheck === 1 ? "a missing listing is" : `${toCheck} missing listings are`} still up.`
+    : "";
+  return `Refreshed: ${parts.join(", ")}.${checking}`;
 }
 
 /** "removed by -/+ filters: N": listings the search's operators dropped in its latest run. */

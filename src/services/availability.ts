@@ -133,11 +133,10 @@ async function checkAndRecord(
 }
 
 /**
- * The availability pass (design §12 step 7): up to PASS_LIMIT of the search's missing listings,
- * oldest-seen first, skipping hidden and already-gone ones, checked with sources that can.
- * Runs after the run is written, since checks go to the network.
+ * What the availability pass would check now: up to PASS_LIMIT of the search's missing listings,
+ * oldest-seen first, skipping hidden and already-gone ones, from sources that can check.
  */
-export async function availabilityPass(deps: CheckDeps, searchId: number): Promise<CheckTally> {
+export function missingToCheck(deps: CheckDeps, searchId: number): number[] {
   const { db } = deps;
   const runs = listRuns(db, searchId);
   const spans = searchSpans(db, searchId);
@@ -152,14 +151,21 @@ export async function availabilityPass(deps: CheckDeps, searchId: number): Promi
     sourceOf: (id) => listings.get(id)?.source ?? "",
     isGone: (id) => confirmedGone(db, id),
   });
-  const candidates = states
+  return states
     .filter((s) => s.missing && !s.gone && !hidden.has(s.listingId))
     .filter((s) => checker(deps, listings.get(s.listingId)?.source ?? "") !== null)
     .sort((a, b) => a.lastSeq - b.lastSeq || a.listingId - b.listingId)
     .slice(0, PASS_LIMIT)
     .map((s) => s.listingId);
+}
+
+/**
+ * The availability pass (design §12 step 7): checks what missingToCheck gives.
+ * Runs after the run is written, since checks go to the network.
+ */
+export async function availabilityPass(deps: CheckDeps, searchId: number): Promise<CheckTally> {
   const tally: CheckTally = { checked: 0, live: 0, gone: 0, unknown: 0 };
-  await checkAndRecord(deps, candidates, tally);
+  await checkAndRecord(deps, missingToCheck(deps, searchId), tally);
   return tally;
 }
 

@@ -4,12 +4,15 @@ import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { listChanges } from "../src/db/repo/changes.ts";
 import { insertSearch } from "../src/db/repo/searches.ts";
+import { addRequest } from "../src/db/repo/usage.ts";
 import { giveFeedbackAndCheck } from "../src/services/feedback.ts";
 import { executeRun, type RunDeps } from "../src/services/runs.ts";
 import { searchResults } from "../src/services/search-results.ts";
+import { actingUser, countingRequests, meterRequest } from "../src/services/usage.ts";
 import type { Availability, ListingRef } from "../src/sources/types.ts";
 import { T0, testDb } from "./helpers/db.ts";
 import { type FakeSource, fakeDeps, fakeSource, item, owner, page } from "./helpers/fake-source.ts";
+import { opsWorld } from "./helpers/ops.ts";
 
 let db: Database;
 let me: number;
@@ -83,7 +86,7 @@ describe("the pass after a run", () => {
     verdicts.set("c", { result: "gone", detail: "deleted" });
     verdicts.set("d", new Error("timeout"));
     const r = await run(s);
-    expect(r.availability).toEqual({ checked: 3, live: 1, gone: 1, unknown: 1 });
+    expect(r.availability).toEqual({ checked: 3, live: 1, gone: 1, unknown: 1, pending: 0 });
     expect(checked).toEqual(["b", "c", "d"]);
     const st = states(s);
     expect(st.b).toMatchObject({ missing: true, stillUp: true, gone: false });
@@ -155,6 +158,104 @@ describe("the pass after a run", () => {
     const r = await run(s);
     expect(r.status).toBe("failed");
     expect(checked).toEqual([]);
+  });
+});
+
+describe("checks on a site that refuses fast requests", () => {
+  /** A search with five of Facebook's listings missing once it's run again, each check one request. */
+  function facebookWorld(used: number) {
+    const w = opsWorld({ sources: [] });
+    w.env.sources = [w.facebook];
+    const fb = w.facebook;
+    fb.capabilities = new Set(["search", "availability"]);
+    fb.pace = { perHour: 15, perRun: (pages) => pages + 1 };
+    fb.script = [page(...ids("a", "b", "c", "d", "e", "f")), page(...ids("a")), page(...ids("a"))];
+    const asked: string[] = [];
+    const users: number[] = [];
+    let onCheck = () => {};
+    fb.check = async (ref: ListingRef) => {
+      addRequest(w.db, "facebook", actingUser(), T0);
+      asked.push(ref.sourceListingId);
+      users.push(actingUser());
+      onCheck();
+      return { result: "gone", detail: "deleted" };
+    };
+    const s = insertSearch(w.db, {
+      userId: w.owner.userId,
+      kind: "saved",
+      name: "garmin",
+      query: "garmin",
+      createdBy: "user",
+      createdAt: T0,
+    });
+    for (let i = 0; i < used; i++) addRequest(w.db, "facebook", 0, T0);
+    const settled = async () => {
+      await w.env.queue.idle();
+      await Bun.sleep(20);
+    };
+    return { w, s, asked, users, settled, during: (f: () => void) => (onCheck = f) };
+  }
+  type Ran = { availability: { checked: number; gone: number; pending: number } };
+
+  test("a run someone asked for answers first, and says how many it has still to check", async () => {
+    const { w, s, asked, users, settled } = facebookWorld(0);
+    await w.call("run_search", w.ownerAgent, { searchId: s });
+    await settled();
+    expect(asked).toEqual([]);
+    const r = await w.call<Ran>("run_search", w.ownerAgent, { searchId: s });
+    expect(r.availability).toMatchObject({ checked: 0, gone: 0, pending: 5 });
+    expect(asked.length).toBeLessThan(5); // not waited for
+    await settled();
+    expect(asked).toEqual(["b", "c", "d", "e", "f"]);
+    expect(new Set(users)).toEqual(new Set([w.owner.userId])); // counted as theirs
+    const later = searchResults(w.db, w.owner.userId, s).listings.filter((l) => l.gone);
+    expect(later).toHaveLength(5);
+  });
+
+  for (const trigger of ["ui", "agent", "schedule"] as const)
+    test(`the checks after a run (${trigger}) stop at the site's share`, async () => {
+      const { w, s, asked, settled } = facebookWorld(12);
+      const job = { userId: w.owner.userId, searchId: s, trigger };
+      await w.env.queue.run(job);
+      await settled();
+      await w.env.queue.run(job);
+      await settled();
+      expect(asked).toEqual(["b", "c", "d"]);
+      // None left: none are promised.
+      expect((await w.env.queue.run(job)).availability.pending).toBe(0);
+    });
+
+  test("they stop when a run starts, whose requests have the room first", async () => {
+    const { w, s, asked, settled, during } = facebookWorld(0);
+    const job = { userId: w.owner.userId, searchId: s, trigger: "ui" } as const;
+    await w.env.queue.run(job);
+    await settled();
+    let again: Promise<unknown> | undefined;
+    let atEnd: string[] = [];
+    during(() => {
+      if (asked.length !== 2) return;
+      again = w.env.queue.run(job).then(() => {
+        atEnd = [...asked];
+      });
+    });
+    await w.env.queue.run(job);
+    while (!again) await Bun.sleep(1);
+    await again;
+    expect(atEnd).toEqual(["b", "c"]);
+    await settled();
+    expect(asked).toEqual(["b", "c", "d", "e", "f"]); // the next run's checks have the rest
+  });
+
+  test("requests are counted for the log, by site", async () => {
+    const send = (n: string) => meterRequest(db, n, { hourly: 0, daily: 0 }, new Date(T0));
+    const { result, requests } = await countingRequests(async () => {
+      send("facebook");
+      await Promise.all([Bun.sleep(1).then(() => send("ebay")), send("facebook")]);
+      return "done";
+    });
+    send("facebook"); // not within it
+    expect(result).toBe("done");
+    expect(requests).toEqual({ facebook: 2, ebay: 1 });
   });
 });
 

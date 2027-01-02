@@ -4,6 +4,7 @@
 // The executable builds one; tests build their own with fake sources.
 import type { Database } from "bun:sqlite";
 import { requestsInLastHour } from "../db/repo/usage.ts";
+import { unmeasured } from "../db/timing.ts";
 import {
   applyInstancePatch,
   type InstanceConfig,
@@ -114,12 +115,15 @@ export function createEnv(o: EnvOptions): Env {
   // One after another, each when no run is waiting or going.
   let after: Promise<unknown> = Promise.resolve();
   const later = (work: () => Promise<unknown>) => {
-    after = after
-      .then(() => env.queue.idle())
-      .then(() => (env.queue.closed() ? undefined : work()))
-      .catch((err: unknown) =>
-        o.log?.warn("the checks after a run failed", { error: String(err) }),
-      );
+    // A call that asked for the run isn't charged for this time in the log.
+    after = unmeasured(() =>
+      after
+        .then(() => env.queue.idle())
+        .then(() => (env.queue.closed() ? undefined : work()))
+        .catch((err: unknown) =>
+          o.log?.warn("the checks after a run failed", { error: String(err) }),
+        ),
+    );
   };
   const env: Env = {
     db: o.db,
@@ -178,6 +182,7 @@ export function runDeps(env: Env): RunDeps {
     contextFor: env.contextFor,
     owner: env.ownerLimits(),
     now: env.now,
+    runsLeft: () => env.queue.jobs().length > 0,
     hasRoom: (s) => !s.pace || requestsInLastHour(env.db, s.name, env.now()) < s.pace.perHour,
     budget: (name) => {
       const b = env.budget(name);

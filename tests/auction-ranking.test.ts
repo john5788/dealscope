@@ -169,6 +169,8 @@ describe("an auction whose end has passed", () => {
     w.env.now = () => at(3);
     ebay.script = [page(all[2] as (typeof all)[number])];
     await w.call("run_search", w.owner, { searchId: s.id });
+    await w.env.queue.idle();
+    await Bun.sleep(20); // the checks come after the answer
     expect(asked).toEqual(["running"]);
     const gone = listChanges(w.db, w.owner.userId).filter((c) => c.kind === "gone");
     expect(gone).toHaveLength(2);

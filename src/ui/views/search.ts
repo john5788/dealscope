@@ -415,7 +415,7 @@ export function searchView(ctx: Ctx, searchId: number): View {
     try {
       const r = await ctx.call("run_search", { searchId });
       await load();
-      const summary = refreshSummary(all, r.availability.gone);
+      const summary = refreshSummary(all, r.availability.pending);
       toast(r.status === "ok" ? summary : `${summary} Some sources failed: see Run history.`, {
         kind: r.status === "failed" ? "error" : "info",
       });

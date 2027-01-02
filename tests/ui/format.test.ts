@@ -140,15 +140,16 @@ describe("badges and tags (design §13)", () => {
 });
 
 describe("search view helpers", () => {
-  test("the refresh toast counts new, drops, at target, sold or removed", () => {
+  test("the refresh toast counts new, drops, at target, and the missing ones being checked", () => {
     const items = [
       row({ new: true }),
       row({ droppedThisRun: true, targetMet: true, targetPrice: 460 }),
       row(),
     ];
     expect(refreshSummary(items, 2)).toBe(
-      "Refreshed: 1 new, 1 drop, 1 at target, 2 sold or removed.",
+      "Refreshed: 1 new, 1 drop, 1 at target. Checking whether 2 missing listings are still up.",
     );
+    expect(refreshSummary(items, 0)).toBe("Refreshed: 1 new, 1 drop, 1 at target.");
   });
 
   test('"removed by -/+ filters" adds up every source', () => {

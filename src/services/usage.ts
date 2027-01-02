@@ -36,6 +36,16 @@ export function actingUser(): number {
   return acting.getStore() ?? 0;
 }
 
+const sending = new AsyncLocalStorage<Record<string, number>>();
+
+/** Run `fn` and count the requests it makes to each site, retries included, for the log. */
+export async function countingRequests<T>(
+  fn: () => Promise<T>,
+): Promise<{ result: T; requests: Record<string, number> }> {
+  const requests: Record<string, number> = {};
+  return { result: await sending.run(requests, fn), requests };
+}
+
 export interface BudgetLimits {
   hourly: number;
   daily: number;
@@ -124,6 +134,8 @@ export function meterRequest(db: Database, source: string, limits: BudgetLimits,
   const why = budgetMessage(b, source);
   if (why) throw new SourceBudgetExhausted(why);
   addRequest(db, source, actingUser(), now.toISOString());
+  const counts = sending.getStore();
+  if (counts) counts[source] = (counts[source] ?? 0) + 1;
 }
 
 export interface UsageRow {

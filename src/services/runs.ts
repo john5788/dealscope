@@ -6,8 +6,8 @@
 //   5. upsert listings, record each sighting (price history on change) and link it to the search
 //   6. classify against the catalog, find recurring new models, suggest a catalog lookup
 //   8. write the change log, want matches last  9. finish with the status and per-source results
-//   7. the availability pass: after the run is written, because checks go to the network; its
-//      gone rows follow the run's other changes. Then new listings' thumbnails are pre-warmed.
+//   7. the availability pass: after the run is written and has answered, because checks go to the
+//      network; its gone rows follow the run's other changes. New listings' thumbnails are pre-warmed.
 // Steps 5, 6, 8 and 9 happen in one transaction, so a run's sightings only ever appear together
 // with its final status.
 import type { Database } from "bun:sqlite";
@@ -54,10 +54,10 @@ import {
   type SourceName,
   SourceNotConfigured,
 } from "../sources/types.ts";
-import { availabilityPass, type CheckTally } from "./availability.ts";
+import { availabilityPass, type CheckTally, missingToCheck } from "./availability.ts";
 import { classifyListings } from "./classification.ts";
 import type { OwnerLimits } from "./sources.ts";
-import { actingFor } from "./usage.ts";
+import { actingFor, countingRequests } from "./usage.ts";
 import { markUsed, noteWantMatches } from "./wants.ts";
 
 /** Results asked of a source per page; each source also applies its own maximum. */
@@ -80,12 +80,14 @@ export interface RunDeps {
   /** Step 7, on by default. */
   availabilityPass?: boolean;
   /**
-   * For a run nobody waits for: does its availability pass later, when no run is left, so the checks
-   * don't keep the next search waiting.
+   * Does the availability pass later, when no run is left, so neither the run's answer nor the next
+   * search waits for the checks. Without it, the run does them before it returns.
    */
   later?: (work: () => Promise<unknown>) => void;
   /** Whether a site may be sent one more request by something nobody waits for (pacing.ts). */
   hasRoom?: (source: Source<unknown>) => boolean;
+  /** Whether a run is waiting or going: its requests have a paced site's room before the checks. */
+  runsLeft?: () => boolean;
   /** Given new listings' photo URLs after the run, to fetch in the background (design §12). */
   prewarmImages?: (urls: string[]) => void;
   /** Why a source's shared request budget stops it now, or null (design §12). */
@@ -152,8 +154,11 @@ export interface RunResult {
   catalogLookup: string | null;
   /** Whether that phrase was queued for mining in the background (not when sampled lately). */
   catalogLookupQueued: boolean;
-  /** What the availability pass found (step 7); zeros when it didn't run. */
-  availability: CheckTally;
+  /**
+   * What the availability pass found (step 7); zeros when it didn't run, or hasn't yet: `pending` is
+   * how many missing listings it has still to check, at most, after the answer.
+   */
+  availability: CheckTally & { pending: number };
 }
 
 function message(err: unknown): string {
@@ -493,7 +498,7 @@ async function run(deps: RunDeps, req: RunRequest): Promise<RunResult> {
       wantMatches: 0,
       catalogLookup: null,
       catalogLookupQueued: false,
-      availability: { checked: 0, live: 0, gone: 0, unknown: 0 },
+      availability: { checked: 0, live: 0, gone: 0, unknown: 0, pending: 0 },
     };
   };
 
@@ -514,20 +519,22 @@ async function run(deps: RunDeps, req: RunRequest): Promise<RunResult> {
 
     // Sources are different sites, so they run side by side; each one pages on its own.
     const started = performance.now();
-    const outcomes = await Promise.all(
-      deps.sources.map((s) =>
-        runSource(
-          s,
-          deps,
-          query,
-          () => effectiveFor(s, deps, user, layers.get(s.name), params),
-          brands,
-          holdFor(s.name),
-          (req.skip?.includes(s.name)
-            ? `${s.displayName} has had its share of requests for now; a later run searches it.`
-            : null) ??
-            deps.budget?.(s.name) ??
-            null,
+    const { result: outcomes, requests } = await countingRequests(() =>
+      Promise.all(
+        deps.sources.map((s) =>
+          runSource(
+            s,
+            deps,
+            query,
+            () => effectiveFor(s, deps, user, layers.get(s.name), params),
+            brands,
+            holdFor(s.name),
+            (req.skip?.includes(s.name)
+              ? `${s.displayName} has had its share of requests for now; a later run searches it.`
+              : null) ??
+              deps.budget?.(s.name) ??
+              null,
+          ),
         ),
       ),
     );
@@ -642,7 +649,7 @@ async function run(deps: RunDeps, req: RunRequest): Promise<RunResult> {
         wantMatches,
         catalogLookup,
         catalogLookupQueued: false,
-        availability: { checked: 0, live: 0, gone: 0, unknown: 0 },
+        availability: { checked: 0, live: 0, gone: 0, unknown: 0, pending: 0 },
       };
     })();
     const written = performance.now();
@@ -655,49 +662,47 @@ async function run(deps: RunDeps, req: RunRequest): Promise<RunResult> {
       const fresh = newListingImages(db, req.userId, runId);
       if (fresh.length) deps.prewarmImages(fresh);
     }
-    const checks = (may: (name: SourceName) => boolean) =>
-      availabilityPass(
-        {
-          db,
-          sources: deps.sources,
-          contextFor: deps.contextFor,
-          enabled: (n) => deps.owner[n]?.enabled !== false && may(n),
-          now: clock,
-        },
-        search.id,
-      );
-    const later = req.background ? deps.later : undefined;
-    if (deps.availabilityPass !== false && later) {
-      later(() =>
-        actingFor(req.userId, async () => {
-          const from = performance.now();
-          const { checked } = await checks((n) => {
-            const s = deps.sources.find((x) => x.name === n);
-            return !s || deps.hasRoom?.(s) !== false;
-          });
-          deps.log?.info?.("checks after a run", {
-            searchId: search.id,
-            run: runId,
-            checksMs: Math.round(performance.now() - from),
-            checked,
-          });
-        }),
-      );
-    } else if (deps.availabilityPass !== false) {
-      result.availability = await checks(() => true);
-    }
     deps.log?.info?.("run times", {
       searchId: search.id,
       run: runId,
       searchMs: Math.round(searched - started),
       writeMs: Math.round(written - searched),
-      ...(later
-        ? {}
-        : {
-            checksMs: Math.round(performance.now() - written),
-            checked: result.availability.checked,
-          }),
+      requests,
     });
+    if (deps.availabilityPass === false) return result;
+    // Checks only use what room a paced site has left, whoever asked for the run.
+    const checkDeps = (may: (s: Source<unknown>) => boolean) => ({
+      db,
+      sources: deps.sources,
+      contextFor: deps.contextFor,
+      enabled: (n: SourceName) => {
+        const s = deps.sources.find((x) => x.name === n);
+        return deps.owner[n]?.enabled !== false && s !== undefined && may(s);
+      },
+      now: clock,
+    });
+    const room = (s: Source<unknown>) => deps.hasRoom?.(s) !== false;
+    const check = (may: (s: Source<unknown>) => boolean) =>
+      actingFor(req.userId, async () => {
+        const from = performance.now();
+        const { result: tally, requests } = await countingRequests(() =>
+          availabilityPass(checkDeps(may), search.id),
+        );
+        deps.log?.info?.("checks after a run", {
+          searchId: search.id,
+          run: runId,
+          checksMs: Math.round(performance.now() - from),
+          checked: tally.checked,
+          requests,
+        });
+        return tally;
+      });
+    if (deps.later) {
+      result.availability.pending = missingToCheck(checkDeps(room), search.id).length;
+      deps.later(() => check((s) => room(s) && !(s.pace && deps.runsLeft?.())));
+    } else {
+      result.availability = { ...(await check(room)), pending: 0 };
+    }
     return result;
   } catch (err) {
     // A bug, not a source failure: record the run as failed, then let the caller see the error.
