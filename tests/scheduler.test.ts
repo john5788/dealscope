@@ -5,7 +5,8 @@
 import { describe, expect, test } from "bun:test";
 import { lastSampleAt } from "../src/db/repo/catalog.ts";
 import { recordSourceFailure } from "../src/db/repo/source-health.ts";
-import { addRequest, forgetSent, requestsInLastHour } from "../src/db/repo/usage.ts";
+import { getReference } from "../src/db/repo/source-reference.ts";
+import { addRequest, requestsInLastHour } from "../src/db/repo/usage.ts";
 import {
   BACKOFF_MAX_MS,
   JITTER,
@@ -149,22 +150,32 @@ test("requests in the last hour are the last 60 minutes', whatever the clock hou
   expect(at("11:28")).toBe(0);
 });
 
-test("after a restart, each hour's requests count as sent as late as they can have been", () => {
+test("with no times kept yet, each hour's requests count as sent as late as they can have been", () => {
   const { db } = opsWorld();
-  const at = (time: string) =>
-    requestsInLastHour(db, "facebook", new Date(`2026-12-13T${time}:00.000Z`));
-  for (let i = 0; i < 8; i++) addRequest(db, "facebook", 1, "2026-12-13T09:30:00.000Z");
-  addRequest(db, "facebook", 1, "2026-12-13T10:05:00.000Z");
-  forgetSent(db);
+  const time = (t: string) => `2026-12-13T${t}:00.000Z`;
+  const at = (t: string) => requestsInLastHour(db, "facebook", new Date(time(t)));
+  for (let i = 0; i < 8; i++) addRequest(db, "facebook", 1, time("09:30"));
+  addRequest(db, "facebook", 1, time("10:05"));
+  db.run("DELETE FROM source_reference"); // as an older version left it
   expect(at("10:20")).toBe(9);
-  // One more counts once, beside them.
-  addRequest(db, "facebook", 1, "2026-12-13T10:40:00.000Z");
+  // The next one counts once, beside them, and the times are kept from then on.
+  addRequest(db, "facebook", 1, time("10:40"));
   expect(at("10:58")).toBe(10);
   expect(at("11:00")).toBe(2);
-  expect(at("11:20")).toBe(1);
-  forgetSent(db);
-  addRequest(db, "facebook", 1, "2026-12-13T11:30:00.000Z"); // the first thing after a restart
-  expect(at("11:30")).toBe(3);
+  expect(at("11:39")).toBe(2);
+  expect(at("11:40")).toBe(0);
+});
+
+test("the times kept are one a minute, and none from before the clock was set back", () => {
+  const { db } = opsWorld();
+  const start = Date.parse("2026-12-13T09:00:00.000Z");
+  for (let s = 0; s < 7200; s += 10)
+    addRequest(db, "ebay", 1, new Date(start + s * 1000).toISOString());
+  const kept = getReference(db, "ebay", "recent_requests")?.value as unknown[];
+  expect(kept.length).toBeLessThanOrEqual(61);
+  expect(requestsInLastHour(db, "ebay", new Date(start + 7190_000))).toBeGreaterThanOrEqual(360);
+  expect(requestsInLastHour(db, "ebay", new Date(start + 7190_000))).toBeLessThanOrEqual(366);
+  expect(requestsInLastHour(db, "ebay", new Date(start - 86_400_000))).toBe(0);
 });
 
 describe("the run queue", () => {

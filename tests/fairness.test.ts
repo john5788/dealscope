@@ -73,6 +73,24 @@ describe("the shared request budget", () => {
     expect(budgetState(w.db, "facebook", { hourly: 0, daily: 0 }, now).exhausted).toBeNull();
   });
 
+  test("the hourly budget is the last 60 minutes, and says when it has room again", () => {
+    const w = opsWorld();
+    const limits = { hourly: 4, daily: 0 };
+    const at = (t: string) => new Date(`2026-12-13T${t}:00.000Z`);
+    for (const t of ["09:40", "09:50", "09:55", "10:02"])
+      meterRequest(w.db, "facebook", limits, at(t));
+    // The clock hour changed, the last 60 minutes didn't.
+    expect(budgetState(w.db, "facebook", limits, at("10:03"))).toMatchObject({
+      hourly: { used: 4, limit: 4 },
+      exhausted: "hourly",
+      resetsAt: "2026-12-13T10:40:00.000Z",
+    });
+    expect(() => meterRequest(w.db, "facebook", limits, at("10:39"))).toThrow("has room again at");
+    meterRequest(w.db, "facebook", limits, at("10:40"));
+    const lowered = budgetState(w.db, "facebook", { hourly: 2, daily: 0 }, at("10:41"));
+    expect(lowered.resetsAt).toBe("2026-12-13T11:02:00.000Z");
+  });
+
   test("the day is the site's own where it has one: eBay's starts at midnight Pacific", () => {
     const w = opsWorld();
     const limits = { hourly: 0, daily: 3, dayZone: "America/Los_Angeles" };

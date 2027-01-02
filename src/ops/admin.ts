@@ -202,7 +202,7 @@ export const getUsageOp = op({
   name: "get_usage",
   summary: "Usage per person (runs, requests, searches, wants), request budgets and quotas (owner)",
   description:
-    "Per person: runs in the last 30 days, requests to each marketplace in the last 24 hours and 30 days, and saved searches, scratch searches and wants. Per marketplace: the instance's shared request budget, used this hour and today (eBay's day starts at midnight Pacific, the others' at midnight UTC), and siteLimit when the site says its own daily limit is used up. eBay requests also come from views: a product with few live listings has its asking prices fetched when it's shown, whichever sites a search uses. Plus the members' quotas.",
+    "Per person: runs in the last 30 days, requests to each marketplace in the last 24 hours and 30 days, and saved searches, scratch searches and wants. Per marketplace: the instance's shared request budget, used in the last 60 minutes and today (eBay's day starts at midnight Pacific, the others' at midnight UTC), and siteLimit when the site says its own daily limit is used up. eBay requests also come from views: a product with few live listings has its asking prices fetched when it's shown, whichever sites a search uses. Plus the members' quotas.",
   input: z.object({}).strict(),
   output: z.object({
     people: z.array(typed<ReturnType<typeof usageReport>[number]>()),

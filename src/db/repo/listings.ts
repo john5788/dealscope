@@ -318,8 +318,8 @@ export function confirmedGoneAmong(db: Database, ids: readonly number[]): Set<nu
 export const listingEnded = (db: Database, listingId: number, now: string): boolean =>
   endedAmong(db, [listingId], now).length > 0;
 
-/** Only eBay gives an end, and only in what's kept of its data. */
-const endedAmong = (db: Database, ids: readonly number[], now: string): number[] =>
+/** The ones whose own end has passed. Only eBay gives one, and only in what's kept of its data. */
+export const endedAmong = (db: Database, ids: readonly number[], now: string): number[] =>
   db
     .query<{ id: number; raw: string | null }, [string]>(
       `SELECT id, raw_json AS raw FROM listings
@@ -354,6 +354,28 @@ export function checksFor(db: Database, ids: readonly number[]): Map<number, Der
     (r) => r.listingId,
     (r) => r,
   );
+}
+
+/**
+ * When each listing was last checked, and last found still up, since a run last saw it. Ones not
+ * checked since are left out.
+ */
+export function checkedSinceSeen(
+  db: Database,
+  ids: readonly number[],
+): Map<number, { at: string; upAt: string | null }> {
+  const out = new Map<number, { at: string; upAt: string | null }>();
+  for (const r of db
+    .query<{ id: number; at: string; result: string }, [string]>(
+      `SELECT c.listing_id AS id, c.checked_at AS at, c.result FROM availability_checks c
+       JOIN listings l ON l.id = c.listing_id
+       WHERE c.listing_id IN (SELECT value FROM json_each(?))
+         AND coalesce(c.after_run_id, -1) >= coalesce(l.last_run_id, -1)
+       ORDER BY c.id`,
+    )
+    .all(idList(ids)))
+    out.set(r.id, { at: r.at, upAt: r.result === "live" ? r.at : (out.get(r.id)?.upAt ?? null) });
+  return out;
 }
 
 export function insertCheck(

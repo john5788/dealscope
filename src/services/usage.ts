@@ -4,7 +4,7 @@
 //     whoever caused it: everything comes from one server address, so politeness is global.
 //   - Each request is also counted for the person it was made for (a run, a details fetch, a
 //     source test), for the owner's usage page. Work that's nobody's counts as the instance's (0).
-//   - The hourly budget is the current UTC hour. The daily one is the site's own day, where it has
+//   - The hourly budget is the last 60 minutes. The daily one is the site's own day, where it has
 //     a daily limit that resets at some midnight (eBay's, Pacific), else the UTC day.
 //   - When a site says its own daily limit is used up, that counts like a used-up budget until it
 //     resets, whoever used it: other programs may share the site's API keys.
@@ -19,8 +19,10 @@ import {
   hourOf,
   pruneRequests,
   requestsByUser,
+  requestsInLastHour,
   requestsSince,
   runsByUser,
+  underInLastHourAt,
 } from "../db/repo/usage.ts";
 import { SourceBudgetExhausted } from "../sources/types.ts";
 
@@ -97,11 +99,9 @@ export function budgetState(
   limits: BudgetLimits,
   now: Date,
 ): BudgetState {
-  const iso = now.toISOString();
-  const hourUsed = requestsSince(db, source, hourOf(iso));
+  const hourUsed = requestsInLastHour(db, source, now);
   const day = dayAround(now, limits.dayZone ?? "UTC");
   const dayUsed = requestsSince(db, source, hourOf(day.start.toISOString()));
-  const nextHour = new Date(Date.parse(`${hourOf(iso)}:00:00.000Z`) + HOUR_MS).toISOString();
   const site = siteLimitUntil(db, source, now);
   const daily = limits.daily > 0 && dayUsed >= limits.daily;
   const hourly = limits.hourly > 0 && hourUsed >= limits.hourly;
@@ -111,7 +111,13 @@ export function budgetState(
     daily: { used: dayUsed, limit: limits.daily },
     exhausted: site || daily ? "daily" : hourly ? "hourly" : null,
     siteLimit: site !== null,
-    resetsAt: site ?? (daily ? day.end.toISOString() : hourly ? nextHour : null),
+    resetsAt:
+      site ??
+      (daily
+        ? day.end.toISOString()
+        : hourly
+          ? underInLastHourAt(db, source, limits.hourly, now).toISOString()
+          : null),
   };
 }
 
@@ -120,9 +126,9 @@ export function budgetMessage(b: BudgetState, displayName: string): string | nul
   if (!b.exhausted || !b.resetsAt) return null;
   if (b.siteLimit)
     return `${displayName} says its own daily request limit is used up; it resets at ${b.resetsAt}.`;
-  return `${displayName}'s ${b.exhausted} request budget for this Dealscope is used up (${
-    b.exhausted === "hourly" ? b.hourly.limit : b.daily.limit
-  } requests); it resets at ${b.resetsAt}.`;
+  return b.exhausted === "hourly"
+    ? `${displayName}'s hourly request budget for this Dealscope is used up (${b.hourly.limit} requests); it has room again at ${b.resetsAt}.`
+    : `${displayName}'s daily request budget for this Dealscope is used up (${b.daily.limit} requests); it resets at ${b.resetsAt}.`;
 }
 
 /**

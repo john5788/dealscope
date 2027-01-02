@@ -3,19 +3,32 @@
 // owner's usage page. These are SYSTEM QUERIES (they cross users on purpose): the budget is the
 // instance's, and only the owner sees usage per person.
 import type { Database } from "bun:sqlite";
+import { getReference, putReference } from "./source-reference.ts";
 
 /** The hour bucket of a time: "2026-12-20T14". */
 export const hourOf = (iso: string) => iso.slice(0, 13);
 const HOUR_MS = 3600_000;
 
+const MINUTE_MS = 60_000;
+
 export function addRequest(db: Database, source: string, userId: number, at: string): void {
-  const time = Date.parse(at);
-  recentTo(db, source, time).push({ at: time, n: 1 });
-  db.run(
-    `INSERT INTO source_requests (hour, source, user_id, requests) VALUES (?, ?, ?, 1)
-     ON CONFLICT (hour, source, user_id) DO UPDATE SET requests = requests + 1`,
-    [hourOf(at), source, userId],
-  );
+  db.transaction(() => {
+    const time = Date.parse(at);
+    const recent = recentTo(db, source, time);
+    const minute = (ms: number) => Math.floor(ms / MINUTE_MS);
+    const same = recent.find((r) => minute(r.at) === minute(time));
+    // One entry a minute, as late as its last request: an hour's are 60 at most.
+    if (same) {
+      same.at = Math.max(same.at, time);
+      same.n++;
+    } else recent.push({ at: time, n: 1 });
+    putReference(db, source, RECENT, recent, at);
+    db.run(
+      `INSERT INTO source_requests (hour, source, user_id, requests) VALUES (?, ?, ?, 1)
+       ON CONFLICT (hour, source, user_id) DO UPDATE SET requests = requests + 1`,
+      [hourOf(at), source, userId],
+    );
+  })();
 }
 
 /** SYSTEM QUERY: requests to a source in the hours from `fromHour` on (inclusive). */
@@ -29,38 +42,50 @@ export function requestsSince(db: Database, source: string, fromHour: string): n
   );
 }
 
-/** When each source was sent requests in the last hour, in memory: the table only has hour totals. */
-const sent = new WeakMap<Database, Map<string, { at: number; n: number }[]>>();
+/** Where a source's requests of the last hour are kept, with their times: the table has hour totals. */
+const RECENT = "recent_requests";
+
+interface Sent {
+  at: number;
+  n: number;
+}
 
 /**
- * The source's recent requests. The first look after a start takes the table's totals, each as sent
- * as late as it can have been: that holds things back too long, never too short.
+ * The source's requests of the 60 minutes before `now`. With no times kept yet (the first start of a
+ * version that keeps them), the hours' totals, each as sent as late as it can have been: that holds
+ * things back too long, never too short.
  */
-function recentTo(db: Database, source: string, now: number): { at: number; n: number }[] {
-  const all = sent.get(db) ?? new Map<string, { at: number; n: number }[]>();
-  sent.set(db, all);
-  let recent = all.get(source);
+function recentTo(db: Database, source: string, now: number): Sent[] {
+  let recent = getReference(db, source, RECENT)?.value as Sent[] | undefined;
   if (!recent) {
-    const hourStart = now - (now % HOUR_MS);
     const current = requestsSince(db, source, hourOf(new Date(now).toISOString()));
     const before =
       requestsSince(db, source, hourOf(new Date(now - HOUR_MS).toISOString())) - current;
     recent = [
-      { at: hourStart - 1, n: before },
+      { at: now - (now % HOUR_MS) - 1, n: before },
       { at: now, n: current },
     ];
   }
-  recent = recent.filter((r) => r.n > 0 && r.at > now - HOUR_MS);
-  all.set(source, recent);
-  return recent;
+  // Ones far ahead are from before the clock was set back.
+  return recent.filter((r) => r.n > 0 && Math.abs(now - r.at) < HOUR_MS);
 }
-
-/** For tests: forget when requests were sent, as a restart does. */
-export const forgetSent = (db: Database): void => void sent.delete(db);
 
 /** SYSTEM QUERY: requests to a source in the last 60 minutes, whatever the clock hour. */
 export const requestsInLastHour = (db: Database, source: string, now: Date): number =>
   recentTo(db, source, now.getTime()).reduce((n, r) => n + r.n, 0);
+
+/** SYSTEM QUERY: when the last 60 minutes will have had fewer requests than this, sending no more. */
+export function underInLastHourAt(db: Database, source: string, limit: number, now: Date): Date {
+  const recent = recentTo(db, source, now.getTime()).sort((a, b) => a.at - b.at);
+  let left = recent.reduce((n, r) => n + r.n, 0);
+  let at = now.getTime();
+  for (const r of recent) {
+    if (left < limit) break;
+    left -= r.n;
+    at = r.at + HOUR_MS;
+  }
+  return new Date(at);
+}
 
 /** SYSTEM QUERY: requests per user and source since an hour. */
 export function requestsByUser(

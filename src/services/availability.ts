@@ -4,8 +4,10 @@
 import type { Database } from "bun:sqlite";
 import { insertChange } from "../db/repo/changes.ts";
 import {
+  checkedSinceSeen,
   confirmedGone,
   currentPrice,
+  endedAmong,
   getListings,
   insertCheck,
   listingEnded,
@@ -81,6 +83,8 @@ export function recordAvailabilityCheck(
 
 /** Missing listings checked after each run (design §12 step 7). */
 export const PASS_LIMIT = 10;
+/** One found still up isn't checked again after a run for this long. */
+export const RECHECK_MS = 3600_000;
 
 export interface CheckDeps {
   db: Database;
@@ -138,7 +142,9 @@ async function checkAndRecord(
 
 /**
  * What the availability pass would check now: up to PASS_LIMIT of the search's missing listings,
- * oldest-seen first, skipping hidden and already-gone ones, from sources that can check. A source
+ * skipping hidden and already-gone ones and those found still up in the last hour, from sources that
+ * can check. Those not checked since they were last seen come first, then the longest ago: one still
+ * up stays missing, so the same ones would be checked after every run and the rest never. A source
  * gives no more than it has room for, which leaves the rest to the others.
  */
 export function missingToCheck(deps: CheckDeps, searchId: number): number[] {
@@ -156,10 +162,21 @@ export function missingToCheck(deps: CheckDeps, searchId: number): number[] {
     sourceOf: (id) => listings.get(id)?.source ?? "",
     isGone: (id) => confirmedGone(db, id),
   });
-  const candidates = states
-    .filter((s) => s.missing && !s.gone && !hidden.has(s.listingId))
-    .sort((a, b) => a.lastSeq - b.lastSeq || a.listingId - b.listingId);
-  const at = (deps.now ?? (() => new Date()))().toISOString();
+  const missing = states.filter((s) => s.missing && !s.gone && !hidden.has(s.listingId));
+  const ids = missing.map((s) => s.listingId);
+  const now = (deps.now ?? (() => new Date()))();
+  const ended = new Set(endedAmong(db, ids, now.toISOString()));
+  const checks = checkedSinceSeen(db, ids);
+  const lately = new Date(now.getTime() - RECHECK_MS).toISOString();
+  const checkedAt = (id: number) => checks.get(id)?.at ?? "";
+  const candidates = missing
+    .filter((s) => ended.has(s.listingId) || (checks.get(s.listingId)?.upAt ?? "") <= lately)
+    .sort(
+      (a, b) =>
+        checkedAt(a.listingId).localeCompare(checkedAt(b.listingId)) ||
+        a.lastSeq - b.lastSeq ||
+        a.listingId - b.listingId,
+    );
   const left = new Map<SourceName, number>();
   const out: number[] = [];
   for (const { listingId } of candidates) {
@@ -167,8 +184,10 @@ export function missingToCheck(deps: CheckDeps, searchId: number): number[] {
     const s = checker(deps, listings.get(listingId)?.source ?? "");
     if (!s) continue;
     const room = left.get(s.name) ?? deps.room?.(s.name) ?? Number.POSITIVE_INFINITY;
-    if (room >= 1) left.set(s.name, room - (listingEnded(db, listingId, at) ? 0 : 1));
-    else if (!listingEnded(db, listingId, at)) continue;
+    if (!ended.has(listingId)) {
+      if (room < 1) continue;
+      left.set(s.name, room - 1);
+    }
     out.push(listingId);
   }
   return out;

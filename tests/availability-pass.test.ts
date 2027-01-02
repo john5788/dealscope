@@ -137,6 +137,39 @@ describe("the pass after a run", () => {
     expect(checked).toEqual(["n00", "n02", "n03", "n04", "n05", "n06", "n07", "n08", "n09", "n10"]);
   });
 
+  test("one found still up isn't checked again within the hour, and the rest get their turn", async () => {
+    const s = search();
+    const names = Array.from({ length: 13 }, (_, i) => `n${String(i).padStart(2, "0")}`);
+    cl.script = [page(...ids(...names)), ...Array.from({ length: 5 }, () => page(...ids("x")))];
+    verdicts.set("n01", new Error("timeout"));
+    let minutes = 0;
+    const go = async (at: number) => {
+      minutes = at;
+      checked = [];
+      await run(s, { now: () => new Date(Date.parse(T0) + minutes * 60_000) });
+      return checked;
+    };
+    expect(await go(0)).toEqual([]);
+    expect(await go(1)).toEqual(names.slice(0, 10));
+    // The three not checked yet, then the one whose check failed.
+    expect(await go(10)).toEqual(["n10", "n11", "n12", "n01"]);
+    expect(await go(30)).toEqual(["n01"]);
+    // Over an hour on, the longest ago first: n10 to n12 aren't due yet.
+    expect(await go(62)).toEqual([...names.slice(0, 10).filter((n) => n !== "n01"), "n01"]);
+  });
+
+  test("one seen again since its check, then missing, is checked at once", async () => {
+    const s = search();
+    cl.script = [
+      page(...ids("a", "b")),
+      page(...ids("a")),
+      page(...ids("a", "b")),
+      page(...ids("a")),
+    ];
+    for (let i = 0; i < 4; i++) await run(s);
+    expect(checked).toEqual(["b", "b"]);
+  });
+
   test("sources that can't check, or that the owner turned off, are skipped", async () => {
     const s = search();
     cl.script = [page(...ids("a", "b")), page(...ids("a"))];
@@ -237,11 +270,13 @@ describe("checks on a site that refuses fast requests", () => {
     const s = search();
     const left: (() => Promise<unknown>)[] = [];
     let room = 2;
+    let now = new Date(T0);
     const go = () =>
       executeRun(
         fakeDeps(db, [two, cl], {
           later: (work) => left.push(work),
           room: (x) => (x.name === "facebook" ? room : Number.POSITIVE_INFINITY),
+          now: () => now,
         }),
         { userId: me, searchId: s, trigger: "ui" },
       );
@@ -252,6 +287,7 @@ describe("checks on a site that refuses fast requests", () => {
     expect(checked.toSorted()).toEqual(["c1", "c2", "f1", "f2"]);
     // Used up by the time they're due: only the other site's.
     checked = [];
+    now = new Date(Date.parse(T0) + 2 * 3600_000);
     await go();
     room = 0;
     await left.shift()?.();
