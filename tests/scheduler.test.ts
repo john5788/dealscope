@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { lastSampleAt } from "../src/db/repo/catalog.ts";
 import { recordSourceFailure } from "../src/db/repo/source-health.ts";
-import { addRequest, requestsInLastHour } from "../src/db/repo/usage.ts";
+import { addRequest, forgetSent, requestsInLastHour } from "../src/db/repo/usage.ts";
 import {
   BACKOFF_MAX_MS,
   JITTER,
@@ -129,14 +129,42 @@ describe("schedules", () => {
   });
 });
 
-test("requests in the last hour: this hour's, and the share of the hour before's still in it", () => {
+test("requests in the last hour are the last 60 minutes', whatever the clock hour", () => {
   const { db } = opsWorld();
+  const day = "2026-12-13T";
+  const send = (time: string, n: number) => {
+    for (let i = 0; i < n; i++) addRequest(db, "facebook", 1, `${day}${time}:00.000Z`);
+  };
+  const at = (time: string) =>
+    requestsInLastHour(db, "facebook", new Date(`${day}${time}:00.000Z`));
+  send("09:10", 2);
+  send("09:53", 15);
+  expect(at("09:53")).toBe(17);
+  expect(at("10:09")).toBe(17);
+  expect(at("10:28")).toBe(15);
+  send("10:28", 5);
+  expect(at("10:52")).toBe(20);
+  expect(at("10:53")).toBe(5);
+  expect(requestsInLastHour(db, "ebay", new Date(`${day}10:53:00.000Z`))).toBe(0);
+  expect(at("11:28")).toBe(0);
+});
+
+test("after a restart, each hour's requests count as sent as late as they can have been", () => {
+  const { db } = opsWorld();
+  const at = (time: string) =>
+    requestsInLastHour(db, "facebook", new Date(`2026-12-13T${time}:00.000Z`));
   for (let i = 0; i < 8; i++) addRequest(db, "facebook", 1, "2026-12-13T09:30:00.000Z");
   addRequest(db, "facebook", 1, "2026-12-13T10:05:00.000Z");
-  const at = (iso: string) => requestsInLastHour(db, "facebook", new Date(iso));
-  expect(at("2026-12-13T10:15:00.000Z")).toBe(7);
-  expect(at("2026-12-13T10:45:00.000Z")).toBe(3);
-  expect(at("2026-12-13T12:00:00.000Z")).toBe(0);
+  forgetSent(db);
+  expect(at("10:20")).toBe(9);
+  // One more counts once, beside them.
+  addRequest(db, "facebook", 1, "2026-12-13T10:40:00.000Z");
+  expect(at("10:58")).toBe(10);
+  expect(at("11:00")).toBe(2);
+  expect(at("11:20")).toBe(1);
+  forgetSent(db);
+  addRequest(db, "facebook", 1, "2026-12-13T11:30:00.000Z"); // the first thing after a restart
+  expect(at("11:30")).toBe(3);
 });
 
 describe("the run queue", () => {

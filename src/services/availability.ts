@@ -88,6 +88,8 @@ export interface CheckDeps {
   contextFor: (name: SourceName) => SourceContext;
   /** Sources the owner turned off are never asked. */
   enabled?: (name: SourceName) => boolean;
+  /** How many checks a source may be sent now; any number without it. */
+  room?: (name: SourceName) => number;
   now?: () => Date;
 }
 
@@ -117,7 +119,9 @@ async function checkAndRecord(
     const s = l ? checker(deps, l.source) : null;
     if (!l || !s) continue;
     // One whose own end has passed needs no request: it's recorded, so those following it hear.
-    const a: Availability = listingEnded(deps.db, id, iso())
+    const ended = listingEnded(deps.db, id, iso());
+    if (!ended && deps.room && deps.room(s.name) < 1) continue;
+    const a: Availability = ended
       ? { result: "gone", detail: "listing ended" }
       : await checkWithSource(s, deps.contextFor(s.name), {
           sourceListingId: l.source_listing_id,
@@ -134,7 +138,8 @@ async function checkAndRecord(
 
 /**
  * What the availability pass would check now: up to PASS_LIMIT of the search's missing listings,
- * oldest-seen first, skipping hidden and already-gone ones, from sources that can check.
+ * oldest-seen first, skipping hidden and already-gone ones, from sources that can check. A source
+ * gives no more than it has room for, which leaves the rest to the others.
  */
 export function missingToCheck(deps: CheckDeps, searchId: number): number[] {
   const { db } = deps;
@@ -151,12 +156,22 @@ export function missingToCheck(deps: CheckDeps, searchId: number): number[] {
     sourceOf: (id) => listings.get(id)?.source ?? "",
     isGone: (id) => confirmedGone(db, id),
   });
-  return states
+  const candidates = states
     .filter((s) => s.missing && !s.gone && !hidden.has(s.listingId))
-    .filter((s) => checker(deps, listings.get(s.listingId)?.source ?? "") !== null)
-    .sort((a, b) => a.lastSeq - b.lastSeq || a.listingId - b.listingId)
-    .slice(0, PASS_LIMIT)
-    .map((s) => s.listingId);
+    .sort((a, b) => a.lastSeq - b.lastSeq || a.listingId - b.listingId);
+  const at = (deps.now ?? (() => new Date()))().toISOString();
+  const left = new Map<SourceName, number>();
+  const out: number[] = [];
+  for (const { listingId } of candidates) {
+    if (out.length === PASS_LIMIT) break;
+    const s = checker(deps, listings.get(listingId)?.source ?? "");
+    if (!s) continue;
+    const room = left.get(s.name) ?? deps.room?.(s.name) ?? Number.POSITIVE_INFINITY;
+    if (room >= 1) left.set(s.name, room - (listingEnded(db, listingId, at) ? 0 : 1));
+    else if (!listingEnded(db, listingId, at)) continue;
+    out.push(listingId);
+  }
+  return out;
 }
 
 /**

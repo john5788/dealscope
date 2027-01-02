@@ -84,8 +84,8 @@ export interface RunDeps {
    * search waits for the checks. Without it, the run does them before it returns.
    */
   later?: (work: () => Promise<unknown>) => void;
-  /** Whether a site may be sent one more request by something nobody waits for (pacing.ts). */
-  hasRoom?: (source: Source<unknown>) => boolean;
+  /** How many requests something nobody waits for may send a site now (pacing.ts). */
+  room?: (source: Source<unknown>) => number;
   /** Whether a run is waiting or going: its requests have a paced site's room before the checks. */
   runsLeft?: () => boolean;
   /** Given new listings' photo URLs after the run, to fetch in the background (design §12). */
@@ -671,22 +671,23 @@ async function run(deps: RunDeps, req: RunRequest): Promise<RunResult> {
     });
     if (deps.availabilityPass === false) return result;
     // Checks only use what room a paced site has left, whoever asked for the run.
-    const checkDeps = (may: (s: Source<unknown>) => boolean) => ({
+    const checkDeps = (room: (s: Source<unknown>) => number) => ({
       db,
       sources: deps.sources,
       contextFor: deps.contextFor,
-      enabled: (n: SourceName) => {
+      enabled: (n: SourceName) => deps.owner[n]?.enabled !== false,
+      room: (n: SourceName) => {
         const s = deps.sources.find((x) => x.name === n);
-        return deps.owner[n]?.enabled !== false && s !== undefined && may(s);
+        return s ? room(s) : 0;
       },
       now: clock,
     });
-    const room = (s: Source<unknown>) => deps.hasRoom?.(s) !== false;
-    const check = (may: (s: Source<unknown>) => boolean) =>
+    const room = (s: Source<unknown>) => deps.room?.(s) ?? Number.POSITIVE_INFINITY;
+    const check = (room: (s: Source<unknown>) => number) =>
       actingFor(req.userId, async () => {
         const from = performance.now();
         const { result: tally, requests } = await countingRequests(() =>
-          availabilityPass(checkDeps(may), search.id),
+          availabilityPass(checkDeps(room), search.id),
         );
         deps.log?.info?.("checks after a run", {
           searchId: search.id,
@@ -699,7 +700,7 @@ async function run(deps: RunDeps, req: RunRequest): Promise<RunResult> {
       });
     if (deps.later) {
       result.availability.pending = missingToCheck(checkDeps(room), search.id).length;
-      deps.later(() => check((s) => room(s) && !(s.pace && deps.runsLeft?.())));
+      deps.later(() => check((s) => (s.pace && deps.runsLeft?.() ? 0 : room(s))));
     } else {
       result.availability = { ...(await check(room)), pending: 0 };
     }

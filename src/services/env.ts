@@ -183,7 +183,10 @@ export function runDeps(env: Env): RunDeps {
     owner: env.ownerLimits(),
     now: env.now,
     runsLeft: () => env.queue.jobs().length > 0,
-    hasRoom: (s) => !s.pace || requestsInLastHour(env.db, s.name, env.now()) < s.pace.perHour,
+    room: (s) =>
+      s.pace
+        ? s.pace.perHour - requestsInLastHour(env.db, s.name, env.now())
+        : Number.POSITIVE_INFINITY,
     budget: (name) => {
       const b = env.budget(name);
       const display = env.sources.find((s) => s.name === name)?.displayName ?? name;

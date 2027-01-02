@@ -6,8 +6,11 @@ import type { Database } from "bun:sqlite";
 
 /** The hour bucket of a time: "2026-12-20T14". */
 export const hourOf = (iso: string) => iso.slice(0, 13);
+const HOUR_MS = 3600_000;
 
 export function addRequest(db: Database, source: string, userId: number, at: string): void {
+  const time = Date.parse(at);
+  recentTo(db, source, time).push({ at: time, n: 1 });
   db.run(
     `INSERT INTO source_requests (hour, source, user_id, requests) VALUES (?, ?, ?, 1)
      ON CONFLICT (hour, source, user_id) DO UPDATE SET requests = requests + 1`,
@@ -26,17 +29,38 @@ export function requestsSince(db: Database, source: string, fromHour: string): n
   );
 }
 
+/** When each source was sent requests in the last hour, in memory: the table only has hour totals. */
+const sent = new WeakMap<Database, Map<string, { at: number; n: number }[]>>();
+
 /**
- * SYSTEM QUERY: requests to a source in about the last 60 minutes. Requests are counted by the hour,
- * so of the hour before this one it takes the share that's still within 60 minutes.
+ * The source's recent requests. The first look after a start takes the table's totals, each as sent
+ * as late as it can have been: that holds things back too long, never too short.
  */
-export function requestsInLastHour(db: Database, source: string, now: Date): number {
-  const thisHour = hourOf(now.toISOString());
-  const hourBefore = hourOf(new Date(now.getTime() - 3600_000).toISOString());
-  const current = requestsSince(db, source, thisHour);
-  const before = requestsSince(db, source, hourBefore) - current;
-  return current + before * (1 - (now.getTime() % 3600_000) / 3600_000);
+function recentTo(db: Database, source: string, now: number): { at: number; n: number }[] {
+  const all = sent.get(db) ?? new Map<string, { at: number; n: number }[]>();
+  sent.set(db, all);
+  let recent = all.get(source);
+  if (!recent) {
+    const hourStart = now - (now % HOUR_MS);
+    const current = requestsSince(db, source, hourOf(new Date(now).toISOString()));
+    const before =
+      requestsSince(db, source, hourOf(new Date(now - HOUR_MS).toISOString())) - current;
+    recent = [
+      { at: hourStart - 1, n: before },
+      { at: now, n: current },
+    ];
+  }
+  recent = recent.filter((r) => r.n > 0 && r.at > now - HOUR_MS);
+  all.set(source, recent);
+  return recent;
 }
+
+/** For tests: forget when requests were sent, as a restart does. */
+export const forgetSent = (db: Database): void => void sent.delete(db);
+
+/** SYSTEM QUERY: requests to a source in the last 60 minutes, whatever the clock hour. */
+export const requestsInLastHour = (db: Database, source: string, now: Date): number =>
+  recentTo(db, source, now.getTime()).reduce((n, r) => n + r.n, 0);
 
 /** SYSTEM QUERY: requests per user and source since an hour. */
 export function requestsByUser(

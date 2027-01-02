@@ -62,12 +62,15 @@ describe("the pass after a run", () => {
     const left: (() => Promise<unknown>)[] = [];
     let room = false;
     const behind = () =>
-      executeRun(fakeDeps(db, [cl], { later: (work) => left.push(work), hasRoom: () => room }), {
-        userId: me,
-        searchId: s,
-        trigger: "agent",
-        background: true,
-      });
+      executeRun(
+        fakeDeps(db, [cl], { later: (work) => left.push(work), room: () => (room ? 1 : 0) }),
+        {
+          userId: me,
+          searchId: s,
+          trigger: "agent",
+          background: true,
+        },
+      );
     await behind();
     expect(checked).toEqual([]);
     await left.shift()?.();
@@ -224,6 +227,36 @@ describe("checks on a site that refuses fast requests", () => {
       // None left: none are promised.
       expect((await w.env.queue.run(job)).availability.pending).toBe(0);
     });
+
+  test("no more are promised than the site has room for, and another site has the rest", async () => {
+    const two = fakeSource("facebook");
+    two.script = [page(...ids("f1", "f2", "f3")), page()];
+    two.capabilities = new Set(["search", "availability"]);
+    two.check = cl.check as NonNullable<typeof cl.check>;
+    cl.script = [page(...ids("c1", "c2")), page()];
+    const s = search();
+    const left: (() => Promise<unknown>)[] = [];
+    let room = 2;
+    const go = () =>
+      executeRun(
+        fakeDeps(db, [two, cl], {
+          later: (work) => left.push(work),
+          room: (x) => (x.name === "facebook" ? room : Number.POSITIVE_INFINITY),
+        }),
+        { userId: me, searchId: s, trigger: "ui" },
+      );
+    await go();
+    await left.shift()?.();
+    expect((await go()).availability.pending).toBe(4);
+    await left.shift()?.();
+    expect(checked.toSorted()).toEqual(["c1", "c2", "f1", "f2"]);
+    // Used up by the time they're due: only the other site's.
+    checked = [];
+    await go();
+    room = 0;
+    await left.shift()?.();
+    expect(checked.toSorted()).toEqual(["c1", "c2"]);
+  });
 
   test("they stop when a run starts, whose requests have the room first", async () => {
     const { w, s, asked, settled, during } = facebookWorld(0);

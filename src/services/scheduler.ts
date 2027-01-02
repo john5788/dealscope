@@ -96,9 +96,9 @@ export function dueItems(env: Env): DueItem[] {
     });
   }
   for (const w of scheduledWants(env.db)) {
-    // Not those run lately: a want's searches may run in parts, as pacing lets them. The least
-    // recently run come first.
-    const lately = now.getTime() - (w.scheduleMinutes * 60_000) / 2;
+    // Not those run in the last three quarters of its interval: a want's searches may run in parts,
+    // as pacing lets them, and one part isn't due with the other. The least recently run come first.
+    const lately = now.getTime() - w.scheduleMinutes * 60_000 * 0.75;
     const idle = w.searches
       .filter((s) => !busy(s.searchId) && Date.parse(s.lastRunAt ?? "1970-01-01") <= lately)
       .sort((a, b) => (a.lastRunAt ?? "").localeCompare(b.lastRunAt ?? ""));
