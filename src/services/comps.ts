@@ -11,9 +11,12 @@ import {
   ASKING_TTL_MS,
   type CachedAsking,
   clearAsking,
+  type FoundOnEbay,
   getAsking,
   getCalibrationRow,
+  getFound,
   putAsking,
+  putFound,
   resetCalibration,
   setCalibrationRow,
 } from "../db/repo/comps.ts";
@@ -300,16 +303,6 @@ function marketListings(d: PricingData, model: CatalogModel, cond: CompCondition
 }
 
 /**
- * Which live listings a product has, and at what prices. An eBay summary made beside others is out
- * of date: since then a listing was found, changed its price, or went.
- */
-const marketKey = (market: readonly MarketPoint[]): string =>
-  market
-    .map((m) => `${m.listingId}:${m.price}`)
-    .toSorted()
-    .join(" ");
-
-/**
  * What the product's sellers ask, for telling a low market price from a possible scam
  * (pricedLikeOthers): the live market's listings, and eBay's for as long as the others'. No price
  * is made from these. A second seller asking about the same is no less a second seller six hours
@@ -373,10 +366,59 @@ export interface AskingInUse {
 }
 
 /**
- * The live market's listings when there are MARKET_ENOUGH; else the summary made when an eBay
- * search last added its asking prices to them (at most 6 hours old); else the market's alone. A
- * summary the market has changed since is made again when it's shown (needsEbayAsking); until then,
- * or while eBay can't be asked, it still beats a few listings alone.
+ * An eBay search's prices added to the live market as it is now. A listing both have counts once, as
+ * the market has it, and one Dealscope knows is gone isn't asked for any more. Null when the search
+ * adds nothing.
+ */
+function addFound(
+  d: PricingData,
+  modelId: number,
+  cond: CompCondition,
+  market: readonly MarketPoint[],
+  found: FoundOnEbay,
+): Omit<CachedAsking, "fetchedAt"> | null {
+  const model = d.live(modelId);
+  const known = new Set(market.map((m) => m.ebayItemId).filter((x) => x !== null));
+  if (model) {
+    const { all } = d.listingsOf(model);
+    const gone = d.once(`gone|${model.id}`, () => goneAmong(d.db, [...all.keys()], d.now));
+    for (const id of gone) {
+      const l = all.get(id);
+      if (l?.source === "ebay") known.add(l.source_listing_id);
+    }
+  }
+  const { asks, category } = model
+    ? sortFound(d, model, cond, found)
+    : { asks: [], category: null };
+  const room = fillRoom(market.length, MARKET_ENOUGH);
+  const prices = [
+    ...market.map((m) => ({ ...m, fills: false })),
+    ...asks
+      .filter((a) => !(a.itemId && known.has(a.itemId)))
+      .map((a) => ({ price: a.price, ageDays: a.ageDays, listingId: -1, fills: true })),
+  ];
+  const summary = askingSummary(prices, room);
+  const counted = cleanAsking(prices, room);
+  const ebay = counted.filter((c) => c.fills).length;
+  if (!summary || !ebay) return null;
+  const ebayCountsAs = filledAs(counted, room);
+  return {
+    summary,
+    category,
+    from: {
+      market: counted.length - ebay,
+      ebay,
+      ...(ebayCountsAs === null ? {} : { ebayCountsAs }),
+    },
+    listingIds: counted.flatMap((c) => (c.fills ? [] : [c.listingId])),
+  };
+}
+
+/**
+ * The live market's listings when there are MARKET_ENOUGH; else with the asking prices an eBay search
+ * found in the last 6 hours added to them as they are now; else the market's alone. After a restart,
+ * which forgets those prices, the summary last made with them stands until eBay is asked again: it
+ * still beats a few listings alone.
  */
 function askingFor(
   d: PricingData,
@@ -384,8 +426,15 @@ function askingFor(
   cond: CompCondition,
   market: readonly MarketPoint[],
 ): AskingInUse | null {
+  const found = getFound(d.db, modelId, cond, d.now);
+  if (found && market.length < MARKET_ENOUGH) {
+    const made = d.once(`added|${modelId}|${cond}`, () =>
+      addFound(d, modelId, cond, market, found),
+    );
+    if (made) return { ...made, fetchedAt: found.fetchedAt };
+  }
   const cached = getAsking(d.db, modelId, cond, d.now);
-  if (cached && market.length < MARKET_ENOUGH) {
+  if (cached && !found && market.length < MARKET_ENOUGH) {
     const { summary, category, from, listingIds, fetchedAt } = cached;
     return { summary, category, from, listingIds, fetchedAt };
   }
@@ -427,13 +476,13 @@ export function repricing<T>(db: Database, listingId: number, change: () => T): 
   return out;
 }
 
+/** eBay's prices this old are fetched again when they're next used, before they're too old to use. */
+export const ASKING_RENEW_MS = 5 * 3600_000;
+
 /**
- * Whether a product's estimate needs an eBay search now: its live market has fewer than
- * MARKET_ENOUGH listings, and no search in the last 6 hours added to them as they are now (or a
- * refresh was asked). Gives the market it's needed for (marketKey), or null when it isn't.
- *
- * The search is made again rather than the new listings added to the summary: they're often the very
- * eBay listings it counted, and it keeps no ids to tell (design §7.7).
+ * Whether a product's estimate needs an eBay search: its live market has fewer than MARKET_ENOUGH
+ * listings, and none in the last 6 hours looked for more. "now" when there are no eBay prices to use
+ * meanwhile; "behind" when there are, but they're nearly too old, or from before a restart.
  */
 export const needsEbayAsking = timed("comparables", askingNeeded);
 
@@ -441,16 +490,15 @@ function askingNeeded(
   d: PricingData,
   target: CompsTarget,
   opts: { evenIfCached?: boolean } = {},
-): string | null {
+): "now" | "behind" | null {
   const { db, now } = d;
   const model = d.live(target.modelId);
   if (!model) return null;
-  const market = marketListings(d, model, target.condition);
-  if (market.length >= MARKET_ENOUGH) return null;
-  const key = marketKey(market);
-  if (!opts.evenIfCached && getAsking(db, model.id, target.condition, now)?.market === key)
-    return null;
-  return key;
+  if (marketListings(d, model, target.condition).length >= MARKET_ENOUGH) return null;
+  const found = getFound(db, model.id, target.condition, now);
+  if (!found) return getAsking(db, model.id, target.condition, now) ? "behind" : "now";
+  const old = Date.parse(now) - Date.parse(found.fetchedAt) >= ASKING_RENEW_MS;
+  return old || opts.evenIfCached ? "behind" : null;
 }
 
 /** Reported sales and accepted offers, visible to this user and not stale (design §7.9). */
@@ -699,17 +747,20 @@ function ownCodes(catalog: Catalog, modelId: number): Set<string> {
   return new Set([...catalog.codes].filter(([, id]) => id === modelId).map(([c]) => c));
 }
 
+/** What an eBay search for a product's asking prices found, not in use yet (saveAsking). */
+export interface SearchedAsking extends FoundOnEbay {
+  target: CompsTarget;
+}
+
 /**
- * Add an eBay search's asking prices to a product's live market and cache the summary (§7.7: summaries
- * only, at most 6 hours). It searches the product's name and, when sellers' way of writing it is
- * known, its part number: many titles give only one of them ("48-11-2430 M12 REDLITHIUM 3.0").
- * Listings are classified with the same pipeline as everything else, so a sibling product, a "one
- * of these" listing or an accessory never lands in its range.
+ * Search eBay for a product's asking prices (§7.7: used for at most 6 hours). It searches the
+ * product's name and, when sellers' way of writing it is known, its part number: many titles give
+ * only one of them ("48-11-2430 M12 REDLITHIUM 3.0").
  */
-export async function refreshAsking(
+export async function searchAsking(
   deps: AskingDeps,
   target: CompsTarget,
-): Promise<CachedAsking | null> {
+): Promise<SearchedAsking | null> {
   if (!deps.ebay) return null;
   const now = (deps.now ?? (() => new Date()))().toISOString();
   const catalog = loadCatalog(deps.db);
@@ -731,16 +782,49 @@ export async function refreshAsking(
       comps.push(c);
     }
   }
-  const index = indexCatalog(catalog);
-  const own = ownCodes(catalog, model.id);
-  const kept: {
-    itemId: string | null;
-    price: number;
-    ageDays: number | null;
-    category: string | null;
-  }[] = [];
-  for (const c of comps) {
-    if (conditionGroup(c.condition) !== target.condition) continue;
+  return {
+    target: { modelId: model.id, condition: target.condition },
+    listings: comps.map((c) => ({
+      itemId: c.itemId,
+      title: c.title,
+      price: c.price + (c.shipping ?? 0),
+      condition: c.condition,
+      listedAt: c.listedAt,
+      categoryId: c.categoryId,
+    })),
+    fetchedAt: now,
+  };
+}
+
+/** The product's prices among what an eBay search found. */
+interface SortedFound {
+  asks: { itemId: string | null; price: number; ageDays: number | null }[];
+  /** The category most of them are in. */
+  category: string | null;
+}
+/** Sorted once per catalog version: that's most of the work. */
+const sortedFound = new WeakMap<FoundOnEbay, { version: number; sorted: SortedFound }>();
+
+/**
+ * Which of an eBay search's listings are the product in this condition, as the catalog is now. They're
+ * classified with the same pipeline as everything else, so a sibling product, a "one of these"
+ * listing or an accessory never lands in its range.
+ */
+function sortFound(
+  d: PricingData,
+  model: CatalogModel,
+  cond: CompCondition,
+  found: FoundOnEbay,
+): SortedFound {
+  const { version } = d.catalog;
+  const before = sortedFound.get(found);
+  if (before?.version === version) return before.sorted;
+  const index = d.once("index", () => indexCatalog(d.catalog));
+  const own = ownCodesOf(d, model);
+  const asks: SortedFound["asks"] = [];
+  const categories: string[] = [];
+  for (const c of found.listings) {
+    if (conditionGroup(c.condition) !== cond) continue;
     // "Impact Driver 3453-20 w/ CP2.0 Battery" is a kit: the battery's name is in it, not its price.
     if (otherDashedCodes(c.title, own).length) continue;
     const k = classify(
@@ -757,54 +841,60 @@ export async function refreshAsking(
       )
     )
       continue;
-    kept.push({
+    asks.push({
       itemId: c.itemId,
-      price: c.price + (c.shipping ?? 0),
-      ageDays: c.listedAt ? days(c.listedAt, now) : null,
-      category: c.categoryId,
+      price: c.price,
+      ageDays: c.listedAt ? days(c.listedAt, found.fetchedAt) : null,
     });
+    if (c.categoryId) categories.push(c.categoryId);
   }
-  // The live market's listings come first; the search adds the ones it doesn't already have.
-  const market = marketListings(pricingData(deps.db, now), model, target.condition);
-  const inMarket = new Set(market.map((m) => m.ebayItemId).filter((x) => x !== null));
-  const added = kept.filter((k) => !(k.itemId && inMarket.has(k.itemId)));
-  const categories = kept.map((k) => k.category).filter((c): c is string => !!c);
   const category =
     categories.sort(
       (a, b) => categories.filter((x) => x === b).length - categories.filter((x) => x === a).length,
     )[0] ?? null;
-  const room = fillRoom(market.length, MARKET_ENOUGH);
-  return deps.db.transaction(() => {
-    const all = [
-      ...market.map((m) => ({ ...m, fills: false })),
-      ...added.map((a) => ({ ...a, listingId: -1, fills: true })),
-    ];
-    const summary = askingSummary(all, room);
-    const counted = cleanAsking(all, room);
-    const ebayCounted = counted.filter((c) => c.fills).length;
-    const ebayCountsAs = filledAs(counted, room);
-    // Nothing on eBay is this product now: the old prices go too, rather than pass for fresh.
-    if (summary && ebayCounted)
-      putAsking(
-        deps.db,
-        model.id,
-        target.condition,
-        {
-          summary,
-          category,
-          from: {
-            market: counted.length - ebayCounted,
-            ebay: ebayCounted,
-            ...(ebayCountsAs === null ? {} : { ebayCountsAs }),
-          },
-          listingIds: counted.flatMap((c) => (c.fills ? [] : [c.listingId])),
-          market: marketKey(market),
-        },
-        now,
-      );
-    else clearAsking(deps.db, { modelId: model.id, condition: target.condition });
-    return getAsking(deps.db, model.id, target.condition, now);
+  const sorted = { asks, category };
+  sortedFound.set(found, { version, sorted });
+  return sorted;
+}
+
+/**
+ * Put what eBay searches found to use: kept in memory, and the summary of each with the live market
+ * in the database, for after a restart. Several at once, so that what's ranked by them is ranked
+ * again once.
+ */
+export function saveAsking(
+  db: Database,
+  searched: readonly (SearchedAsking | null)[],
+  now: string,
+): void {
+  const good = searched.filter((s) => s !== null);
+  if (!good.length) return;
+  const d = pricingData(db, now);
+  db.transaction(() => {
+    for (const { target, listings, fetchedAt } of good) {
+      const model = d.live(target.modelId);
+      if (!model) continue;
+      const market = marketListings(d, model, target.condition);
+      const found = { listings, fetchedAt };
+      const made = addFound(d, model.id, target.condition, market, found);
+      // It adds nothing now: the old prices go too, rather than pass for fresh.
+      if (made) putAsking(db, model.id, target.condition, made, fetchedAt);
+      else clearAsking(db, { modelId: model.id, condition: target.condition });
+      putFound(db, model.id, target.condition, found);
+    }
   })();
+}
+
+/** Search eBay for one product's asking prices and use them at once. */
+export async function refreshAsking(
+  deps: AskingDeps,
+  target: CompsTarget,
+): Promise<CachedAsking | null> {
+  const s = await searchAsking(deps, target);
+  if (!s) return null;
+  const now = (deps.now ?? (() => new Date()))().toISOString();
+  saveAsking(deps.db, [s], now);
+  return getAsking(deps.db, s.target.modelId, s.target.condition, now);
 }
 
 /**

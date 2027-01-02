@@ -5,13 +5,20 @@ import type { Database } from "bun:sqlite";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mineSample } from "../src/catalog/mining.ts";
 import { bumpCatalogVersion, getModel, getModelByKey } from "../src/db/repo/catalog.ts";
-import { getAsking, outdateAsking, purgeExpiredAsking } from "../src/db/repo/comps.ts";
+import {
+  dropOtherShapes,
+  forgetFound,
+  getAsking,
+  purgeExpiredAsking,
+} from "../src/db/repo/comps.ts";
 import { insertSearch } from "../src/db/repo/searches.ts";
 import { setHome, setUserSourceLayer } from "../src/db/repo/settings.ts";
 import { recordAvailabilityCheck } from "../src/services/availability.ts";
 import { applyMining } from "../src/services/catalog.ts";
 import { addClaim, withdrawClaim } from "../src/services/claims.ts";
 import {
+  type AskingRefresh,
+  askingDone,
   comparablesFor,
   loadingPrices,
   refreshAskingForListings,
@@ -540,7 +547,7 @@ describe("a want's asking prices", () => {
       ebay: () => ({ source: ebay, ctx: ctx(http) }),
       now: () => new Date(at),
     } as unknown as Env;
-    expect(await refreshWantAsking(env, me, w.wantId)).toBe(1);
+    expect((await refreshWantAsking(env, me, w.wantId)).fetched).toBe(1);
     // The 3 live listings Dealscope found, and the search's 10 added to them.
     expect(getAsking(db, f51, "used", NOW)).toMatchObject({
       summary: { count: 13 },
@@ -548,11 +555,11 @@ describe("a want's asking prices", () => {
     });
     // Fresh: nothing to fetch.
     const before = requests.length;
-    expect(await refreshWantAsking(env, me, w.wantId)).toBe(0);
+    expect((await refreshWantAsking(env, me, w.wantId)).fetched).toBe(0);
     expect(requests.length).toBe(before);
     // 7 hours on, it's expired and fetched again.
     at = LATER;
-    expect(await refreshWantAsking(env, me, w.wantId)).toBe(1);
+    expect((await refreshWantAsking(env, me, w.wantId)).fetched).toBe(1);
   });
 
   test("a view and get_comparables asking at once share one eBay request", async () => {
@@ -626,31 +633,36 @@ describe("a want's asking prices", () => {
     expect(loadingPrices(env).size).toBe(0);
     expect(scores()).toEqual([false, false, false]);
 
-    outdateAsking(db);
+    forgetFound(db);
+    dropOtherShapes(db);
     expect(getAsking(db, f51, "used", NOW)?.summary.count).toBe(13);
-    const again = refreshAskingForListings(env, me, ids);
+    // Nobody waits: there are prices to use.
+    expect(await refreshAskingForListings(env, me, ids)).toEqual({ fetched: 0, behind: true });
+    const again = askingDone(env);
     await Bun.sleep(1);
     expect(calls).toBe(2);
     expect(scores()).toEqual([false, false, false]); // judged on the last prices meanwhile
     answer();
     await again;
     // Up to date now: not asked again.
-    expect(await refreshAskingForListings(env, me, ids)).toBe(0);
+    expect((await refreshAskingForListings(env, me, ids)).fetched).toBe(0);
     // Another release's shape isn't read.
     db.run("UPDATE comps_cache SET summary_json = json_set(summary_json, '$.shape', 99)");
-    outdateAsking(db);
+    dropOtherShapes(db);
     expect(getAsking(db, f51, "used", NOW)).toBeNull();
   });
 
   test("an assistant's call waits only so long for eBay; the fetch goes on", async () => {
-    let finish!: (n: number) => void;
-    const fetching = new Promise<number>((r) => {
+    let finish!: (r: AskingRefresh) => void;
+    const fetching = new Promise<AskingRefresh>((r) => {
       finish = r;
     });
     expect(await waitForAsking(fetching, 5)).toBe(true);
-    finish(1);
+    finish({ fetched: 1, behind: false });
     expect(await waitForAsking(fetching, 1_000)).toBe(false);
     expect(await waitForAsking(fetching)).toBe(false);
+    // More behind the answer: it isn't waited for, and is said.
+    expect(await waitForAsking(Promise.resolve({ fetched: 1, behind: true }))).toBe(true);
   });
 
   test("showing listings fetches what their products are missing, sparingly", async () => {
@@ -684,22 +696,22 @@ describe("a want's asking prices", () => {
           : { source: ebay, ctx: ctx(http) },
       now: () => new Date(at),
     } as unknown as Env;
-    expect(await refreshAskingForListings(env, me, ids)).toBe(2);
+    expect((await refreshAskingForListings(env, me, ids)).fetched).toBe(2);
     expect(getAsking(db, f51, "used", NOW)?.summary.count).toBe(13);
     expect(getAsking(db, solar, "used", NOW)).toBeNull();
     // The 51mm's prices are fresh, and eBay had nothing for the Solar: not asked again for 6 hours.
     const before = requests.length;
-    expect(await refreshAskingForListings(env, me, ids)).toBe(0);
+    expect((await refreshAskingForListings(env, me, ids)).fetched).toBe(0);
     expect(requests.length).toBe(before);
     // Expired, but eBay fails: no asking prices, and no asking again for 10 minutes.
     at = LATER;
     down = true;
-    expect(await refreshAskingForListings(env, me, ids)).toBe(0);
+    expect((await refreshAskingForListings(env, me, ids)).fetched).toBe(0);
     down = false;
     at = "2026-12-15T17:05:00.000Z";
-    expect(await refreshAskingForListings(env, me, ids)).toBe(0);
+    expect((await refreshAskingForListings(env, me, ids)).fetched).toBe(0);
     at = "2026-12-15T17:11:00.000Z";
-    expect(await refreshAskingForListings(env, me, ids)).toBe(2);
+    expect((await refreshAskingForListings(env, me, ids)).fetched).toBe(2);
   });
 });
 
@@ -968,7 +980,7 @@ describe("the live market sets the estimate (design §8.2)", () => {
     ];
     seenNowOnEbay();
     const { env, searches } = counting();
-    expect(await refreshAskingForListings(env, me, ids)).toBe(0);
+    expect((await refreshAskingForListings(env, me, ids)).fetched).toBe(0);
     expect(searches()).toBe(0);
     const c = comparables(db, me, target, NOW);
     expect(c?.asking).toMatchObject({ from: { market: 10, ebay: 0 }, ageHours: null });
@@ -1040,7 +1052,7 @@ describe("the live market sets the estimate (design §8.2)", () => {
     await observe(me, [fenix(505)]);
     seenNowOnEbay();
     const { env, searches } = counting();
-    expect(await refreshAskingForListings(env, me, [])).toBe(0);
+    expect((await refreshAskingForListings(env, me, [])).fetched).toBe(0);
     const view = await comparablesFor(env, me, { modelId: f51, condition: "used" });
     expect(searches()).toBeGreaterThan(0);
     expect(view.comparables?.asking).toMatchObject({
@@ -1161,19 +1173,78 @@ describe("the live market sets the estimate (design §8.2)", () => {
       [first, 495, true],
       [later, 515, true],
     ]);
-    expect(getAsking(db, f51, "used", NOW)?.summary.low).toBe(495);
+    expect(comparables(db, me, target, NOW)?.asking?.summary.low).toBe(495);
     gone(later);
     expect(await look()).toEqual([[first, 495, true]]);
-    expect(getAsking(db, f51, "used", NOW)?.from.market).toBe(1);
+    expect(comparables(db, me, target, NOW)?.asking?.from.market).toBe(1);
+    // All from the one search: what it found was added to the listings as they were each time.
+    expect(searches()).toBe(once);
+    const kept = comparables(db, me, target, NOW)?.asking;
+    await comparablesFor(env, me, target, { refresh: true });
+    expect(searches()).toBeGreaterThan(once);
+    expect(comparables(db, me, target, NOW)?.asking).toEqual(kept as NonNullable<typeof kept>);
   });
 
-  test("while eBay can't be asked again, the last search's prices stand", async () => {
+  test("a catalog change sorts what eBay found again, without asking it again", async () => {
+    const ids = await observe(me, [fenix(505)]);
+    const { env, searches } = counting();
+    await refreshAskingForListings(env, me, ids);
+    const before = comparables(db, me, target, NOW)?.asking;
+    expect(before?.from.ebay).toBeGreaterThan(0);
+    const once = searches();
+    bumpCatalogVersion(db, NOW);
+    await refreshAskingForListings(env, me, ids);
+    expect(searches()).toBe(once);
+    expect(comparables(db, me, target, NOW)?.asking).toEqual(before as NonNullable<typeof before>);
+  });
+
+  test("prices are used for 6 hours, and replaced behind the answer after 5", async () => {
+    const ids = await observe(me, [fenix(505)]);
+    const c = counting();
+    let hours = 0;
+    const at = () => new Date(Date.parse(NOW) + hours * 3600_000);
+    const env = { ...c.env, now: at } as Env;
+    const look = () => refreshAskingForListings(env, me, ids);
+    expect(await look()).toEqual({ fetched: 1, behind: false });
+    hours = 4.9;
+    expect(await look()).toEqual({ fetched: 0, behind: false });
+    // What needs fetching is itself looked at every quarter of an hour.
+    hours = 5.2;
+    expect(await look()).toEqual({ fetched: 0, behind: true });
+    expect(comparables(db, me, target, at().toISOString())?.asking?.fetchedAt).toBe(NOW);
+    await askingDone(env);
+    expect(comparables(db, me, target, at().toISOString())?.asking?.fetchedAt).toBe(
+      at().toISOString(),
+    );
+    // Not looked at in time, they're gone: then it waits.
+    hours = 11.3;
+    expect(comparables(db, me, target, at().toISOString())?.asking?.fetchedAt ?? null).toBeNull();
+    expect(await look()).toEqual({ fetched: 1, behind: false });
+  });
+
+  test("an eBay listing that's gone doesn't count because a search found it while it was up", async () => {
+    const [up = 0] = await observe(
+      me,
+      [item("v1|900000000|0", 600, "Garmin Fenix 8 51mm AMOLED")],
+      "ebay",
+    );
+    seenNowOnEbay();
+    const { env } = counting();
+    await refreshAskingForListings(env, me, [up]);
+    const from = () => comparables(db, me, target, NOW)?.asking?.from;
+    const before = from();
+    expect(before?.market).toBe(1);
+    gone(up);
+    expect(from()).toEqual({ market: 0, ebay: before?.ebay ?? 0 });
+  });
+
+  test("the last search's prices are added to the listings as they are now", async () => {
     await observe(me, [fenix(505)]);
     const { env } = counting();
     await comparablesFor(env, me, { modelId: f51, condition: "used" });
     const [later] = await observe(me, [fenix(515)]);
     const c = comparables(db, me, target, NOW);
-    expect(c?.asking?.from).toEqual({ market: 1, ebay: 10 });
+    expect(c?.asking?.from).toEqual({ market: 2, ebay: 10 });
     expect(Object.keys(c?.asking ?? {}).toSorted()).toEqual([
       "ageHours",
       "category",
@@ -1182,7 +1253,7 @@ describe("the live market sets the estimate (design §8.2)", () => {
       "listingIds",
       "summary",
     ]);
-    expect(c?.market.find((m) => m.listingId === later)?.counted).toBe(false);
+    expect(c?.market.find((m) => m.listingId === later)?.counted).toBe(true);
   });
 
   test("eBay is asked again once the listings it had nothing to add to have left the market", async () => {

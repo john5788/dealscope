@@ -282,6 +282,14 @@ async function runSource(
   }
 
   const fetched: RawListing[] = [];
+  // Whether its radius applies: not when your settings ask for everything (Craigslist's "any").
+  const filtered = source.local === true && !source.keepsBeyondRadius?.(eff.options);
+  const beyond = (l: RawListing) => {
+    const place =
+      filtered && eff.location && l.location ? placeDistance(l.location, eff.location) : null;
+    return !!place && !!eff.location && place.edgeMiles > eff.location.radiusMiles;
+  };
+  const beyondByPage: string[] = [];
   let cursor: string | undefined;
   try {
     while (result.pages < eff.maxPages) {
@@ -301,7 +309,12 @@ async function runSource(
       );
       result.pages++;
       fetched.push(...page.listings);
+      const far = page.listings.filter(beyond).length;
+      beyondByPage.push(`${far}/${page.listings.length}`);
       if (!page.nextCursor) break;
+      // Facebook pads a search with listings from farther away: with nothing near on a page, the
+      // site has run out of them.
+      if (far > 0 && far === page.listings.length) break;
       cursor = page.nextCursor;
     }
     result.complete = true;
@@ -320,8 +333,11 @@ async function runSource(
   }
 
   result.fetched = fetched.length;
-  // Whether its radius applies: not when your settings ask for everything (Craigslist's "any").
-  const filtered = source.local === true && !source.keepsBeyondRadius?.(eff.options);
+  if (filtered && result.pages > 1)
+    deps.log?.info?.("listings beyond the radius, by page", {
+      source: source.name,
+      pages: beyondByPage,
+    });
   if (filtered && eff.location && result.pages > 0) radius = eff.location;
   const seen = new Set<string>();
   const listings: RawListing[] = [];

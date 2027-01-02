@@ -7,10 +7,14 @@ import type { Database } from "bun:sqlite";
 import { ASKING_TTL_MS, nextAskingExpiry } from "../db/repo/comps.ts";
 import { resultsVersion } from "../db/version.ts";
 
-/** How long an answer is kept: ages and "ends in" move on meanwhile. */
-export const KEEP_MS = 5 * 60_000;
-/** With an auction in it, whose score changes as its end nears. */
-export const KEEP_AUCTIONS_MS = 60_000;
+/** How long an answer is kept: ages move on meanwhile, by far less than they're judged by. */
+export const KEEP_MS = 15 * 60_000;
+/**
+ * An auction's score and "ends in" change as its end nears, so with one in it an answer is kept for
+ * this share of the time the first to end has left (an hour: 5 minutes), and at least a minute.
+ */
+const KEEP_AUCTION_SHARE = 1 / 12;
+const KEEP_AUCTION_MIN_MS = 60_000;
 /** The most listings kept, over all answers: the least recently used go first. */
 const MAX_LISTINGS = 20_000;
 
@@ -37,13 +41,15 @@ export interface Answer<T> {
 /**
  * The answer kept under `key`, or worked out now and kept. The key names everything it depends on
  * that isn't in the database: the user, what was asked, the ranking weights. Callers share the
- * value, so they don't change it.
+ * value, so they don't change it. With renewMs, one that's only good for that much longer is worked
+ * out again now, for a call expected later.
  */
 export function remember<T>(
   db: Database,
   key: readonly unknown[],
   now: string,
   work: () => Answer<T>,
+  opts: { renewMs?: number } = {},
 ): T {
   const version = resultsVersion(db);
   if (version === null) return work().value;
@@ -56,7 +62,7 @@ export function remember<T>(
   const k = JSON.stringify(key);
   const kept = m.answers.get(k);
   m.answers.delete(k);
-  if (kept && kept.from <= at && at < kept.until) {
+  if (kept && kept.from <= at && at + (opts.renewMs ?? 0) < kept.until) {
     // Last in the map: the most recently used.
     m.answers.set(k, kept);
     return kept.value as T;
@@ -64,7 +70,8 @@ export function remember<T>(
   const a = work();
   const ends = (a.ends ?? []).map((e) => Date.parse(e)).filter((e) => e > at);
   const until = Math.min(
-    at + (ends.length ? KEEP_AUCTIONS_MS : KEEP_MS),
+    at + KEEP_MS,
+    ...ends.map((e) => at + Math.max(KEEP_AUCTION_MIN_MS, (e - at) * KEEP_AUCTION_SHARE)),
     ...ends,
     // eBay's prices may not be used past 6 hours (design §7.7), however they're kept.
     nextAskingExpiry(db, now, ASKING_TTL_MS) ?? Number.POSITIVE_INFINITY,

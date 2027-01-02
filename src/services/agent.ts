@@ -26,6 +26,7 @@ import { type ResultItem, rankAhead, results } from "./results.ts";
 import { runAllTargets, runSearchNow } from "./searches.ts";
 import { ServiceError } from "./service-error.ts";
 import { markUsed } from "./wants.ts";
+import { dealViews, keepWarm } from "./warm.ts";
 
 /** The change-log cursor find_deals reads from and moves on (agent_state key). */
 export const CURSOR_KEY = "find_deals.changes_cursor";
@@ -205,12 +206,15 @@ function targets(env: Env, userId: number): Target[] {
 }
 
 type Refresh = Pick<FindDealsResult, "refreshing" | "refreshed" | "notRefreshed">;
+/** With the runs still going behind the answer. */
+type Started = Refresh & { going: Promise<unknown>[] };
 
 /**
  * Start the stale searches' runs and don't wait for them. A site that's had its share of requests is
  * left out of the rest, and goes first to those that have gone without it longest.
  */
-function startRefresh(env: Env, userId: number, stale: readonly Target[]): Refresh {
+function startRefresh(env: Env, userId: number, stale: readonly Target[]): Started {
+  const going: Promise<unknown>[] = [];
   const out: Refresh = { refreshing: [], refreshed: [], notRefreshed: [] };
   const turnOf = pacer(env);
   for (const t of stale.toSorted((a, b) => a.lastPacedAt.localeCompare(b.lastPacedAt))) {
@@ -228,7 +232,7 @@ function startRefresh(env: Env, userId: number, stale: readonly Target[]): Refre
     turn?.take();
     out.refreshing.push({ searchId, name, lastRunAt, ...(without.length ? { without } : {}) });
     const skip = turn?.full.map((s) => s.name) ?? [];
-    unmeasured(() =>
+    const run = unmeasured(() =>
       env.queue.run({
         userId,
         searchId,
@@ -242,8 +246,9 @@ function startRefresh(env: Env, userId: number, stale: readonly Target[]): Refre
         error: String(err),
       }),
     );
+    going.push(run);
   }
-  return out;
+  return { ...out, going };
 }
 
 /** Run the stale searches, as many at once as the queue allows, until the time is up. */
@@ -285,12 +290,13 @@ async function waitForRefresh(
   return out;
 }
 
-async function refreshStale(env: Env, userId: number, o: FindDealsOptions): Promise<Refresh> {
+async function refreshStale(env: Env, userId: number, o: FindDealsOptions): Promise<Started> {
   const cutoff = env.now().getTime() - o.maxAgeHours * 3600_000;
   const stale = o.refresh
     ? targets(env, userId).filter((t) => t.lastRunAt === null || Date.parse(t.lastRunAt) < cutoff)
     : [];
-  return o.wait ? waitForRefresh(env, userId, stale, o.budgetMs) : startRefresh(env, userId, stale);
+  if (!o.wait) return startRefresh(env, userId, stale);
+  return { ...(await waitForRefresh(env, userId, stale, o.budgetMs)), going: [] };
 }
 
 /**
@@ -308,7 +314,7 @@ export async function findDeals(
 ): Promise<FindDealsResult> {
   const o = { ...FIND_DEALS_DEFAULTS, ...opts };
   const { db } = env;
-  const runs = await refreshStale(env, userId, o);
+  const { going, ...runs } = await refreshStale(env, userId, o);
   // Expired eBay asking prices for the wants' products, so their listings are judged against an
   // estimate (design §8.2); refresh: false skips the runs, not this.
   const pricesPending = await waitForAsking(
@@ -320,17 +326,9 @@ export async function findDeals(
   const now = env.now().toISOString();
   const weights = env.rankingWeights();
   const loading = loadingPrices(env);
-  const read = () => ({
-    activeWants: listWants(db, userId).filter((x) => x.status === "active"),
-    saved: listSearches(db, userId, { kind: "saved" }),
-  });
-  const ahead = read();
-  const views = [
-    ...ahead.activeWants.map((w) => ({ wantId: w.id })),
-    ...ahead.saved.map((s) => ({ searchId: s.id })),
-  ];
+  const { views } = dealViews(db, userId);
   await rankAhead(db, userId, views, now, weights, loading);
-  const { activeWants, saved } = read();
+  const { activeWants, saved } = dealViews(db, userId);
   const previousCursor = Number(getAgentState(db, userId, CURSOR_KEY) ?? 0) || 0;
   const cursor = newestChangeId(db, userId);
   // What changed since the assistant last looked, per listing.
@@ -528,6 +526,7 @@ export async function findDeals(
   });
 
   setAgentState(db, userId, CURSOR_KEY, String(cursor), now);
+  keepWarm(env, userId, going);
   return { asOf, ...runs, deals, pricesPending, more, cursor, previousCursor };
 }
 

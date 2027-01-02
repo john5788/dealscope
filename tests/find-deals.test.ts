@@ -10,6 +10,7 @@ import { putDetails } from "../src/db/repo/listings.ts";
 import { addRequest } from "../src/db/repo/usage.ts";
 import { CURSOR_KEY, type FindDealsResult, type ListingPhotos } from "../src/services/agent.ts";
 import { listingPricing } from "../src/services/comps.ts";
+import { remember } from "../src/services/remember.ts";
 import { T0 } from "./helpers/db.ts";
 import { fakeSource, item, page } from "./helpers/fake-source.ts";
 import { opsWorld } from "./helpers/ops.ts";
@@ -181,6 +182,22 @@ describe("find_deals", () => {
       "garmin fenix",
       "three",
     ]);
+  });
+
+  test("once the refresh behind it is done, the next call's ranking is ready", async () => {
+    const { w, s, deals } = await world();
+    const now = new Date(Date.parse(T0) + 3 * HOUR);
+    w.env.now = () => now;
+    w.facebook.script.push(page(item("a", 260), item("b", 250)));
+    expect((await deals()).refreshing).toHaveLength(1);
+    await w.env.queue.idle();
+    await Bun.sleep(5);
+    const view = { searchId: s.id, wantId: undefined };
+    const key = ["results", w.owner.userId, view, w.env.rankingWeights(), []];
+    const kept = remember<{ items: unknown[] }>(w.db, key, now.toISOString(), () => {
+      throw new Error("it isn't");
+    });
+    expect(kept.items).toHaveLength(5);
   });
 
   test("only the site that's had its share is left out, and goes first to who went without", async () => {

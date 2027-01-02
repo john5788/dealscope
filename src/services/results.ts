@@ -252,17 +252,19 @@ function rankedItems(
   now: string,
   weights?: RankingWeights,
   loading: ReadonlySet<string> = NONE,
+  renewMs = 0,
 ): Ranked {
   const { searchId, wantId } = q;
   const key = ["results", userId, { searchId, wantId }, weights ?? null, [...loading].sort()];
-  return remember(db, key, now, () => {
+  const work = () => {
     const value = rankNow(db, userId, { searchId, wantId }, now, weights, loading);
     return {
       value,
       size: value.items.length,
       ends: value.items.flatMap((i) => i.buying?.endsAt ?? []),
     };
-  });
+  };
+  return remember(db, key, now, work, { renewMs });
 }
 
 function rankNow(
@@ -348,10 +350,11 @@ export async function rankAhead(
   now: string,
   weights?: RankingWeights,
   loading: ReadonlySet<string> = NONE,
+  renewMs = 0,
 ): Promise<void> {
   for (const v of views) {
     try {
-      rankedItems(db, userId, v, now, weights, loading);
+      rankedItems(db, userId, v, now, weights, loading, renewMs);
     } catch {
       // Deleted or archived since: the call itself reads what there is then.
     }

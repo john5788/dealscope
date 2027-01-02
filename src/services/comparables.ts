@@ -5,7 +5,7 @@
 import { loadCatalog } from "../db/repo/catalog.ts";
 import { getUserSettings, getUserSourceLayers } from "../db/repo/settings.ts";
 import { getWant, listWants } from "../db/repo/wants.ts";
-import { part } from "../db/timing.ts";
+import { part, unmeasured } from "../db/timing.ts";
 import { MIN_POINTS } from "../domain/estimate.ts";
 import { failureFields, SourceBudgetExhausted } from "../sources/types.ts";
 import {
@@ -18,7 +18,9 @@ import {
   pricesKey,
   pricingData,
   pricingTargets,
-  refreshAsking,
+  type SearchedAsking,
+  saveAsking,
+  searchAsking,
 } from "./comps.ts";
 import type { Env } from "./env.ts";
 import { viewsFor } from "./listing-facts.ts";
@@ -114,21 +116,22 @@ export async function comparablesFor(
   let refreshed = false;
   const ebay = env.ebay();
   // Only when the live market has too few listings: then an eBay search adds to them.
-  const needed = needsEbayAsking(pricingData(db, now()), tg, {
+  const needs = needsEbayAsking(pricingData(db, now()), tg, {
     evenIfCached: opts.refresh === true,
   });
-  if (ebay && needed !== null) {
+  // Prices that are only getting old are replaced behind the answer, unless a refresh was asked for.
+  const needed = needs === "now" || (needs !== null && opts.refresh === true);
+  if (ebay && needed) {
     try {
-      await fetchShared(env, ebay, userId, tg);
+      // In use as soon as it's in, even when it was asked for along with others.
+      saveAsking(db, [await startAsking(env, ebay, userId, [tg]).asked(tg)], now());
       refreshed = true;
-    } catch (err) {
+    } catch {
       // eBay being down leaves the other sources; the answer says asking prices weren't fetched.
-      logAskingFailure(env, err);
     }
-  }
+  } else if (ebay && needs === "behind" && askable(env)) startAsking(env, ebay, userId, [tg]);
   // Why its prices are missing, when eBay's limit or this Dealscope's budget for it is used up.
-  const usedUp =
-    ebay && needed !== null && !refreshed ? budgetMessage(env.budget("ebay"), "eBay") : null;
+  const usedUp = ebay && needed && !refreshed ? budgetMessage(env.budget("ebay"), "eBay") : null;
   if (t.listingId !== undefined) {
     const p = listingPricing(db, userId, t.listingId, now());
     return {
@@ -167,24 +170,24 @@ function logAskingFailure(env: Env, err: unknown): void {
 export const ASKING_FETCH_MAX = 10;
 /** After eBay fails (down, or the request budget used up), views stop asking for this long. */
 const RETRY_AFTER_MS = 10 * 60_000;
-/**
- * A product eBay had nothing to add for isn't asked about again for this long, like a summary, or
- * until its live market changes: the listings eBay had may be the ones that have left it.
- */
-const EMPTY_FOR_MS = 6 * 3600_000;
-
 interface FetchState {
-  inFlight: Map<string, ReturnType<typeof refreshAsking>>;
-  empty: Map<string, { until: number; market: string }>;
-  /** Products a refresh is fetching now or will next, and for how many refreshes. */
+  /** Products eBay is being asked about, or will be next. */
+  inFlight: Map<string, Asking>;
+  /** Products whose prices are on their way, and for how many refreshes. */
   loading: Map<string, number>;
   failedAt: number | null;
+}
+interface Asking {
+  /** What eBay answered. */
+  asked: Promise<SearchedAsking | null>;
+  /** Once it's in use, with the others asked for at the same time; never rejects. */
+  saved: Promise<unknown>;
 }
 const fetchStates = new WeakMap<object, FetchState>();
 function fetchState(db: object): FetchState {
   let s = fetchStates.get(db);
   if (!s) {
-    s = { inFlight: new Map(), empty: new Map(), loading: new Map(), failedAt: null };
+    s = { inFlight: new Map(), loading: new Map(), failedAt: null };
     fetchStates.set(db, s);
   }
   return s;
@@ -201,35 +204,77 @@ function shippingZip(env: Env, userId: number): string | null {
   return getUserSettings(env.db, userId).home?.zip ?? null;
 }
 
+/** Products whose prices are fetched at the same time (eBay answers 3 requests at once). */
+const ASKING_AT_ONCE = 3;
+
 /**
- * Fetch a product's asking prices, sharing a fetch already under way for it: views and
- * get_comparables asking at once make one eBay request, not one each.
+ * Ask eBay for these products' prices, a few at a time, and put them all to use together once the last
+ * is in, so what they change is ranked again once. A product already being asked about isn't asked
+ * about twice: views and get_comparables at once share one search. After a failure the rest aren't
+ * asked, and what came before it is used.
  */
-function fetchShared(
+function startAsking(
   env: Env,
   ebay: NonNullable<ReturnType<Env["ebay"]>>,
   userId: number,
-  t: CompsTarget,
-): ReturnType<typeof refreshAsking> {
+  targets: readonly CompsTarget[],
+): { asked: (t: CompsTarget) => Promise<SearchedAsking | null>; saved: Promise<number> } {
   const st = fetchState(env.db);
-  const k = pricesKey(t);
-  let p = st.inFlight.get(k);
-  if (!p) {
-    const zip = shippingZip(env, userId);
-    p = refreshAsking({ db: env.db, ebay, now: env.now, zip }, t).finally(() =>
-      st.inFlight.delete(k),
-    );
-    st.inFlight.set(k, p);
+  const zip = shippingZip(env, userId);
+  const keys = targets.map(pricesKey);
+  const shared = keys.flatMap((k) => st.inFlight.get(k)?.saved ?? []);
+  const own = targets
+    .filter((t) => !st.inFlight.has(pricesKey(t)))
+    .map((t) => ({ t, k: pricesKey(t), ...Promise.withResolvers<SearchedAsking | null>() }));
+  for (const k of keys) st.loading.set(k, (st.loading.get(k) ?? 0) + 1);
+  const got: (SearchedAsking | null)[] = [];
+  const todo = [...own];
+  const next = async (): Promise<void> => {
+    for (let a = todo.shift(); a; a = todo.shift()) {
+      try {
+        const found = await searchAsking({ db: env.db, ebay, now: env.now, zip }, a.t);
+        got.push(found);
+        a.resolve(found);
+      } catch (err) {
+        logAskingFailure(env, err);
+        st.failedAt = env.now().getTime();
+        for (const x of [a, ...todo.splice(0)]) x.reject(err);
+      }
+    }
+  };
+  const work = async (): Promise<number> => {
+    try {
+      await Promise.all([...shared, ...Array.from({ length: ASKING_AT_ONCE }, next)]);
+      if (got.length) saveAsking(env.db, got, env.now().toISOString());
+    } finally {
+      for (const { k } of own) st.inFlight.delete(k);
+      for (const k of keys) {
+        const others = (st.loading.get(k) ?? 1) - 1;
+        if (others > 0) st.loading.set(k, others);
+        else st.loading.delete(k);
+      }
+    }
+    return got.length + shared.length;
+  };
+  // Registered before the work starts: it can end at once.
+  const saved = Promise.resolve().then(work);
+  const quiet = saved.catch((err: unknown) =>
+    env.log?.warn("putting eBay's asking prices to use failed", { error: String(err) }),
+  );
+  for (const { k, promise } of own) {
+    promise.catch(() => {});
+    st.inFlight.set(k, { asked: promise, saved: quiet });
   }
-  return p;
+  return { asked: async (t) => (await st.inFlight.get(pricesKey(t))?.asked) ?? null, saved };
 }
-
-/** Products whose prices are fetched at the same time (eBay answers 3 requests at once). */
-const ASKING_AT_ONCE = 3;
 
 /** The products whose eBay asking prices are being fetched now (pricesKey). */
 export const loadingPrices = (env: Env): ReadonlySet<string> =>
   new Set(fetchState(env.db).loading.keys());
+
+/** Once the prices being fetched now are in use, or failed. */
+export const askingDone = (env: Env): Promise<unknown> =>
+  Promise.all([...fetchState(env.db).inFlight.values()].map((a) => a.saved));
 
 /** eBay, unless it failed a moment ago: then views go without for a while. */
 function askable(env: Env): ReturnType<Env["ebay"]> {
@@ -238,115 +283,108 @@ function askable(env: Env): ReturnType<Env["ebay"]> {
   return env.ebay();
 }
 
-/** Those of the targets that need an eBay search now, kept like the ranking beside it. */
+/** Which products a view needs eBay asked about: before it's shown, and behind it. */
+interface AskingPlan {
+  now: CompsTarget[];
+  behind: CompsTarget[];
+}
+
+/** That, for these targets (most listings first), kept like the ranking beside it. */
 function needing(
   env: Env,
   key: readonly unknown[],
   targets: (now: string) => readonly CompsTarget[],
-): CompsTarget[] {
+  renewMs = 0,
+): AskingPlan {
   const now = env.now().toISOString();
-  return remember(env.db, ["asking", ...key], now, () => {
-    const d = pricingData(env.db, now);
-    const value = targets(now).filter((t) => needsEbayAsking(d, t) !== null);
-    return { value, size: 1 };
-  });
+  const work = () => ({ value: planAsking(env, targets(now)), size: 1 });
+  return remember(env.db, ["asking", ...key], now, work, { renewMs });
+}
+
+/**
+ * At most ASKING_FETCH_MAX searches a view. It waits only for products with no eBay prices at all, and
+ * only for the ones most of its listings are: one more product with two listings isn't worth a wait
+ * each time it's looked at.
+ */
+function planAsking(env: Env, targets: readonly CompsTarget[]): AskingPlan {
+  const d = pricingData(env.db, env.now().toISOString());
+  const needs = targets
+    .map((t, i) => ({ t, needs: needsEbayAsking(d, t), i }))
+    .filter((x) => x.needs);
+  const first = needs.filter((x) => x.needs === "now" && x.i < ASKING_FETCH_MAX);
+  const rest = needs.filter((x) => !first.includes(x)).slice(0, ASKING_FETCH_MAX - first.length);
+  return { now: first.map((x) => x.t), behind: rest.map((x) => x.t) };
 }
 
 /** How long an assistant's call waits for eBay's asking prices; the rest arrive behind it. */
 export const ASKING_WAIT_MS = 1_500;
 
-/** Wait for a refresh, or only so long for it; it goes on either way. True when it isn't done. */
+export interface AskingRefresh {
+  /** Products fetched before it was done. */
+  fetched: number;
+  /** More are on their way, behind the answer. */
+  behind: boolean;
+}
+
+/** Wait for a refresh, or only so long for it; it goes on either way. True when more prices come. */
 export async function waitForAsking(
-  refresh: Promise<number>,
+  refresh: Promise<AskingRefresh>,
   ms: number | null = null,
 ): Promise<boolean> {
-  if (ms === null) {
-    await refresh;
-    return false;
-  }
+  if (ms === null) return (await refresh).behind;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<true>((r) => {
     timer = setTimeout(() => r(true), ms);
   });
   try {
-    return await part("waiting", () => Promise.race([refresh.then(() => false), late]));
+    return await part("waiting", () => Promise.race([refresh.then((r) => r.behind), late]));
   } finally {
     clearTimeout(timer);
   }
 }
 
 /**
- * Fetch the eBay asking prices these targets are missing (design §8.2, §12): when results are
- * shown, after a want's scheduled runs, and in find_deals. Prices under 6 hours old are kept,
- * since eBay's license allows no older (§7.7), while the product's live listings are the ones they
- * were added to. At most ASKING_FETCH_MAX requests, in the order given (most listings first). Two
- * views at once share one request per product; a product eBay has nothing for isn't asked about
- * again for 6 hours, unless its live listings change; after a failure, nothing is fetched for 10
- * minutes, and the comparables say there are no asking prices. Returns how many were fetched.
+ * Fetch the eBay asking prices a view is missing (design §8.2, §12): when results are shown, after a
+ * want's scheduled runs, and in find_deals. What eBay answered is used for 6 hours, since its license
+ * allows no longer (§7.7), and added to the product's live listings as they are. After 5 hours it's
+ * fetched again behind the answer, so a view doesn't have to wait for it an hour later. At most
+ * ASKING_FETCH_MAX products. After a failure nothing is fetched for 10 minutes, and the comparables
+ * say there are no asking prices.
  */
-export async function refreshExpiredAsking(
+async function refreshAskingFor(
   env: Env,
   userId: number,
-  targets: readonly CompsTarget[],
-): Promise<number> {
-  const ebay = targets.length ? askable(env) : null;
-  if (!ebay) return 0;
-  const st = fetchState(env.db);
-  const nowMs = () => env.now().getTime();
-  // Read again only after a fetch, when a run may have written meanwhile.
-  let d = pricingData(env.db, env.now().toISOString());
-  /** The live market it needs eBay's prices for, or null when it doesn't or eBay had none. */
-  const needs = (t: CompsTarget): string | null => {
-    const market = needsEbayAsking(d, t);
-    const empty = st.empty.get(pricesKey(t));
-    return empty && empty.until > nowMs() && empty.market === market ? null : market;
+  plan: AskingPlan,
+  opts: { all?: boolean } = {},
+): Promise<AskingRefresh> {
+  const ebay = plan.now.length || plan.behind.length ? askable(env) : null;
+  if (!ebay) return { fetched: 0, behind: false };
+  // The plan is kept for a while, and a search that found nothing doesn't end it.
+  const still = (ts: readonly CompsTarget[]) => {
+    const d = pricingData(env.db, env.now().toISOString());
+    return ts.filter((t) => needsEbayAsking(d, t) !== null);
   };
-  const todo = targets.filter((t) => needs(t) !== null).slice(0, ASKING_FETCH_MAX);
-  const left = new Set(todo.map(pricesKey));
-  for (const k of left) st.loading.set(k, (st.loading.get(k) ?? 0) + 1);
-  const loaded = (k: string) => {
-    if (!left.delete(k)) return;
-    const others = (st.loading.get(k) ?? 1) - 1;
-    if (others > 0) st.loading.set(k, others);
-    else st.loading.delete(k);
-  };
-  let n = 0;
-  let failed = false;
-  const fetchNext = async (): Promise<void> => {
-    for (let t = todo.shift(); t && !failed; t = todo.shift()) {
-      const k = pricesKey(t);
-      const market = needs(t);
-      if (market !== null) {
-        try {
-          const got = await part("waiting", () => fetchShared(env, ebay, userId, t as CompsTarget));
-          if (got) st.empty.delete(k);
-          else st.empty.set(k, { until: nowMs() + EMPTY_FOR_MS, market });
-          d = pricingData(env.db, env.now().toISOString());
-          n++;
-        } catch (err) {
-          logAskingFailure(env, err);
-          st.failedAt = nowMs();
-          failed = true;
-        }
-      }
-      loaded(k);
-    }
-  };
-  try {
-    await Promise.all(Array.from({ length: ASKING_AT_ONCE }, fetchNext));
-  } finally {
-    for (const k of [...left]) loaded(k);
-  }
-  return n;
+  const now = still(plan.now);
+  const fetched = now.length
+    ? await part("waiting", () => startAsking(env, ebay, userId, now).saved)
+    : 0;
+  // Looked at again: another view may have fetched some meanwhile.
+  const behind = still(plan.behind);
+  if (!behind.length || !askable(env)) return { fetched, behind: false };
+  const rest = unmeasured(() => startAsking(env, ebay, userId, behind).saved);
+  if (opts.all) return { fetched: fetched + (await rest), behind: false };
+  rest.catch(() => {});
+  return { fetched, behind: true };
 }
 
 /** Refresh the expired asking prices a want's listings are priced against (design §12). */
-export async function refreshWantAsking(env: Env, userId: number, wantId: number): Promise<number> {
-  return refreshExpiredAsking(
-    env,
-    userId,
-    wantPricingTargets(env.db, userId, wantId, env.now().toISOString()),
-  );
+export async function refreshWantAsking(
+  env: Env,
+  userId: number,
+  wantId: number,
+): Promise<AskingRefresh> {
+  const targets = wantPricingTargets(env.db, userId, wantId, env.now().toISOString());
+  return refreshAskingFor(env, userId, planAsking(env, targets));
 }
 
 /** Before showing these listings: fetch the asking prices their products are missing. */
@@ -354,18 +392,17 @@ export async function refreshAskingForListings(
   env: Env,
   userId: number,
   listingIds: readonly number[],
-): Promise<number> {
-  if (!askable(env)) return 0;
-  const targets = needing(env, ["listings", userId, listingIds], (now) =>
+): Promise<AskingRefresh> {
+  if (!askable(env)) return { fetched: 0, behind: false };
+  const plan = needing(env, ["listings", userId, listingIds], (now) =>
     pricingTargets(env.db, userId, listingIds, now),
   );
-  return refreshExpiredAsking(env, userId, targets);
+  return refreshAskingFor(env, userId, plan);
 }
 
-/** Before showing your active wants' matches (context, find_deals): their missing asking prices. */
-export async function refreshAskingForWants(env: Env, userId: number): Promise<number> {
-  if (!askable(env)) return 0;
-  const targets = needing(env, ["wants", userId], (now) => {
+/** What your active wants' matches need eBay asked about, kept for the next call (renewMs: remember.ts). */
+export function planWantsAsking(env: Env, userId: number, renewMs = 0): AskingPlan {
+  const wanted = (now: string) => {
     const all = new Map<string, CompsTarget>();
     for (const w of listWants(env.db, userId).filter((x) => x.status === "active")) {
       for (const t of wantPricingTargets(env.db, userId, w.id, now)) {
@@ -374,6 +411,19 @@ export async function refreshAskingForWants(env: Env, userId: number): Promise<n
       }
     }
     return [...all.values()];
-  });
-  return refreshExpiredAsking(env, userId, targets);
+  };
+  return needing(env, ["wants", userId], wanted, renewMs);
+}
+
+/**
+ * Before showing your active wants' matches (context, find_deals): their missing asking prices. With
+ * all, it waits for the ones fetched behind too.
+ */
+export async function refreshAskingForWants(
+  env: Env,
+  userId: number,
+  opts: { all?: boolean } = {},
+): Promise<AskingRefresh> {
+  if (!askable(env)) return { fetched: 0, behind: false };
+  return refreshAskingFor(env, userId, planWantsAsking(env, userId), opts);
 }

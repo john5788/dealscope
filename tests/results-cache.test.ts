@@ -5,7 +5,7 @@ import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { addAliases, bumpCatalogVersion, insertModel } from "../src/db/repo/catalog.ts";
 import { NOT_IN_RESULTS, resultsVersion } from "../src/db/version.ts";
-import { KEEP_AUCTIONS_MS, KEEP_MS, remember } from "../src/services/remember.ts";
+import { KEEP_MS, remember } from "../src/services/remember.ts";
 import { results } from "../src/services/results.ts";
 import { T0, testDb } from "./helpers/db.ts";
 import { item, page } from "./helpers/fake-source.ts";
@@ -78,7 +78,11 @@ describe("remember", () => {
   test("an answer is kept for a while, less with an auction, and never past its end", () => {
     expect(worked([0, KEEP_MS - 1])).toBe(1);
     expect(worked([0, KEEP_MS])).toBe(2);
-    expect(worked([0, KEEP_AUCTIONS_MS], [later(24 * 3600_000)])).toBe(2);
+    // An auction that ends in an hour: 5 minutes. In a day: as long as any. In 5 minutes: one.
+    expect(worked([0, 5 * 60_000 - 1], [later(3600_000)])).toBe(1);
+    expect(worked([0, 5 * 60_000], [later(3600_000)])).toBe(2);
+    expect(worked([0, KEEP_MS - 1], [later(24 * 3600_000)])).toBe(1);
+    expect(worked([0, 60_000], [later(5 * 60_000)])).toBe(2);
     expect(worked([0, 5_000, 10_000], [later(10_000)])).toBe(2);
     // One that ended already says nothing about when this answer does.
     expect(worked([0, KEEP_MS - 1], [later(-10_000)])).toBe(1);
