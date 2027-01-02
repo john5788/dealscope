@@ -309,12 +309,8 @@ async function runSource(
       );
       result.pages++;
       fetched.push(...page.listings);
-      const far = page.listings.filter(beyond).length;
-      beyondByPage.push(`${far}/${page.listings.length}`);
+      beyondByPage.push(`${page.listings.filter(beyond).length}/${page.listings.length}`);
       if (!page.nextCursor) break;
-      // Facebook pads a search with listings from farther away: with nothing near on a page, the
-      // site has run out of them.
-      if (far > 0 && far === page.listings.length) break;
       cursor = page.nextCursor;
     }
     result.complete = true;

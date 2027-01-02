@@ -196,7 +196,7 @@ describe("paging, dedupe and filters", () => {
     expect(Object.keys(states(s)).sort()).toEqual(["facebook:f2", "facebook:f4"]);
   });
 
-  test("a page with nothing within the radius is the last one asked for", async () => {
+  test("a page with nothing within the radius doesn't end the search: later ones may have some", async () => {
     fb.local = true;
     const s = newSearch();
     const at = (id: string, location: string) => ({ ...item(id, 200), location });
@@ -207,7 +207,7 @@ describe("paging, dedupe and filters", () => {
       next(page(at("f5", "Round Rock, TX"))),
     ];
     const r = await run(s);
-    expect(r.sources[0]).toMatchObject({ pages: 2, outsideRadius: 3, kept: 1, complete: true });
+    expect(r.sources[0]).toMatchObject({ pages: 3, outsideRadius: 3, kept: 2, complete: true });
   });
 
   test("a local site's listings beyond the radius are dropped; places it can't find are kept", async () => {
